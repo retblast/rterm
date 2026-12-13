@@ -110,3 +110,15 @@ Get approval before updating it. Review any dependency change with the
 corresponding Cargo lock diff. Nix supplies both the public Ghostty
 headers and the linked library from the same derivation. Cargo uses
 the locked crate set during the offline package build.
+
+## Optional hardware check
+
+Choose the Vulkan driver manifest and render node for the same GPU.
+Set `ICD` and `RENDER_NODE` to those paths. Run the command below to
+use the GPU in a headless compositor. The hardware case requires a
+render node that the current user can access. The default smoke check
+uses software rendering and needs no render node.
+
+```sh
+nix develop .#smoke -c env VK_DRIVER_FILES="$ICD" WLR_RENDER_DRM_DEVICE="$RENDER_NODE" python3 -u scripts/smoke.py /tmp/rterm-gpu-test env -u LD_LIBRARY_PATH -u FONTCONFIG_FILE nix run .# --
+```

@@ -227,7 +227,7 @@ def accept(home, pid, pointer):
     # Select the first word with the private pointer. Only the terminal's
     # clipboard shortcuts can turn this selection back into a command.
     enter("cliptext")
-    time.sleep(.4)
+    time.sleep(0.4)
     pointer.move(32, 85)
     pointer.button(True)
     pointer.move(79, 85)
@@ -239,7 +239,7 @@ def accept(home, pid, pointer):
     marker("pasted")
     enter("cancel")
     marker("start")
-    time.sleep(.25)
+    time.sleep(0.25)
     shortcut("w")
     capture("confirm")
     key("-k", "Escape")
@@ -365,20 +365,23 @@ def notebook(home, pointer):
     shells(5)
 
     def washes():
-        return tuple(run("grim", "-t", "ppm", "-g", f"{x},2 180x12", "-")
-                     for x in (80, 760))
+        return tuple(
+            run("grim", "-t", "ppm", "-g", f"{x},2 180x12", "-") for x in (80, 760)
+        )
 
     before = washes()
     for rgb in ("#009192", "#e793bc"):
         temp.write_text(json.dumps({"appearance": {"accent": rgb}}))
         temp.replace(path)
-        wait_for(lambda: all(a != b for a, b in zip(washes(), before)),
-                 "both windows updated")
+        wait_for(
+            lambda old=before: all(a != b for a, b in zip(washes(), old)),
+            "both windows updated",
+        )
         before = washes()
     capture("windows")
     path.unlink()
     shortcut("w")
-    time.sleep(.5)
+    time.sleep(0.5)
     aligned = []
     for num in (3, 4, 5, 6):
         scale = num / 3
@@ -398,8 +401,8 @@ def notebook(home, pointer):
 
 
 def fish_session(home, pointer):
-    """Check another interactive shell and bracketed editing with no startup files."""
-    time.sleep(.8)
+    """Check another interactive shell and cursor editing with no startup files."""
+    time.sleep(0.8)
     pointer.move(130, 160)
     pointer.button(True)
     pointer.button(False)
@@ -407,7 +410,19 @@ def fish_session(home, pointer):
     cwd = home / "fishcwd"
     wait_for(lambda: cwd.exists() and cwd.stat().st_size, "fish working directory")
     assert cwd.read_text().strip() == str(home / "work")
-    key("-d", "20", "echo fih", "-k", "Left", "s", "-k", "End", " > ../result", "-k", "Return")
+    key(
+        "-d",
+        "20",
+        "echo fih",
+        "-k",
+        "Left",
+        "s",
+        "-k",
+        "End",
+        " > ../result",
+        "-k",
+        "Return",
+    )
     result = home / "result"
     wait_for(lambda: result.exists() and result.stat().st_size, "fish cursor editing")
     assert result.read_text().strip() == "fish"
@@ -437,6 +452,7 @@ def session(home, command, fish):
         "VK_DRIVER_FILES",
         "XKB_CONFIG_ROOT",
     )
+    render_node = os.environ.get("WLR_RENDER_DRM_DEVICE")
     env = {k: os.environ[k] for k in keep if k in os.environ}
     os.environ.clear()
     os.environ.update(
@@ -448,9 +464,11 @@ def session(home, command, fish):
         XDG_CONFIG_HOME=str(home / ".config"),
         LANG="C.UTF-8",
         WLR_BACKENDS="headless",
-        WLR_RENDERER="pixman",
+        WLR_RENDERER="gles2" if render_node else "pixman",
         WLR_LIBINPUT_NO_DEVICES="1",
     )
+    if render_node:
+        os.environ["WLR_RENDER_DRM_DEVICE"] = render_node
     # Do not activate desktop services such as the document portal.
     config = home / "bus.conf"
     config.write_text("""<busconfig>
@@ -521,7 +539,9 @@ def session(home, command, fish):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--fish", action="store_true", help="test fish with no startup files")
+    parser.add_argument(
+        "--fish", action="store_true", help="test fish with no startup files"
+    )
     parser.add_argument("output", type=Path, help="new directory for test captures")
     parser.add_argument(
         "command", nargs=argparse.REMAINDER, help="client command before directory"

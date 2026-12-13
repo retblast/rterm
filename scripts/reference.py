@@ -61,15 +61,26 @@ def main():
     local = html.splitlines()
     # The export adapts selectors for a stationary frame. Only compare
     # shared surface painters, button rules and pointer routines verbatim.
-    blocks = [(37, 12, 7), (44, 64, 4), (53, 120, 38), (91, 219, 22),
-              (315, 489, 58), (377, 551, 19), (396, 572, 88)]
+    blocks = [
+        (37, 12, 7),
+        (44, 64, 4),
+        (53, 120, 38),
+        (91, 219, 22),
+        (315, 489, 58),
+        (377, 551, 19),
+        (396, 572, 88),
+    ]
     for line, ref, count in blocks:
-        expected = source[ref - 1:ref - 1 + count]
-        assert local[line - 1:line - 1 + count] == expected, f"Drift at line {line}"
+        expected = source[ref - 1 : ref - 1 + count]
+        assert local[line - 1 : line - 1 + count] == expected, f"Drift at line {line}"
 
-    for name in ("gpui-pre/src/scene.rs", "gpui-pre/src/window.rs",
-                 "gpui-pre-wgpu/src/projective.wgsl", "gpui-pre-wgpu/src/shaders.wgsl",
-                 "gpui-pre-wgpu/src/wgpu_renderer.rs"):
+    for name in (
+        "gpui-pre/src/scene.rs",
+        "gpui-pre/src/window.rs",
+        "gpui-pre-wgpu/src/projective.wgsl",
+        "gpui-pre-wgpu/src/shaders.wgsl",
+        "gpui-pre-wgpu/src/wgpu_renderer.rs",
+    ):
         path = "vendor/" + name
         assert (ROOT / path).read_bytes() == pinned(path), f"Drift in {name}"
     print("Preview SHA-256", hashlib.sha256(html.encode()).hexdigest())
