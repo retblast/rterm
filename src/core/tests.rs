@@ -232,3 +232,25 @@ fn directory_changes_follow_the_shell() {
         s.cwd.as_deref() == Some(std::path::Path::new("/"))
     });
 }
+
+#[test]
+fn search_reveals_older_rows_and_wraps() {
+    let session = shell(
+        "echo '界MATCH match'; for ((i=0;i<1400;++i)); do echo $i; done; echo 'last match'; read -r x",
+    );
+    wait(&session, |s| text(s).contains("last match"));
+    session.search("Match".into());
+    wait(&session, |s| {
+        s.hit.is_some_and(|(_, start, end)| (start, end) == (5, 9))
+    });
+    session.search("Match".into());
+    wait(&session, |s| s.hit == Some((0, 8, 12)));
+    session.search("Match".into());
+    wait(&session, |s| s.hit == Some((0, 2, 6)));
+    session.search("Match".into());
+    wait(&session, |s| {
+        s.hit.is_some_and(|(_, start, end)| (start, end) == (5, 9))
+    });
+    session.search(String::new());
+    wait(&session, |s| s.hit.is_none());
+}

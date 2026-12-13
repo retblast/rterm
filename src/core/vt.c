@@ -94,6 +94,7 @@ Vt *rt_new(uint16_t cols, uint16_t rows) {
 	    ghostty_terminal_set(vt->term, GHOSTTY_TERMINAL_OPT_SIZE, report_size) ||
 	    ghostty_terminal_set(vt->term, GHOSTTY_TERMINAL_OPT_DEVICE_ATTRIBUTES, attributes) ||
 	    ghostty_terminal_set(vt->term, GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_STORAGE_LIMIT, NULL) ||
+	    ghostty_terminal_set(vt->term, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES, &(size_t){32 * 1024 * 1024}) ||
 	    ghostty_terminal_set(vt->term, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_LINES, &(size_t){10000}) ||
 	    ghostty_terminal_set(vt->term, GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND, &(GhosttyColorRgb){36,36,36}) ||
 	    ghostty_terminal_set(vt->term, GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND, &(GhosttyColorRgb){228,228,224}) ||
@@ -283,4 +284,39 @@ size_t rt_mouse(Vt *vt, uint16_t x, uint16_t y, uint8_t button, uint8_t action,
 	if (ghostty_mouse_encoder_encode(vt->mouse, vt->event, out, cap, &written))
 		return SIZE_MAX;
 	return written;
+}
+
+// Search uses physical screen rows. The two selection references and
+// formatter borrow the terminal only for the duration of this call.
+size_t rt_history(Vt *vt, uint32_t first, uint32_t last, uint8_t *buf, size_t cap) {
+	GhosttySelection sel = GHOSTTY_INIT_SIZED(GhosttySelection);
+	sel.start.size = sel.end.size = sizeof(GhosttyGridRef);
+	GhosttyPoint start = {.tag = GHOSTTY_POINT_TAG_SCREEN, .value.coordinate = {0, first}};
+	GhosttyPoint end = {.tag = GHOSTTY_POINT_TAG_SCREEN, .value.coordinate = {vt->size.columns - 1, last}};
+	if (ghostty_terminal_grid_ref(vt->term, start, &sel.start) ||
+	    ghostty_terminal_grid_ref(vt->term, end, &sel.end)) return SIZE_MAX;
+	GhosttyFormatterTerminalOptions options = GHOSTTY_INIT_SIZED(GhosttyFormatterTerminalOptions);
+	options.emit = GHOSTTY_FORMATTER_FORMAT_PLAIN;
+	options.trim = true;
+	options.selection = &sel;
+	GhosttyFormatter fmt;
+	if (ghostty_formatter_terminal_new(NULL, &fmt, vt->term, options)) return SIZE_MAX;
+	size_t len;
+	GhosttyResult result = ghostty_formatter_format_buf(fmt, buf, cap, &len);
+	ghostty_formatter_free(fmt);
+	return result == GHOSTTY_SUCCESS || result == GHOSTTY_OUT_OF_SPACE ? len : SIZE_MAX;
+}
+
+bool rt_position(Vt *vt, size_t *total, size_t *offset) {
+	GhosttyTerminalScrollbar bar;
+	CHECK(ghostty_terminal_get(vt->term, GHOSTTY_TERMINAL_DATA_SCROLLBAR, &bar));
+	*total = bar.total;
+	*offset = bar.offset;
+	return true;
+}
+
+void rt_scroll_to(Vt *vt, size_t row) {
+	ghostty_terminal_scroll_viewport(vt->term, (GhosttyTerminalScrollViewport){
+		.tag = GHOSTTY_SCROLL_VIEWPORT_ROW, .value.row = row,
+	});
 }

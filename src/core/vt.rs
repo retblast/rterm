@@ -57,6 +57,9 @@ unsafe extern "C" {
     fn rt_free(vt: Handle);
     fn rt_resize(vt: Handle, cols: u16, rows: u16, width: u16, height: u16) -> bool;
     fn rt_scroll(vt: Handle, delta: i32);
+    fn rt_scroll_to(vt: Handle, row: usize);
+    fn rt_position(vt: Handle, total: *mut usize, offset: *mut usize) -> bool;
+    fn rt_history(vt: Handle, first: u32, last: u32, buf: *mut u8, cap: usize) -> usize;
     fn rt_write(vt: Handle, data: *const u8, len: usize, out: *mut u8, cap: usize) -> usize;
     fn rt_update(vt: Handle, frame: *mut Frame) -> bool;
     fn rt_row(vt: Handle, dirty: *mut bool) -> bool;
@@ -124,6 +127,41 @@ impl Vt {
 
     pub fn scroll(&mut self, delta: i32) {
         unsafe { rt_scroll(self.handle.as_ptr(), delta) }
+    }
+
+    pub fn reveal(&mut self, row: usize) {
+        let top = row.saturating_sub(self.size.rows as usize / 2);
+        unsafe { rt_scroll_to(self.handle.as_ptr(), top) }
+    }
+
+    pub fn position(&self) -> io::Result<(usize, usize)> {
+        let (mut total, mut offset) = (0, 0);
+        check(unsafe { rt_position(self.handle.as_ptr(), &mut total, &mut offset) })?;
+        Ok((total, offset))
+    }
+
+    pub fn history<'a>(
+        &mut self,
+        first: usize,
+        last: usize,
+        buf: &'a mut Vec<u8>,
+    ) -> io::Result<&'a str> {
+        loop {
+            let len = unsafe {
+                rt_history(
+                    self.handle.as_ptr(),
+                    first as u32,
+                    last as u32,
+                    buf.as_mut_ptr(),
+                    buf.len(),
+                )
+            };
+            if len <= buf.len() {
+                return str::from_utf8(&buf[..len]).map_err(io::Error::other);
+            }
+            check(len <= 8 * 1024 * 1024)?;
+            buf.resize(len, 0);
+        }
     }
 
     pub fn write(&mut self, bytes: &[u8]) -> io::Result<&[u8]> {

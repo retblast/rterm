@@ -1,6 +1,7 @@
 //! A session has one PTY owner. It publishes immutable snapshots and at
 //! most one pending change notification, independent of UI frame rate.
 mod pty;
+mod search;
 mod vt;
 
 use pty::Pty;
@@ -35,6 +36,8 @@ pub struct Snapshot {
     pub mouse_tracking: bool,
     pub title: String,
     pub cwd: Option<PathBuf>,
+    /// Viewport row, start column and inclusive end column.
+    pub hit: Option<(usize, usize, usize)>,
     pub exited: bool,
     pub busy: bool,
     pub error: Option<String>,
@@ -64,6 +67,7 @@ enum Input {
     Paste(Vec<u8>),
     Resize(Size),
     Scroll(i32),
+    Search(String),
     Key(String, String, u8),
     Mouse(u16, u16, u8, u8),
 }
@@ -73,6 +77,7 @@ impl Input {
         match self {
             Self::Bytes(bytes) | Self::Paste(bytes) => bytes.len(),
             Self::Key(name, text, _) => name.len() + text.len(),
+            Self::Search(query) => query.len(),
             _ => 0,
         }
     }
@@ -121,6 +126,7 @@ impl Session {
             queue: queue.clone(),
             frame: Snapshot::default(),
             pending: VecDeque::new(),
+            search: search::Search::default(),
         };
         thread::Builder::new()
             .name("rterm-pty".into())
@@ -188,6 +194,11 @@ impl Session {
         self.enqueue(Input::Scroll(delta));
     }
 
+    /// Search backward by physical row. Repeat to wrap. Empty clears the hit.
+    pub fn search(&self, query: String) {
+        self.enqueue(Input::Search(query));
+    }
+
     fn enqueue(&self, input: Input) {
         let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
         if matches!(input, Input::Resize(_)) && matches!(queue.items.back(), Some(Input::Resize(_)))
@@ -219,6 +230,7 @@ struct Worker {
     queue: Arc<Mutex<Queue>>,
     frame: Snapshot,
     pending: VecDeque<u8>,
+    search: search::Search,
 }
 
 impl Worker {
@@ -258,6 +270,7 @@ impl Worker {
             match input {
                 Input::Resize(size) => {
                     if self.size != size {
+                        self.search.clear();
                         vt.resize(size)?;
                         self.pty.resize(size)?;
                         self.size = size;
@@ -265,7 +278,12 @@ impl Worker {
                     }
                 }
                 Input::Scroll(delta) => {
+                    self.search.clear();
                     vt.scroll(delta);
+                    dirty = true;
+                }
+                Input::Search(query) => {
+                    self.search.start(query, vt)?;
                     dirty = true;
                 }
                 Input::Mouse(x, y, button, action) => {
@@ -279,6 +297,7 @@ impl Worker {
                         _ => unreachable!(),
                     };
                     if !bytes.is_empty() {
+                        self.search.clear();
                         self.pending.extend(bytes);
                         vt.scroll(0);
                         dirty = true;
@@ -298,6 +317,13 @@ impl Worker {
         let mut buf = [0; 8192];
         loop {
             dirty |= self.input(&mut vt)?;
+            if self.search.active() {
+                if self.search.step(&mut vt, self.size).is_err() {
+                    self.frame.error = Some("Cannot read scrollback".into());
+                    self.search.clear();
+                }
+                dirty |= !self.search.active();
+            }
             let now = Instant::now();
             if check_busy.is_some_and(|time| now >= time) {
                 dirty |= self.frame.busy != self.pty.busy();
@@ -309,6 +335,7 @@ impl Worker {
             }
             if dirty && now >= next_frame {
                 vt.update(&mut self.frame)?;
+                self.search.annotate(&vt, &mut self.frame)?;
                 self.frame.busy = self.pty.busy();
                 self.publish();
                 dirty = false;
@@ -328,7 +355,7 @@ impl Worker {
                 &self.reader,
                 self.pending.len() < 9 * 1024 * 1024,
                 !self.pending.is_empty(),
-                timeout,
+                if self.search.active() { 0 } else { timeout },
             )?;
             if ready.wake {
                 match self.reader.read(&mut buf) {
@@ -364,6 +391,7 @@ impl Worker {
             }
             if done {
                 vt.update(&mut self.frame)?;
+                self.search.annotate(&vt, &mut self.frame)?;
                 return Ok(());
             }
             if ready.write {
