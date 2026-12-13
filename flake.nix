@@ -3,7 +3,7 @@
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
   outputs =
-    { nixpkgs, ... }:
+    { self, nixpkgs, ... }:
     let
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
@@ -70,21 +70,38 @@
         program = lib.getExe terminal;
         meta.description = "Native Wayland terminal";
       };
-      devShells.${system}.default = pkgs.mkShell {
-        strictDeps = true;
-        packages =
-          tools
-          ++ (with pkgs; [
-            cargo
-            rustc
-            rustfmt
-            clippy
-            zig_0_16
-            git
-          ]);
-        buildInputs = libraries;
-        LD_LIBRARY_PATH = lib.makeLibraryPath libraries;
-        FONTCONFIG_FILE = fonts;
+      devShells.${system} = {
+        default = pkgs.mkShell {
+          strictDeps = true;
+          packages =
+            tools
+            ++ (with pkgs; [
+              cargo
+              rustc
+              rustfmt
+              clippy
+              zig_0_16
+              git
+            ]);
+          buildInputs = libraries;
+          LD_LIBRARY_PATH = lib.makeLibraryPath libraries;
+          FONTCONFIG_FILE = fonts;
+        };
+        smoke = pkgs.mkShell {
+          LD_LIBRARY_PATH = lib.makeLibraryPath libraries;
+          FONTCONFIG_FILE = fonts;
+          inputsFrom = [ self.devShells.${system}.default ];
+          packages = with pkgs; [
+            sway-unwrapped
+            wtype
+            grim
+            vim
+            python3
+            dbus
+            bashInteractive
+          ];
+          VK_DRIVER_FILES = "${pkgs.mesa}/share/vulkan/icd.d/lvp_icd.x86_64.json";
+        };
       };
       checks.${system} = {
         headless = terminal;
