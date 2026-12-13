@@ -80,6 +80,29 @@ impl Pty {
         std::fs::read_link(format!("/proc/{}/cwd", self.child.id())).ok()
     }
 
+    pub fn foreground(&self) -> Option<super::Process> {
+        // The master descriptor stays open for the lifetime of this owner.
+        let pid = unsafe { libc::tcgetpgrp(self.master.as_raw_fd()) };
+        if pid <= 0 {
+            return None;
+        }
+        let data = std::fs::read(format!("/proc/{pid}/status")).ok()?;
+        let status = String::from_utf8_lossy(&data);
+        let field = |key: &str| {
+            status
+                .lines()
+                .find_map(|line| line.strip_prefix(key))
+                .map(str::trim)
+        };
+        let name = field("Name:")?
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(16)
+            .collect();
+        let rss_kib = field("VmRSS:").and_then(|s| s.split_whitespace().next()?.parse().ok());
+        Some(super::Process { pid, name, rss_kib })
+    }
+
     pub fn busy(&self) -> bool {
         let fg = unsafe { libc::tcgetpgrp(self.master.as_raw_fd()) };
         fg > 0 && fg != self.child.id() as i32

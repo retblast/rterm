@@ -236,10 +236,20 @@ fn interactive_job_control_and_interrupt() {
     let session = Session::start(command, 80, 8).unwrap();
     wait(&session, |s| text(s).contains("ready>"));
     session.send(b"sleep 60\r".to_vec());
-    wait(&session, |s| s.busy);
+    let frame = wait(&session, |s| {
+        s.busy
+            && s.foreground
+                .as_ref()
+                .is_some_and(|p| p.name == "sleep" && p.rss_kib.is_some_and(|rss| rss > 0))
+    });
+    let pid = frame.foreground.as_ref().unwrap().pid;
     session.key("c", None, true, false, false);
     wait(&session, |s| {
-        !s.busy && text(s).matches("ready>").count() == 2
+        !s.busy
+            && s.foreground
+                .as_ref()
+                .is_some_and(|p| p.pid != pid && p.name == "bash")
+            && text(s).matches("ready>").count() == 2
     });
     session.send(b"exit\r".to_vec());
     wait(&session, |s| s.exited);

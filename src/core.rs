@@ -28,6 +28,14 @@ pub struct Cell {
     pub strike: bool,
 }
 
+/// Linux foreground process group leader. RSS excludes other group members.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Process {
+    pub pid: i32,
+    pub name: String,
+    pub rss_kib: Option<u64>,
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct Snapshot {
     pub lines: Vec<Arc<Vec<Cell>>>,
@@ -40,6 +48,7 @@ pub struct Snapshot {
     pub hit: Option<(usize, usize, usize)>,
     pub exited: bool,
     pub busy: bool,
+    pub foreground: Option<Process>,
     pub error: Option<String>,
 }
 
@@ -253,6 +262,7 @@ impl Worker {
         }
         self.frame.exited = true;
         self.frame.busy = false;
+        self.frame.foreground = None;
         self.frame.cursor = None;
         self.publish();
     }
@@ -320,6 +330,7 @@ impl Worker {
     fn history(&mut self, mut vt: Vt) -> io::Result<()> {
         self.frame.exited = true;
         self.frame.busy = false;
+        self.frame.foreground = None;
         self.pending = VecDeque::new();
         let mut buf = [0; 8192];
         loop {
@@ -348,6 +359,7 @@ impl Worker {
         let mut dirty = true;
         let mut next_frame = Instant::now();
         let mut check_busy = None;
+        let mut sample_at = next_frame;
         let mut buf = [0; 8192];
         loop {
             dirty |= self.input(&mut vt, Some(&pty))?;
@@ -359,6 +371,12 @@ impl Worker {
                 dirty |= !self.search.active();
             }
             let now = Instant::now();
+            if now >= sample_at || check_busy.is_some_and(|time| now >= time) {
+                let foreground = pty.foreground();
+                dirty |= self.frame.foreground != foreground;
+                self.frame.foreground = foreground;
+                sample_at = now + Duration::from_secs(2);
+            }
             if check_busy.is_some_and(|time| now >= time) {
                 dirty |= self.frame.busy != pty.busy();
                 if let Some(cwd) = pty.cwd() {
@@ -370,17 +388,22 @@ impl Worker {
             if dirty && now >= next_frame {
                 vt.update(&mut self.frame)?;
                 self.search.annotate(&vt, &mut self.frame)?;
-                self.frame.busy = pty.busy();
+                let busy = pty.busy();
+                if busy != self.frame.busy {
+                    self.frame.foreground = pty.foreground();
+                }
+                self.frame.busy = busy;
                 self.publish();
                 dirty = false;
                 next_frame = now + Duration::from_millis(8);
             }
-            // Sleep indefinitely when the screen is stable. A bounded
+            // Sleep between process samples when the screen is stable. A bounded
             // read burst lets input, cancellation and redraws make progress.
             let timeout = dirty
                 .then_some(next_frame)
                 .into_iter()
                 .chain(check_busy)
+                .chain([sample_at])
                 .min()
                 .map_or(-1, |t| {
                     t.saturating_duration_since(Instant::now()).as_millis() as i32 + 1
