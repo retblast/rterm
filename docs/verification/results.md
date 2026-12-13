@@ -101,6 +101,11 @@ A private virtual KWin 6.8.3 session advertised background effects.
 The packaged client sent a blur region request. This checks protocol
 use only. It does not measure the visible blur radius.
 
+The synthetic Wayland input method sent [preedit text](native/preedit.png)
+and then [committed Japanese text](native/committed.png). The test
+checks the underline across four cells and the exact UTF-8 line that
+Bash wrote to a private file. It does not exercise a candidate window.
+
 ## Coverage limits
 
 - No live wallpaper producer was available. The tests use injected
