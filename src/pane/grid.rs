@@ -179,15 +179,10 @@ impl Pane {
                             _ => (),
                         }
                     }
-                    let composing = caret && !self.preedit.is_empty();
-                    let text = if composing {
-                        self.preedit.clone()
-                    } else {
-                        row[x..end]
-                            .iter()
-                            .map(|c| c.text.as_str())
-                            .collect::<String>()
-                    };
+                    let text = row[x..end]
+                        .iter()
+                        .map(|c| c.text.as_str())
+                        .collect::<String>();
                     if !text.trim().is_empty() || cell.underline || cell.strike {
                         let mut font = self.font.clone();
                         if cell.bold {
@@ -201,7 +196,7 @@ impl Pane {
                             font,
                             color: rgb(fg).into(),
                             background_color: None,
-                            underline: (cell.underline || composing).then(|| UnderlineStyle {
+                            underline: cell.underline.then(|| UnderlineStyle {
                                 thickness: px(1.),
                                 ..Default::default()
                             }),
@@ -218,6 +213,35 @@ impl Pane {
                     }
                     x = end;
                 }
+            }
+            // Paint composition last so cell backgrounds cannot cover it.
+            if let Some((x, y)) = frame.cursor
+                && focused
+                && !frame.exited
+                && !self.preedit.is_empty()
+            {
+                let run = TextRun {
+                    len: self.preedit.len(),
+                    font: self.font.clone(),
+                    color: rgb(INK).into(),
+                    background_color: None,
+                    underline: Some(UnderlineStyle {
+                        thickness: px(1.),
+                        ..Default::default()
+                    }),
+                    strikethrough: None,
+                };
+                let line = w.text_system().shape_line(
+                    self.preedit.clone().into(),
+                    font_size,
+                    &[run],
+                    None,
+                );
+                let mut area = self.geometry.bounds(x, y);
+                area.size.width = line.width;
+                area.origin.x = area.origin.x.min(b.right() - line.width).max(b.left());
+                w.paint_quad(fill(area, rgb(PAPER)));
+                let _ = line.paint(area.origin, px(height), TextAlign::Left, None, w, cx);
             }
         })
     }

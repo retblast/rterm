@@ -86,6 +86,7 @@ the development library and font variables tests the package wrapper.
 ```sh
 nix develop .#smoke -c python3 -u scripts/smoke.py /tmp/rterm-bash-test env -u LD_LIBRARY_PATH -u FONTCONFIG_FILE nix run .# --
 nix develop .#smoke -c python3 -u scripts/smoke.py --fish /tmp/rterm-fish-test env -u LD_LIBRARY_PATH -u FONTCONFIG_FILE nix run .# --
+nix develop .#smoke -c python3 -u scripts/smoke.py --ime /tmp/rterm-ime-test env -u LD_LIBRARY_PATH -u FONTCONFIG_FILE nix run .# --
 ```
 
 For a debug build, first run `nix develop -c cargo build --locked`.

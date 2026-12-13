@@ -423,6 +423,88 @@ def notebook(home, pointer):
     assert all(aligned), "Check first-tab edge positions"
 
 
+def ime_session(home, pointer):
+    """Send preedit and committed text through Sway's private input method."""
+    wait_for((home / "pids").is_file, "initial shell")
+    pointer.move(140, 200)
+    pointer.button(True)
+    pointer.button(False)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+        conn.settimeout(3)
+        conn.connect(str(home / "run" / os.environ["WAYLAND_DISPLAY"]))
+
+        def send(obj, op, *args):
+            count = len(args) + 2
+            conn.sendall(struct.pack(f"{count}I", obj, (count * 4 << 16) | op, *args))
+
+        def string(value):
+            data = value.encode() + b"\0"
+            count = (len(data) + 3) // 4
+            return [
+                len(data),
+                *struct.unpack(f"{count}I", data.ljust(4 * count, b"\0")),
+            ]
+
+        send(1, 1, 2)  # get_registry
+        send(1, 0, 3)  # sync
+        with conn.makefile("rb") as stream:
+            globals_seen = {}
+            serial = 0
+
+            def dispatch_until(callback):
+                nonlocal serial
+                while True:
+                    obj, header = struct.unpack("II", stream.read(8))
+                    data = stream.read((header >> 16) - 8)
+                    op = header & 65535
+                    if obj == callback:
+                        return
+                    if obj == 2 and op == 0:
+                        name, length = struct.unpack_from("II", data)
+                        globals_seen[data[8 : 7 + length].decode()] = name
+                    if obj == 6 and op == 5:
+                        serial += 1  # zwp_input_method_v2.done
+
+            dispatch_until(3)
+            for obj, interface in [
+                (4, "wl_seat"),
+                (5, "zwp_input_method_manager_v2"),
+            ]:
+                send(2, 0, globals_seen[interface], *string(interface), 1, obj)
+            send(5, 0, 4, 6)  # get_input_method
+            # Refocus the private surface after Sway adds the virtual keyboard.
+            with sp.Popen(["wtype", "-s", "1800", "echo ", "-s", "3500"]) as keyboard:
+                time.sleep(0.7)
+                sway("workspace 2")
+                time.sleep(0.2)
+                sway("workspace 1")
+                time.sleep(2.3)
+                send(1, 0, 7)
+                dispatch_until(7)
+                assert serial, "no input method state received"
+                send(6, 1, *string("kana"), 4, 4)
+                send(6, 3, serial)
+                capture("preedit")
+                # The underline must span all four cells of the fixed test prompt.
+                strip = run("grim", "-g", "150,74 50x21", "-t", "ppm", "-")
+                pixels = strip.split(b"\n", 3)[3][::3]
+                assert any(
+                    sum(v > 120 for v in pixels[i : i + 50]) >= 32
+                    for i in range(0, len(pixels), 50)
+                ), "composition did not span four cells"
+                send(1, 0, 8)
+                dispatch_until(8)
+                send(6, 0, *string("かな"))
+                send(6, 3, serial)
+                capture("committed")
+                keyboard.wait(timeout=5)
+    enter(" > ../composed")
+    result = home / "composed"
+    wait_for(lambda: result.exists() and result.stat().st_size, "committed text")
+    assert result.read_text() == "かな\n"
+    print("IME preedit and commit passed")
+
+
 def fish_session(home, pointer):
     """Check another interactive shell and cursor editing with no startup files."""
     time.sleep(0.8)
@@ -452,7 +534,7 @@ def fish_session(home, pointer):
     capture("fish")
 
 
-def session(home, command, fish):
+def session(home, command, fish, ime):
     runtime = home / "run"
     runtime.mkdir(mode=0o700)
     (home / "work").mkdir()
@@ -541,7 +623,9 @@ def session(home, command, fish):
                     pid = wait_for(focused, "mapped client", 60)
                     pointer = Pointer(runtime)
                     try:
-                        if fish:
+                        if ime:
+                            ime_session(home, pointer)
+                        elif fish:
                             fish_session(home, pointer)
                         else:
                             accept(home, pid, pointer)
@@ -562,7 +646,11 @@ def session(home, command, fish):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument(
+        "--ime", action="store_true", help="test text input method composition"
+    )
+    modes.add_argument(
         "--fish", action="store_true", help="test fish with no startup files"
     )
     parser.add_argument("output", type=Path, help="new directory for test captures")
@@ -576,4 +664,6 @@ if __name__ == "__main__":
         if not shutil.which(tool):
             sys.exit(f"Missing {tool}. Use nix develop .#smoke.")
     with tempfile.TemporaryDirectory(prefix="rterm-") as directory:
-        session(Path(directory), args.command or ["target/debug/rterm"], args.fish)
+        session(
+            Path(directory), args.command or ["target/debug/rterm"], args.fish, args.ime
+        )
