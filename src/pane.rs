@@ -8,6 +8,7 @@ use std::{path::PathBuf, sync::Arc};
 
 pub struct Pane {
     focus: FocusHandle,
+    focused: bool,
     session: Option<Session>,
     snapshot: Option<Arc<Snapshot>>,
     directory: PathBuf,
@@ -26,8 +27,10 @@ impl Pane {
     pub fn new(cwd: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let directory = cwd.clone();
         let focus = cx.focus_handle();
-        cx.on_focus(&focus, window, |_, _, cx| cx.notify()).detach();
-        cx.on_blur(&focus, window, |_, _, cx| cx.notify()).detach();
+        cx.on_focus(&focus, window, Self::focus_changed).detach();
+        cx.on_blur(&focus, window, Self::focus_changed).detach();
+        cx.observe_window_activation(window, Self::focus_changed)
+            .detach();
         let start = cx.background_spawn(async move { Session::spawn(cwd, 80, 24) });
         cx.spawn(async move |this, cx| {
             let session = match start.await {
@@ -67,6 +70,7 @@ impl Pane {
         .detach();
         Self {
             focus,
+            focused: false,
             session: None,
             snapshot: None,
             directory,
@@ -81,6 +85,17 @@ impl Pane {
             wheel: 0.,
         }
     }
+    fn focus_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focused = self.focus.is_focused(window) && window.is_window_active();
+        if self.focused != focused {
+            self.focused = focused;
+            if let Some(session) = &self.session {
+                session.focus(focused);
+            }
+        }
+        cx.notify();
+    }
+
     pub fn cwd(&self) -> PathBuf {
         self.snapshot
             .as_ref()

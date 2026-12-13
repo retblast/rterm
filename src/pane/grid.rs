@@ -231,8 +231,8 @@ fn same_run(a: &Cell, b: &Cell) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    #[::core::prelude::v1::test]
+    use super::{Arc, Cell, Geometry, Position, Selection, Snapshot, point, px};
+    #[test]
     fn select_wide_and_combining_in_reverse() {
         let row = |cells: &[&str]| {
             Arc::new(
@@ -257,7 +257,7 @@ mod tests {
         let word = Selection::expand(&frame, Position { row: 1, col: 1 }, false).unwrap();
         assert_eq!(word.text(&frame), "123");
     }
-    #[::core::prelude::v1::test]
+    #[test]
     fn fractional_pointer_maps_to_physical_cells() {
         for scale in [1., 4. / 3., 5. / 3., 2.] {
             let g = Geometry {

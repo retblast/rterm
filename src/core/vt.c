@@ -320,3 +320,12 @@ void rt_scroll_to(Vt *vt, size_t row) {
 		.tag = GHOSTTY_SCROLL_VIEWPORT_ROW, .value.row = row,
 	});
 }
+
+size_t rt_focus(Vt *vt, bool focused, char *out, size_t cap) {
+	GhosttyTerminalModeConfig mode = {.mode = GHOSTTY_MODE_FOCUS_EVENT};
+	if (ghostty_terminal_get(vt->term, GHOSTTY_TERMINAL_DATA_MODE, &mode)) return SIZE_MAX;
+	if (!mode.value) return 0;
+	size_t written;
+	GhosttyFocusEvent event = focused ? GHOSTTY_FOCUS_GAINED : GHOSTTY_FOCUS_LOST;
+	return ghostty_focus_encode(event, out, cap, &written) ? SIZE_MAX : written;
+}

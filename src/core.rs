@@ -69,6 +69,7 @@ enum Input {
     Scroll(i32),
     Search(String),
     Key(String, String, u8),
+    Focus(bool),
     Mouse(u16, u16, u8, u8),
 }
 
@@ -176,6 +177,10 @@ impl Session {
 
     /// Use zero-based cell coordinates. Buttons 1..5 are left, right,
     /// middle, wheel up and wheel down. Actions 0..2 are press, release, move.
+    pub fn focus(&self, focused: bool) {
+        self.enqueue(Input::Focus(focused));
+    }
+
     pub fn mouse(&self, x: u16, y: u16, button: u8, action: u8) {
         self.enqueue(Input::Mouse(x, y, button, action));
     }
@@ -287,6 +292,7 @@ impl Worker {
                     dirty = true;
                 }
                 _ if pty.is_none() => continue,
+                Input::Focus(active) => self.pending.extend(vt.focus(active)?),
                 Input::Mouse(x, y, button, action) => {
                     self.pending.extend(vt.mouse(x, y, button, action)?)
                 }

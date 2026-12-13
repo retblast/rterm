@@ -273,3 +273,14 @@ fn exited_session_keeps_searchable_output_until_close() {
     drop(session);
     while monitor.recv_blocking().is_ok() {}
 }
+
+#[test]
+fn focus_reports_require_mode_1004() {
+    let mut vt = terminal();
+    assert!(vt.focus(false).unwrap().is_empty());
+    vt.write(b"\x1b[?1004h").unwrap();
+    assert_eq!(vt.focus(false).unwrap(), b"\x1b[O");
+    assert_eq!(vt.focus(true).unwrap(), b"\x1b[I");
+    vt.write(b"\x1b[?1004l").unwrap();
+    assert!(vt.focus(true).unwrap().is_empty());
+}

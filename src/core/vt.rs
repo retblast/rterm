@@ -75,6 +75,7 @@ unsafe extern "C" {
         out: *mut u8,
         cap: usize,
     ) -> usize;
+    fn rt_focus(vt: Handle, focused: bool, out: *mut u8, cap: usize) -> usize;
     fn rt_mouse(
         vt: Handle,
         x: u16,
@@ -217,6 +218,14 @@ impl Vt {
                 out.len(),
             )
         };
+        check(n <= out.len())?;
+        out.truncate(n);
+        Ok(out)
+    }
+
+    pub fn focus(&mut self, focused: bool) -> io::Result<Vec<u8>> {
+        let mut out = vec![0; 8];
+        let n = unsafe { rt_focus(self.handle.as_ptr(), focused, out.as_mut_ptr(), out.len()) };
         check(n <= out.len())?;
         out.truncate(n);
         Ok(out)
