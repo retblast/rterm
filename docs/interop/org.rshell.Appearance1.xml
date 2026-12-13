@@ -1,0 +1,15 @@
+<!-- Proposed session bus API. This file does not register or activate a service. -->
+<node name="/org/rshell/Appearance1">
+	<interface name="org.rshell.Appearance1">
+		<method name="GetSnapshot">
+			<arg name="generation" type="t" direction="out"/>
+			<arg name="accent_rgb" type="u" direction="out"/>
+			<arg name="source" type="s" direction="out"/>
+		</method>
+		<signal name="Changed">
+			<arg name="generation" type="t"/>
+			<arg name="accent_rgb" type="u"/>
+			<arg name="source" type="s"/>
+		</signal>
+	</interface>
+</node>

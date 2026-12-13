@@ -81,20 +81,11 @@ The VT palette is independent of the provider.
 At rshell revision `d1226fe70902a5f4f4b71776f891cc5fcc1d3fc9`,
 `sync_wallpaper_accent` sets in-process tokens and can update compositor
 borders. No public resolved wallpaper colour producer was found.
-The following session bus contract is a proposal. It requires a separate
-rshell change and approval.
-
-- A versioned `org.rshell.Appearance1` service exposes `GetSnapshot()`
-  and `Changed`. Both return a generation, an availability flag and an
-  opaque 24-bit RGB value. Publish after each wallpaper or slideshow
-  transition. Clear availability when no wallpaper colour exists.
-- Subscribe to owner changes and updates before requesting the snapshot.
-  Keep the latest generation for the current owner. On disconnect, drop
-  the wallpaper value immediately. On a new owner, reset the generation
-  and request another snapshot. Ignore stale replies from the prior owner.
-- Use this value only when `appearance.wallpaper_accent` is enabled.
-  The current watcher passes no wallpaper colour. Tests inject values to
-  check precedence, absence and recovery.
+The [shared appearance proposal](interop/appearance.md) specifies a
+read-only session bus service for the final resolved accent. It covers
+startup, update ordering, owner changes and offline operation. It requires
+a separate rshell change. The current client uses files and has no live
+wallpaper subscription.
 
 ## Shared controls
 
