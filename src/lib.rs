@@ -1,3 +1,4 @@
+mod blur;
 pub mod core;
 pub mod pane;
 pub mod theme;

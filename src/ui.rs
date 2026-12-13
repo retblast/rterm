@@ -68,6 +68,8 @@ pub struct Workspace {
     query: String,
     motion: Motion,
     high_contrast: bool,
+    reduce_transparency: bool,
+    blurred: bool,
 }
 
 pub fn workspace(cwd: PathBuf, window: &mut Window, cx: &mut Context<Workspace>) -> Workspace {
@@ -85,6 +87,8 @@ pub fn workspace(cwd: PathBuf, window: &mut Window, cx: &mut Context<Workspace>)
         query: String::new(),
         motion: Motion::default(),
         high_contrast: false,
+        reduce_transparency: false,
+        blurred: false,
     };
     view.open_tab(window, cx);
     let weak = cx.weak_entity();
@@ -342,6 +346,15 @@ fn shortcut(key: &Keystroke, active: usize) -> Option<Command> {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let accent = cx.global::<Theme>().accent;
+        let blur = cx.global::<Theme>().blur && !self.high_contrast && !self.reduce_transparency;
+        if self.blurred != blur {
+            window.set_background_appearance(if blur {
+                WindowBackgroundAppearance::Blurred
+            } else {
+                WindowBackgroundAppearance::Opaque
+            });
+            self.blurred = blur;
+        }
         let width = f32::from(window.viewport_size().width);
         let pane = self.current().read(cx);
         let status = pane.status();
@@ -384,7 +397,7 @@ impl Render for Workspace {
             .font_family("Cantarell")
             .text_size(px(13.))
             .text_color(rgb(0x22303b))
-            .bg(wash(accent, self.high_contrast))
+            .bg(wash(accent, self.high_contrast, blur))
             .capture_key_down(cx.listener(Self::key))
             .on_mouse_move(cx.listener(|view, event, window, cx| {
                 view.resize_split(event, window, cx);

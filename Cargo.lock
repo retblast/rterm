@@ -4625,6 +4625,8 @@ dependencies = [
  "pkg-config",
  "serde_json",
  "toml 0.9.8",
+ "wayland-client",
+ "wayland-protocols",
 ]
 
 [[package]]

@@ -30,6 +30,7 @@ pub(super) enum Command {
     Confirm(Option<usize>),
     Contrast,
     ReduceMotion,
+    ReduceTransparency,
     Panel,
     MenuItem(usize),
     Toolbar,
@@ -101,7 +102,10 @@ impl Workspace {
             self.clear_query(cx);
         }
         if popup != Some(Popup::Preferences)
-            || !matches!(command, Zoom(_) | Contrast | ReduceMotion)
+            || !matches!(
+                command,
+                Zoom(_) | Contrast | ReduceMotion | ReduceTransparency
+            )
         {
             self.popup = None;
         }
@@ -131,6 +135,7 @@ impl Workspace {
             Paste => self.current().update(cx, |pane, cx| pane.paste(cx)),
             Zoom(delta) => self.current().update(cx, |pane, cx| pane.zoom(delta, cx)),
             Contrast => self.high_contrast = !self.high_contrast,
+            ReduceTransparency => self.reduce_transparency = !self.reduce_transparency,
             ReduceMotion => self.motion.reduced = !self.motion.reduced,
             Toolbar => {
                 self.toolbar.focus(window, cx);
@@ -214,6 +219,16 @@ impl Workspace {
                     Icon::Contrast,
                 )
                 .group(),
+                row(
+                    ReduceTransparency,
+                    "Reduce transparency",
+                    if self.reduce_transparency {
+                        "On"
+                    } else {
+                        "Off"
+                    },
+                    Icon::Contrast,
+                ),
                 row(
                     ReduceMotion,
                     "Reduce motion",
@@ -305,7 +320,7 @@ impl Workspace {
             .p(px(8.))
             .rounded(px(16.))
             .shadow_lg()
-            .bg(wash(accent, self.high_contrast))
+            .bg(wash(accent, self.high_contrast, false))
             .track_focus(&self.popup_focus)
             .occlude()
             .role(if popup == Popup::Search {

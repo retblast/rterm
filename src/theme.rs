@@ -12,6 +12,7 @@ use std::{
 const BLUE: u32 = 0x3584e4;
 pub struct Theme {
     pub accent: u32,
+    pub blur: bool,
 }
 impl Global for Theme {}
 
@@ -124,7 +125,23 @@ fn watch(dir: PathBuf, tx: async_channel::Sender<u32>) {
 }
 
 pub fn install(cx: &mut App) {
-    cx.set_global(Theme { accent: BLUE });
+    cx.set_global(Theme {
+        accent: BLUE,
+        blur: false,
+    });
+    let (changes, effects) = async_channel::bounded(1);
+    thread::spawn(move || crate::blur::monitor(changes));
+    cx.spawn(async move |cx| {
+        while let Ok(blur) = effects.recv().await {
+            cx.update(|cx| {
+                if cx.global::<Theme>().blur != blur {
+                    cx.global_mut::<Theme>().blur = blur;
+                    cx.refresh_windows();
+                }
+            });
+        }
+    })
+    .detach();
     let Some(dir) = directory() else { return };
     let (tx, rx) = async_channel::bounded(1);
     thread::spawn(move || watch(dir, tx));
@@ -132,7 +149,7 @@ pub fn install(cx: &mut App) {
         while let Ok(accent) = rx.recv().await {
             cx.update(|cx| {
                 if cx.global::<Theme>().accent != accent {
-                    cx.set_global(Theme { accent });
+                    cx.global_mut::<Theme>().accent = accent;
                     cx.refresh_windows();
                 }
             })

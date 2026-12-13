@@ -33,14 +33,15 @@ pub(super) fn mix(base: u32, accent: u32, weight: u32) -> u32 {
     })
 }
 
-pub(super) fn wash(accent: u32, high_contrast: bool) -> Background {
+pub(super) fn wash(accent: u32, high_contrast: bool, blur: bool) -> Background {
     if high_contrast {
         return rgb(0xffffff).into();
     }
+    let tint = |rgb: u32| rgba((rgb << 8) | if blur { 230 } else { 255 });
     linear_gradient(
         135.,
-        linear_color_stop(rgb(mix(0xedf7ff, accent, 14)), 0.),
-        linear_color_stop(rgb(mix(0xeaf1f6, accent, 4)), 1.),
+        linear_color_stop(tint(mix(0xedf7ff, accent, 14)), 0.),
+        linear_color_stop(tint(mix(0xeaf1f6, accent, 4)), 1.),
     )
 }
 
@@ -292,7 +293,7 @@ mod tests {
         }
         // Black minimises the light wash and white maximises editor ink.
         for (ink, paper) in [
-            (0x344351, mix(0xedf7ff, 0, 14)),
+            (0x344351, mix(mix(0xedf7ff, 0, 14), 0, 10)),
             (0x344351, mix(0xffffff, 0, 15)),
             (mix(0x172f42, 0xffffff, 25), 0xfffefc),
             (0x344351, 0xdbe3e9),
