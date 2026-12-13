@@ -254,3 +254,22 @@ fn search_reveals_older_rows_and_wraps() {
     session.search(String::new());
     wait(&session, |s| s.hit.is_none());
 }
+
+#[test]
+fn exited_session_keeps_searchable_output_until_close() {
+    let session = shell("echo start; seq 1 100; echo end");
+    let last = wait(&session, |s| s.exited);
+    assert!(last.cursor.is_none());
+    assert!(text(&last).contains("end"));
+    session.search("start".into());
+    let first = wait(&session, |s| s.hit.is_some());
+    assert!(text(&first).contains("start"));
+    session.scroll(0);
+    session.resize(40, 10);
+    let resized = wait(&session, |s| s.lines.len() == 10);
+    assert!(resized.exited && resized.cursor.is_none());
+    assert!(text(&resized).contains("end"));
+    let monitor = session.changed.clone();
+    drop(session);
+    while monitor.recv_blocking().is_ok() {}
+}

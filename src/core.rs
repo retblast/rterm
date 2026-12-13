@@ -119,7 +119,6 @@ impl Session {
         let queue = Arc::new(Mutex::new(Queue::default()));
         let worker = Worker {
             size,
-            pty,
             reader,
             notify,
             latest: latest.clone(),
@@ -130,7 +129,7 @@ impl Session {
         };
         thread::Builder::new()
             .name("rterm-pty".into())
-            .spawn(move || worker.run())?;
+            .spawn(move || worker.run(pty))?;
         Ok(Self {
             changed,
             latest,
@@ -223,7 +222,6 @@ impl Session {
 
 struct Worker {
     size: Size,
-    pty: Pty,
     reader: io::PipeReader,
     notify: async_channel::Sender<()>,
     latest: Shared,
@@ -244,8 +242,8 @@ impl Worker {
         let _ = self.notify.try_send(());
     }
 
-    fn run(mut self) {
-        if let Err(e) = self.drive() {
+    fn run(mut self, pty: Pty) {
+        if let Err(e) = self.drive(pty) {
             self.frame.error = Some(e.to_string());
         }
         self.frame.exited = true;
@@ -254,7 +252,7 @@ impl Worker {
         self.publish();
     }
 
-    fn input(&mut self, vt: &mut Vt) -> io::Result<bool> {
+    fn input(&mut self, vt: &mut Vt, pty: Option<&Pty>) -> io::Result<bool> {
         let mut dirty = false;
         while self.pending.len() < 64 * 1024 {
             let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
@@ -272,7 +270,9 @@ impl Worker {
                     if self.size != size {
                         self.search.clear();
                         vt.resize(size)?;
-                        self.pty.resize(size)?;
+                        if let Some(pty) = pty {
+                            pty.resize(size)?;
+                        }
                         self.size = size;
                         dirty = true;
                     }
@@ -286,6 +286,7 @@ impl Worker {
                     self.search.start(query, vt)?;
                     dirty = true;
                 }
+                _ if pty.is_none() => continue,
                 Input::Mouse(x, y, button, action) => {
                     self.pending.extend(vt.mouse(x, y, button, action)?)
                 }
@@ -308,15 +309,42 @@ impl Worker {
         Ok(dirty)
     }
 
-    fn drive(&mut self) -> io::Result<()> {
+    // Reap the child before publishing the exit. Keep only the VT and
+    // the wake pipe until the last handle to the pane goes away.
+    fn history(&mut self, mut vt: Vt) -> io::Result<()> {
+        self.frame.exited = true;
+        self.frame.busy = false;
+        self.pending = VecDeque::new();
+        let mut buf = [0; 8192];
+        loop {
+            while self.search.active() {
+                self.search.step(&mut vt, self.size)?;
+            }
+            vt.update(&mut self.frame)?;
+            self.search.annotate(&vt, &mut self.frame)?;
+            self.frame.cursor = None;
+            self.publish();
+            loop {
+                match self.reader.read(&mut buf) {
+                    Ok(0) => return Ok(()),
+                    Ok(_) if self.input(&mut vt, None)? => break,
+                    Ok(_) => {}
+                    Err(e) if transient(&e) => continue,
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+    }
+
+    fn drive(&mut self, mut pty: Pty) -> io::Result<()> {
         let mut vt = Vt::new(self.size)?;
-        self.frame.cwd = self.pty.cwd();
+        self.frame.cwd = pty.cwd();
         let mut dirty = true;
         let mut next_frame = Instant::now();
         let mut check_busy = None;
         let mut buf = [0; 8192];
         loop {
-            dirty |= self.input(&mut vt)?;
+            dirty |= self.input(&mut vt, Some(&pty))?;
             if self.search.active() {
                 if self.search.step(&mut vt, self.size).is_err() {
                     self.frame.error = Some("Cannot read scrollback".into());
@@ -326,8 +354,8 @@ impl Worker {
             }
             let now = Instant::now();
             if check_busy.is_some_and(|time| now >= time) {
-                dirty |= self.frame.busy != self.pty.busy();
-                if let Some(cwd) = self.pty.cwd() {
+                dirty |= self.frame.busy != pty.busy();
+                if let Some(cwd) = pty.cwd() {
                     dirty |= self.frame.cwd.as_ref() != Some(&cwd);
                     self.frame.cwd = Some(cwd);
                 }
@@ -336,7 +364,7 @@ impl Worker {
             if dirty && now >= next_frame {
                 vt.update(&mut self.frame)?;
                 self.search.annotate(&vt, &mut self.frame)?;
-                self.frame.busy = self.pty.busy();
+                self.frame.busy = pty.busy();
                 self.publish();
                 dirty = false;
                 next_frame = now + Duration::from_millis(8);
@@ -351,7 +379,7 @@ impl Worker {
                 .map_or(-1, |t| {
                     t.saturating_duration_since(Instant::now()).as_millis() as i32 + 1
                 });
-            let ready = self.pty.poll(
+            let ready = pty.poll(
                 &self.reader,
                 self.pending.len() < 9 * 1024 * 1024,
                 !self.pending.is_empty(),
@@ -368,7 +396,7 @@ impl Worker {
             let mut done = ready.exited;
             if ready.read || ready.exited {
                 for _ in 0..32 {
-                    match self.pty.master.read(&mut buf) {
+                    match pty.master.read(&mut buf) {
                         Ok(0) => {
                             done = true;
                             break;
@@ -390,12 +418,11 @@ impl Worker {
                 }
             }
             if done {
-                vt.update(&mut self.frame)?;
-                self.search.annotate(&vt, &mut self.frame)?;
-                return Ok(());
+                drop(pty);
+                return self.history(vt);
             }
             if ready.write {
-                match self.pty.master.write(self.pending.as_slices().0) {
+                match pty.master.write(self.pending.as_slices().0) {
                     Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
                     Ok(n) => {
                         self.pending.drain(..n);
