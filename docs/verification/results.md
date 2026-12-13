@@ -17,20 +17,20 @@ GPU render node. Sway used Pixman for software and GLES2 for hardware.
 | Measure | Software | Intel |
 | --- | ---: | ---: |
 | CPU ticks in a 3 s idle sample | 0 | 0 |
-| Median Return to screenshot, 7 trials | 71.4 ms | 40.9 ms |
-| Shell time to write 100,000 numbered lines | 165 ms | 150 ms |
+| Median Return to screenshot, 7 trials | 73.0 ms | 43.0 ms |
+| Shell time to write 100,000 numbered lines | 227 ms | 248 ms |
 | Distinct visual markers observed, up to 20 Hz | 30/30 | 30/30 |
 
 Idle samples use the process user and system tick counters. A zero
 difference is below the sampling resolution. The latency measurement
 includes virtual input, shell execution, rendering, compositor work and
 screen capture. It subtracts the explicit keyboard setup delay. Treat
-it as an upper bound. The marker test sampled the screen 123 times in
-each run. It can detect lost visible states at this rate. It does not
+it as an upper bound. The marker test sampled the screen 128 times with
+software rendering and 126 times on Intel. It can detect lost visible states at this rate. It does not
 measure display presentation deadlines or dropped frames at higher
 refresh rates.
 
-Bash ran in the requested directory. The PTY changed from 147 × 40 to
+Bash ran in the requested directory. The PTY changed from 147 × 39 to
 75 × 18 cells in the middle of typing a command. Vim saved the expected
 file. Mouse selection followed by clipboard copy and paste executed the
 selected test function. The close prompt preserved a running job. Ctrl+C
@@ -53,8 +53,24 @@ shows the memory field switched off. The test also switched it back on.
 
 A separate private Fontconfig fixture compared tab and prompt pixels
 with aliases and explicit family names. Both matched. Changing both
-alias targets changed both crops. The new geometry fits 147 × 40 cells
-at 1360 × 928 with the smoke fonts. The previous layout fit 144 × 38.
+alias targets changed both crops. The new geometry fits 147 × 39 cells
+at 1360 × 928 with the smoke fonts. The 40 px status strip matches the
+rcodE reference and uses one more grid row than the 24 px strip.
+
+## Split groups
+
+The private pointer selected each button in a [grouped tab](native/group.png).
+The test checked the shell PID for each selection and after Ctrl+Tab
+returned to the group. It checked that both buttons shared the top edge.
+Holding Alt expanded the tab to show the [group close button](native/group-expanded.png).
+The Intel run sampled 0, 4, 9, 13, 18 and 22 dark pixels across a
+22 px strip of the 30 px extension. Releasing Alt hid the button.
+
+The left pane ran a foreground job while the right pane had focus.
+Cancelling the [close prompt](native/group-confirm.png) preserved both
+shells and the job. Confirming it removed all three PIDs. The
+[neighboring tab](native/group-closed.png) still answered with its original PID.
+Both software and hardware runs passed these checks.
 
 ## Screenshots
 
@@ -96,7 +112,7 @@ renderers. The drift script checks seven shared CSS and JavaScript
 blocks and five renderer files against the rshell pin.
 
 The [build guide](../usage.md) lists the commands. Shell entry, rustfmt,
-Clippy with denied warnings, 28 Rust tests, flake checks, package build,
+Clippy with denied warnings, 30 Rust tests, flake checks, package build,
 the headless target and the packaged smoke runs passed. The embedding
 example compiled as a library. The first hover test exposed a duplicate
 style registration. The corrected build passed the pointer tests.
