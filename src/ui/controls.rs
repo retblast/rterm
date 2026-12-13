@@ -248,7 +248,6 @@ impl Workspace {
                     BoxShadow::new(px(0.), px(0.), rgb(ring).into()).spread_radius(px(2.)),
                 ])
             })
-            .hover(|d| d.bg(rgba(0x91aac333)))
             .on_click(cx.listener(move |view, _, window, cx| view.execute(command, window, cx)));
         self.pressure(base, command, cx).child(content)
     }
