@@ -61,18 +61,15 @@ def main():
     local = html.splitlines()
     # The export adapts selectors for a stationary frame. Only compare
     # shared surface painters, button rules and pointer routines verbatim.
-    blocks = [
-        (37, 12, 7),
-        (44, 64, 4),
-        (53, 120, 38),
-        (91, 219, 22),
-        (315, 489, 58),
-        (377, 551, 19),
-        (396, 572, 88),
-    ]
-    for line, ref, count in blocks:
+    blocks = [(12, 7), (64, 4), (120, 38), (219, 22), (489, 58), (551, 19), (572, 88)]
+    # Preview-only controls can shift the shared blocks. Check them in order.
+    cursor = 0
+    for ref, count in blocks:
         expected = source[ref - 1 : ref - 1 + count]
-        assert local[line - 1 : line - 1 + count] == expected, f"Drift at line {line}"
+        while cursor < len(local) and local[cursor : cursor + count] != expected:
+            cursor += 1
+        assert cursor < len(local), f"Drift in shared block at rshell line {ref}"
+        cursor += count
 
     for name in (
         "gpui-pre/src/scene.rs",
