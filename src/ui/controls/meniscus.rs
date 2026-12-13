@@ -441,32 +441,30 @@ const FOCUS_MARK: Hsla = Hsla {
 pub(super) fn keyboard_focus(control: Stateful<Div>, color: Rgba) -> Stateful<Div> {
     // A two-pixel ring and three-pixel gap around the one-pixel control edge.
     let outset = px(-6.);
-    control
-        .focus(|style| style.text_bg(FOCUS_MARK))
-        .child(
-            canvas(
-                |_, _, _| (),
-                move |bounds, (), window, _| {
-                    if window.text_style().background_color != Some(FOCUS_MARK) {
-                        return;
-                    }
-                    let fits = bounds.size.width.min(bounds.size.height) / 2.;
-                    window.paint_quad(quad(
-                        bounds,
-                        Corners::all(px(BUTTON + 5.).min(fits)),
-                        transparent_black(),
-                        px(2.),
-                        color,
-                        BorderStyle::Solid,
-                    ));
-                },
-            )
-            .absolute()
-            .top(outset)
-            .bottom(outset)
-            .left(outset)
-            .right(outset),
+    control.focus(|style| style.text_bg(FOCUS_MARK)).child(
+        canvas(
+            |_, _, _| (),
+            move |bounds, (), window, _| {
+                if window.text_style().background_color != Some(FOCUS_MARK) {
+                    return;
+                }
+                let fits = bounds.size.width.min(bounds.size.height) / 2.;
+                window.paint_quad(quad(
+                    bounds,
+                    Corners::all(px(BUTTON + 5.).min(fits)),
+                    transparent_black(),
+                    px(2.),
+                    color,
+                    BorderStyle::Solid,
+                ));
+            },
         )
+        .absolute()
+        .top(outset)
+        .bottom(outset)
+        .left(outset)
+        .right(outset),
+    )
 }
 
 #[cfg(test)]
