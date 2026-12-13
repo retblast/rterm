@@ -17,3 +17,7 @@ pkg-config = "0.3"
 
 [profile.dev]
 debug = 0
+
+[patch.crates-io]
+gpui-pre = { path = "vendor/gpui-pre" }
+gpui-pre-wgpu = { path = "vendor/gpui-pre-wgpu" }
