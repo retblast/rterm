@@ -115,6 +115,7 @@
           LD_LIBRARY_PATH = lib.makeLibraryPath libraries;
         };
         smoke = pkgs.mkShell {
+          RTERM_TEST_FONTS = "${pkgs.dejavu_fonts}:${pkgs.cantarell-fonts}";
           LD_LIBRARY_PATH = lib.makeLibraryPath libraries;
           FONTCONFIG_FILE = fonts;
           inputsFrom = [ self.devShells.${system}.default ];

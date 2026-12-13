@@ -10,8 +10,10 @@ pub struct Fonts {
 static FONTS: OnceLock<Fonts> = OnceLock::new();
 
 fn family(alias: &str) -> Option<String> {
+    // A bare hyphen starts the point size in Fontconfig pattern syntax.
+    let pattern = format!(":family={alias}");
     let output = Command::new(option_env!("RTERM_FC_MATCH").unwrap_or("fc-match"))
-        .args(["--format=%{family[0]}", "--", alias])
+        .args(["--format=%{family[0]}", "--", &pattern])
         .output()
         .ok()?;
     let name = String::from_utf8(output.stdout).ok()?;

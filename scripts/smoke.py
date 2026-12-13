@@ -578,7 +578,7 @@ def fish_session(home, pointer):
     capture("fish")
 
 
-def session(home, command, fish, ime):
+def session(home, command, fish, ime, check=accept):
     runtime = home / "run"
     runtime.mkdir(mode=0o700)
     (home / "work").mkdir()
@@ -678,7 +678,7 @@ def session(home, command, fish, ime):
                         elif fish:
                             fish_session(home, pointer)
                         else:
-                            accept(home, pid, pointer)
+                            check(home, pid, pointer)
                     finally:
                         pointer.connection.close()
                 except Exception:
