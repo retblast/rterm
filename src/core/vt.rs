@@ -38,6 +38,7 @@ struct Frame {
     visible: bool,
     mouse: bool,
     full: bool,
+    alternate: bool,
 }
 
 #[derive(Default)]
@@ -279,6 +280,7 @@ impl Vt {
             .take(256)
             .collect();
         snapshot.mouse_tracking = frame.mouse;
+        snapshot.alternate = frame.alternate;
         snapshot.cursor_style = frame.style;
         snapshot.cursor = frame
             .visible

@@ -83,9 +83,11 @@ fn scrollback_stays_anchored_and_alternate_screen_restores() {
     vt.scroll(0);
     vt.write(b"\x1b[?1049h\x1b[Halt").unwrap();
     vt.update(&mut frame).unwrap();
+    assert!(frame.alternate);
     assert!(text(&frame).starts_with("alt"));
     vt.write(b"\x1b[?1049l").unwrap();
     vt.update(&mut frame).unwrap();
+    assert!(!frame.alternate);
     assert!(text(&frame).contains("seven"));
 }
 

@@ -42,6 +42,7 @@ pub struct Snapshot {
     pub cursor: Option<(usize, usize)>,
     pub cursor_style: u8,
     pub mouse_tracking: bool,
+    pub alternate: bool,
     pub title: String,
     pub cwd: Option<PathBuf>,
     /// Viewport row, start column and inclusive end column.

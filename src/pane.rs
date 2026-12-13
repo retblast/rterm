@@ -187,7 +187,12 @@ impl Pane {
             return;
         }
         if let Some(session) = &self.session {
-            if m.shift && !m.control && matches!(k.key.as_str(), "pageup" | "pagedown") {
+            if m.shift
+                && !m.control
+                && !m.alt
+                && !self.frame().is_some_and(|f| f.alternate)
+                && matches!(k.key.as_str(), "pageup" | "pagedown")
+            {
                 let rows = self.geometry.rows.max(1) as i32;
                 session.scroll(if k.key == "pageup" { -rows } else { rows });
             } else {

@@ -325,11 +325,13 @@ impl Workspace {
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
+        let focused = self.current().focus_handle(cx).is_focused(window);
+        let alternate = focused && self.current().read(cx).frame().is_some_and(|f| f.alternate);
         if let Some(popup) = self.popup {
             self.popup_key(popup, key, window, cx);
-        } else if let Some(command) = shortcut(key, self.active) {
+        } else if let Some(command) = shortcut(key, self.active, alternate) {
             self.execute(command, window, cx);
-        } else if !self.current().focus_handle(cx).is_focused(window) {
+        } else if !focused {
             match key.key.as_str() {
                 "tab" if key.modifiers.shift => window.focus_prev(cx),
                 "tab" => window.focus_next(cx),
@@ -344,7 +346,7 @@ impl Workspace {
     }
 }
 
-fn shortcut(key: &Keystroke, active: usize) -> Option<Command> {
+fn shortcut(key: &Keystroke, active: usize, alternate: bool) -> Option<Command> {
     use Command::*;
     let m = key.modifiers;
     if m.alt || m.platform {
@@ -365,8 +367,10 @@ fn shortcut(key: &Keystroke, active: usize) -> Option<Command> {
             (true, _, "+" | "=") => Zoom(1),
             (true, _, "-") => Zoom(-1),
             (true, false, "0") => Zoom(0),
-            (false, false, "f10") => Show(Popup::Menu),
-            (false, false, "f6") => Toolbar,
+            (true, true, "f10") => Show(Popup::Menu),
+            (true, true, "f6") => Toolbar,
+            (false, false, "f10") if !alternate => Show(Popup::Menu),
+            (false, false, "f6") if !alternate => Toolbar,
             _ => return None,
         },
     )
@@ -429,16 +433,30 @@ mod tests {
     #[test]
     fn shortcuts_leave_interrupt_and_shell_keys_to_the_pty() {
         assert_eq!(
-            shortcut(&Keystroke::parse("ctrl-shift-n").unwrap(), 1),
+            shortcut(&Keystroke::parse("ctrl-shift-n").unwrap(), 1, false),
             Some(Command::NewWindow)
         );
         for key in ["ctrl-c", "ctrl-w", "ctrl-t", "ctrl-v", "ctrl-f", "tab"] {
-            assert_eq!(shortcut(&Keystroke::parse(key).unwrap(), 2), None);
+            assert_eq!(shortcut(&Keystroke::parse(key).unwrap(), 2, false), None);
         }
         assert_eq!(
-            shortcut(&Keystroke::parse("ctrl-shift-w").unwrap(), 2),
+            shortcut(&Keystroke::parse("ctrl-shift-w").unwrap(), 2, false),
             Some(Command::Close(2))
         );
+    }
+
+    #[test]
+    fn fullscreen_function_keys_reach_the_application() {
+        for (key, explicit, command) in [
+            ("f6", "ctrl-shift-f6", Command::Toolbar),
+            ("f10", "ctrl-shift-f10", Command::Show(super::Popup::Menu)),
+        ] {
+            let plain = Keystroke::parse(key).unwrap();
+            assert_eq!(shortcut(&plain, 0, false), Some(command));
+            assert_eq!(shortcut(&plain, 0, true), None);
+            let explicit = Keystroke::parse(explicit).unwrap();
+            assert_eq!(shortcut(&explicit, 0, true), Some(command));
+        }
     }
 
     #[test]

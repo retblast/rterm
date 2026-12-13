@@ -124,7 +124,7 @@ typedef struct {
 	GhosttyString title;
 	uint16_t x, y;
 	uint8_t style;
-	bool visible, mouse, full;
+	bool visible, mouse, full, alternate;
 } Frame;
 
 #define CHECK(call) do { if ((call) != GHOSTTY_SUCCESS) return false; } while (0)
@@ -134,6 +134,9 @@ bool rt_update(Vt *vt, Frame *frame) {
 	CHECK(ghostty_render_state_update(vt->render, vt->term));
 	CHECK(ghostty_terminal_get(vt->term, GHOSTTY_TERMINAL_DATA_TITLE, &frame->title));
 	CHECK(ghostty_terminal_get(vt->term, GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING, &frame->mouse));
+	GhosttyTerminalScreen screen;
+	CHECK(ghostty_terminal_get(vt->term, GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN, &screen));
+	frame->alternate = screen == GHOSTTY_TERMINAL_SCREEN_ALTERNATE;
 	GhosttyRenderStateDirty dirty;
 	GhosttyRenderStateCursorVisualStyle style;
 	bool in_view;
