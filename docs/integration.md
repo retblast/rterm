@@ -1,0 +1,115 @@
+# Embed a terminal
+
+Create the pane once in a GPUI view constructor. Store the returned entity
+in that view. Reuse it in each render. Each call to `Pane::new` starts a
+separate shell. The host owns the surrounding sheet and shortcut policy.
+
+```rust
+use gpui_kit::{App, AppContext, Entity, Window};
+use rterm::pane::Pane;
+use std::path::PathBuf;
+
+fn terminal(cwd: PathBuf, window: &mut Window, cx: &mut App) -> Entity<Pane> {
+    cx.new(|cx| Pane::new(cwd, window, cx))
+}
+```
+
+Place the entity in a flex container that fills the available space.
+Set its background to `#242424`. Give the parent a minimum height and
+width of zero so the grid can shrink. Clone the entity handle to place it
+in the element tree. Use its GPUI focus handle for keyboard navigation.
+Inspect `Pane::busy` before dropping the last handle. The host should ask
+before it destroys a busy session. Pane creation needs no standalone
+window and no global theme registration.
+
+Use `ui::notebook::NotebookSurface::Editor` for a strip that owns editor
+paper. Use `Terminal` for a strip that owns a charcoal sheet. Pass
+`Strip` to `tabs` with an ordered visible range and distinct selection
+and close controls. Place `sheet()` below the strip. An embedded pane
+does not change the owning variant.
+
+## Ownership and events
+
+Read the arrows from input to output. Each pane has one worker.
+
+```mermaid
+flowchart LR
+    UI[GPUI pane] -->|Bounded input queue and wake pipe| W[Session worker]
+    W -->|Encoded input and replies| P[PTY master]
+    P -->|Output bytes| W
+    W -->|VT bytes and measured size| V[Ghostty terminal]
+    V -->|Damaged cells and replies| W
+    W -->|Immutable snapshot and one pending wake| UI
+```
+
+`src/core/pty.rs` allocates the master and slave. The child starts a
+session, acquires its controlling terminal and becomes the foreground
+process group. A Linux pidfd reports exit. The worker polls the PTY,
+pidfd and wake pipe. It sleeps when idle. Dropping the last session
+handle closes the wake pipe. The worker reaps the child. An exited
+session can still scroll, search and resize until the pane closes.
+
+`src/core/vt.c` includes the public headers. The worker owns one opaque
+adapter through `src/core/vt.rs`. The adapter uses Ghostty's default
+allocator and pairs each successful allocation with its free function.
+It owns the text scratch buffer. Rust copies the title and cell text
+before the next operation can invalidate them. The PTY reply callback
+borrows a bounded Rust buffer only during the synchronous VT write.
+It copies bytes without calling the terminal again. The adapter releases
+encoders, iterators and render state before freeing the terminal and
+callback context. No C pointers reach GPUI.
+
+Snapshot rows use shared ownership. The worker replaces damaged rows
+and coalesces notifications. GPUI can skip intermediate snapshots
+without skipping VT parsing. Input is bounded at 4096 queued operations
+and 8 MiB. An oversized request or queue saturation reports an error
+instead of blocking the UI. The worker pauses PTY reads if the outgoing
+buffer fills. Reply overflow terminates the session with an error.
+Scrollback has a 32 MiB budget and a 10,000-row limit. Ghostty allocates
+history in pages, so the available row count can vary.
+
+## Accent source
+
+`theme::install` installs one global provider for the standalone app.
+The watcher subscribes before reading the initial state. It reads
+`rshell/shell.json` and `rshell/tokens.toml` under the XDG config
+directory. It falls back to `$HOME/.config`. It never writes these
+files. Invalid edits keep the last valid result. An explicit manual
+colour takes precedence over the theme and the built-in blue.
+The VT palette is independent of the provider.
+
+At rshell revision `d1226fe70902a5f4f4b71776f891cc5fcc1d3fc9`,
+`sync_wallpaper_accent` sets in-process tokens and can update compositor
+borders. No public resolved wallpaper colour producer was found.
+The following session bus contract is a proposal. It requires a separate
+rshell change and approval.
+
+- A versioned `org.rshell.Appearance1` service exposes `GetSnapshot()`
+  and `Changed`. Both return a generation, an availability flag and an
+  opaque 24-bit RGB value. Publish after each wallpaper or slideshow
+  transition. Clear availability when no wallpaper colour exists.
+- Subscribe to owner changes and updates before requesting the snapshot.
+  Keep the latest generation for the current owner. On disconnect, drop
+  the wallpaper value immediately. On a new owner, reset the generation
+  and request another snapshot. Ignore stale replies from the prior owner.
+- Use this value only when `appearance.wallpaper_accent` is enabled.
+  The current watcher passes no wallpaper colour. Tests inject values to
+  check precedence, absence and recovery.
+
+## Shared controls
+
+The local meniscus-gpui checkout at `d7afbb7` has a label-only button.
+The paper field and segmented selector were uncommitted. The checkout
+had no remote to pin. rterm uses the same GPUI Kit version as rshell and
+the same [projective renderer](../vendor/SOURCES.md). The local control
+builders in `src/ui/controls.rs` are shared within rterm.
+
+For adoption by both clients, move the generic child projection layer
+in `src/ui/projection.rs`, the pressure sampler and the reflection painter
+into meniscus-gpui. Give its button an arbitrary child slot. Keep the
+native hit target separate from the painted subtree. Export shared
+material, focus, reduced motion and contrast tokens. Have rshell replace
+its private ghost builders and have rterm replace its wrappers in the
+same dependency upgrade. Compare both clients against the offline
+reference before removing the old builders. This repository does not
+change either consumer's external checkout.

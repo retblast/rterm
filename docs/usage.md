@@ -1,0 +1,112 @@
+# Build and run rterm
+
+rterm is a native Linux terminal built with GPUI and libghostty-vt.
+Run `nix run .# -- DIRECTORY` to start your shell in that directory.
+If you omit the directory, the terminal uses the current directory.
+The shell comes from `$SHELL` with a fallback to `/bin/sh`.
+
+The flake targets x86_64 Linux. Use a Wayland session with a working
+Vulkan driver. The package provides the Vulkan loader. The driver comes
+from the host. The package also includes a desktop entry.
+
+## Quick start
+
+From the repository root, run the following commands as needed.
+
+```sh
+nix build .# --no-link
+nix run .#
+nix run .# -- "$HOME"
+RTERM_FONT="DejaVu Sans Mono" nix run .#
+```
+
+Use a monospace family available to Fontconfig. rterm measures the
+advance of M, rounds it to device pixels and gives each terminal column
+that width. The package provides Cantarell, DejaVu, Noto CJK and Noto
+Color Emoji fonts. It uses an opaque fallback for the window chrome.
+
+## Keyboard and mouse
+
+| Action | Shortcut |
+| --- | --- |
+| New window | Ctrl+Shift+N |
+| New tab or close tab | Ctrl+Shift+T or Ctrl+Shift+W |
+| Next or previous tab | Ctrl+Tab or Ctrl+Shift+Tab |
+| Split into columns or rows | Ctrl+Shift+D or Ctrl+Shift+E |
+| Change focus between split panes | Ctrl+Shift+J |
+| Copy or paste | Ctrl+Shift+C or Ctrl+Shift+V |
+| Search backward in scrollback | Ctrl+Shift+F, then Enter to repeat |
+| Scroll one page | Shift+Page Up or Shift+Page Down |
+| Larger, smaller or default text | Ctrl++ or Ctrl+- or Ctrl+0 |
+| Focus the toolbar | F6 |
+| Open the menu | F10 |
+| Navigate the menu | Arrow keys and Enter |
+| Close the panel and return to the grid | Escape |
+
+Click a pane to focus it. Drag to select. Double-click a word or
+triple-click a row. Hold Shift to select in an application that uses
+mouse reporting. Ctrl+C goes to the foreground application.
+Clipboard access requires an explicit action. Terminal output cannot
+open a URL or change the system clipboard.
+
+New tabs inherit the active shell directory when procfs permits it.
+A split pairs two sessions. Drag its divider to resize both. Repeat the
+same split command to separate the tabs without closing either session.
+Select the other orientation to change an existing split. Use the menu
+to change text size, high contrast and reduced motion for this window.
+
+The terminal asks for confirmation if it sees another foreground process
+group. This check cannot identify every shell builtin or background job.
+When a shell exits, the final screen and history remain available until
+you close the tab. Search ignores case and works within a physical row.
+It does not match a string that spans a line wrap.
+
+## Development
+
+Run `nix develop` to enter the shell. Use `cargo run --locked` there.
+The following commands work from a normal shell.
+
+```sh
+nix develop -c cargo fmt --all -- --check
+nix develop -c cargo clippy --workspace --all-targets --locked -- -D warnings
+nix develop -c cargo test --workspace --locked
+nix build .#checks.x86_64-linux.headless --no-link
+nix flake check
+nix build .# --no-link
+```
+
+The headless check builds the package and runs the Rust tests, including
+the PTY and accent fixtures. It needs no compositor. To exercise the
+package in a disposable Sway session with a private bus, run the commands
+below. Use a new output directory for each run. The smoke shell uses
+Mesa software Vulkan. The child receives a fresh home directory. Clearing
+the development library and font variables tests the package wrapper.
+
+```sh
+nix develop .#smoke -c python3 -u scripts/smoke.py /tmp/rterm-bash-test env -u LD_LIBRARY_PATH -u FONTCONFIG_FILE nix run .# --
+nix develop .#smoke -c python3 -u scripts/smoke.py --fish /tmp/rterm-fish-test env -u LD_LIBRARY_PATH -u FONTCONFIG_FILE nix run .# --
+```
+
+For a debug build, first run `nix develop -c cargo build --locked`.
+Omit the arguments after the output directory to test that build.
+Run `nix develop .#smoke -c python3 scripts/reference.py` to compare
+shared preview code and the patched renderer with the pinned revision
+in a sibling rshell clone. The optional `--rshell` argument sets the
+clone directory. This comparison needs no checkout changes.
+
+## Pins
+
+| Component | Revision |
+| --- | --- |
+| Nixpkgs | `2786a2a72088ecf32aea5b3ec52099e6a7cff78f` |
+| Rust | 1.99.1 |
+| Zig | 0.16.0 |
+| libghostty-vt | 0.1.0-unstable-2026-08-06 at `22d13172cde98a0a4dda05d3d6a3fcb0dd8ed018` |
+| GPUI Kit | 0.9.0 |
+| GPUI and WGPU renderer | 0.3.11 with the [projective changes](../vendor/SOURCES.md) |
+
+The initial flake lock uses the shared Nixpkgs pin. Keep it in Git.
+Get approval before updating it. Review any dependency change with the
+corresponding Cargo lock diff. Nix supplies both the public Ghostty
+headers and the linked library from the same derivation. Cargo uses
+the locked crate set during the offline package build.
