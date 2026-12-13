@@ -115,6 +115,9 @@ impl Pane {
                     .into_owned()
             })
     }
+    pub(crate) fn frame(&self) -> Option<&Snapshot> {
+        self.snapshot.as_deref()
+    }
     pub fn status(&self) -> String {
         let Some(frame) = &self.snapshot else {
             return self.error.clone().unwrap_or_else(|| "Starting…".into());

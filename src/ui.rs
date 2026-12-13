@@ -3,6 +3,7 @@ mod controls;
 pub mod notebook;
 mod popup;
 mod projection;
+mod status;
 
 use std::path::PathBuf;
 
@@ -70,6 +71,7 @@ pub struct Workspace {
     high_contrast: bool,
     reduce_transparency: bool,
     blurred: bool,
+    status: status::Status,
 }
 
 pub fn workspace(cwd: PathBuf, window: &mut Window, cx: &mut Context<Workspace>) -> Workspace {
@@ -89,6 +91,7 @@ pub fn workspace(cwd: PathBuf, window: &mut Window, cx: &mut Context<Workspace>)
         high_contrast: false,
         reduce_transparency: false,
         blurred: false,
+        status: status::Status::new(),
     };
     view.open_tab(window, cx);
     let weak = cx.weak_entity();
@@ -131,7 +134,14 @@ impl Workspace {
                 cx.notify();
             }
         });
-        let get_metadata = |pane: &Pane| (pane.title(), pane.status(), pane.exited());
+        let get_metadata = |pane: &Pane| {
+            (
+                pane.title(),
+                pane.status(),
+                pane.exited(),
+                pane.frame().and_then(|f| f.foreground.clone()),
+            )
+        };
         let mut last = get_metadata(pane.read(cx));
         let metadata = cx.observe(&pane, move |_, pane, cx| {
             let current = get_metadata(pane.read(cx));
@@ -357,7 +367,7 @@ impl Render for Workspace {
         }
         let width = f32::from(window.viewport_size().width);
         let pane = self.current().read(cx);
-        let status = pane.status();
+        let (status, details) = self.status.labels(pane, width);
         let exited = pane.exited();
         let footer = div()
             .flex()
@@ -365,6 +375,7 @@ impl Render for Workspace {
             .items_center()
             .gap(px(8.))
             .h(px(STATUS))
+            .px(px(6.))
             .text_size(px(12.))
             .text_color(rgb(if self.high_contrast {
                 0x101820
@@ -379,7 +390,10 @@ impl Render for Workspace {
                     .text_ellipsis_start()
                     .child(status),
             )
-            .when(width > 420. && self.peer().is_some(), |d| {
+            .when(!details.is_empty(), |d| {
+                d.child(div().flex_none().child(details))
+            })
+            .when(width > 740. && self.peer().is_some(), |d| {
                 d.child(format!("Pane {}", self.active + 1))
             })
             .when(exited, |d| d.child("Exited"));

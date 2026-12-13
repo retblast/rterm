@@ -30,6 +30,7 @@ pub(super) enum Command {
     Confirm(Option<usize>),
     Contrast,
     ReduceMotion,
+    Toggle(super::status::Field),
     ReduceTransparency,
     Panel,
     MenuItem(usize),
@@ -104,7 +105,7 @@ impl Workspace {
         if popup != Some(Popup::Preferences)
             || !matches!(
                 command,
-                Zoom(_) | Contrast | ReduceMotion | ReduceTransparency
+                Toggle(_) | Zoom(_) | Contrast | ReduceMotion | ReduceTransparency
             )
         {
             self.popup = None;
@@ -134,6 +135,7 @@ impl Workspace {
             Copy => self.current().update(cx, |pane, cx| pane.copy(cx)),
             Paste => self.current().update(cx, |pane, cx| pane.paste(cx)),
             Zoom(delta) => self.current().update(cx, |pane, cx| pane.zoom(delta, cx)),
+            Toggle(field) => self.status.toggle(field),
             Contrast => self.high_contrast = !self.high_contrast,
             ReduceTransparency => self.reduce_transparency = !self.reduce_transparency,
             ReduceMotion => self.motion.reduced = !self.motion.reduced,
@@ -208,34 +210,54 @@ impl Workspace {
                 ]);
                 rows
             }
-            Popup::Preferences => vec![
-                row(Zoom(1), "Larger text", "Ctrl +", Icon::Plus),
-                row(Zoom(-1), "Smaller text", "Ctrl -", Icon::Minus),
-                row(Zoom(0), "Reset text size", "Ctrl 0", Icon::Terminal),
-                row(
-                    Contrast,
-                    "High contrast",
-                    if self.high_contrast { "On" } else { "Off" },
-                    Icon::Contrast,
-                )
-                .group(),
-                row(
-                    ReduceTransparency,
-                    "Reduce transparency",
-                    if self.reduce_transparency {
-                        "On"
+            Popup::Preferences => {
+                let mut rows = vec![
+                    row(Zoom(1), "Larger text", "Ctrl +", Icon::Plus),
+                    row(Zoom(-1), "Smaller text", "Ctrl -", Icon::Minus),
+                    row(Zoom(0), "Reset text size", "Ctrl 0", Icon::Terminal),
+                    row(
+                        Contrast,
+                        "High contrast",
+                        if self.high_contrast { "On" } else { "Off" },
+                        Icon::Contrast,
+                    )
+                    .group(),
+                    row(
+                        ReduceTransparency,
+                        "Reduce transparency",
+                        if self.reduce_transparency {
+                            "On"
+                        } else {
+                            "Off"
+                        },
+                        Icon::Contrast,
+                    ),
+                    row(
+                        ReduceMotion,
+                        "Reduce motion",
+                        if self.motion.reduced { "On" } else { "Off" },
+                        Icon::Motion,
+                    ),
+                ];
+                for (field, _, label) in super::status::FIELDS {
+                    let item = row(
+                        Toggle(field),
+                        label,
+                        if self.status.enabled(field) {
+                            "On"
+                        } else {
+                            "Off"
+                        },
+                        Icon::Check,
+                    );
+                    rows.push(if field == super::status::Field::Directory {
+                        item.group()
                     } else {
-                        "Off"
-                    },
-                    Icon::Contrast,
-                ),
-                row(
-                    ReduceMotion,
-                    "Reduce motion",
-                    if self.motion.reduced { "On" } else { "Off" },
-                    Icon::Motion,
-                ),
-            ],
+                        item
+                    });
+                }
+                rows
+            }
             Popup::Confirm(target) => vec![
                 row(Cancel, "Cancel", "Esc", Icon::Close),
                 row(
@@ -377,7 +399,10 @@ impl Workspace {
                     .items_center()
                     .gap(px(11.))
                     .px(px(10.))
-                    .child(row.icon.draw(16., 0x374b5c))
+                    .child(div().size(px(16.)).when(
+                        !matches!(row.action, Command::Toggle(_)) || row.shortcut == "On",
+                        |d| d.child(row.icon.draw(16., 0x374b5c)),
+                    ))
                     .child(div().flex_1().min_w_0().truncate().child(row.label))
                     .when(width >= px(255.), |d| {
                         d.child(div().text_size(px(12.)).child(row.shortcut))
@@ -388,7 +413,12 @@ impl Workspace {
                     .w_full()
                     .h(px(34.))
                     .tab_stop(false)
-                    .aria_keyshortcuts(row.shortcut)
+                    .when(!matches!(row.shortcut, "On" | "Off"), |d| {
+                        d.aria_keyshortcuts(row.shortcut)
+                    })
+                    .when(matches!(row.shortcut, "On" | "Off"), |d| {
+                        d.aria_label(format!("{} {}", row.label, row.shortcut))
+                    })
                     .when(selected, |d| {
                         d.aria_active_descendant()
                             .bg(rgb(mix(0xffffff, accent, 15)))
