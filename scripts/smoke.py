@@ -1,0 +1,536 @@
+#!/usr/bin/env python3
+"""Run the Wayland acceptance checks in a disposable session."""
+
+import argparse
+import json
+import os
+import shutil
+import socket
+import statistics
+import struct
+import subprocess as sp
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+# All input goes to this isolated Bash session. A marker requires the shell
+# to receive and execute the command. A screen capture alone cannot prove it.
+BASHRC = r"""
+export PATH=$SMOKE_PATH
+PS1='\w $ '
+ready() { pwd > "$HOME/ready"; }
+dimensions() { stty size >> "$HOME/sizes"; }
+edit() { vim -Nu NONE -i NONE -n sample; }
+cancel() { touch "$HOME/start"; sleep 60; }
+resumed() { touch "$HOME/resumed"; }
+peer() { echo "$$" > "$HOME/peer"; }
+original() { echo "$$" > "$HOME/original"; }
+cliptext() { printf '\e[2J\e[Hcopied\n'; }
+copied() { touch "$HOME/pasted"; }
+paint() { printf '\e[2J\e[H\e[48;2;248;42;10m%60s\e[0m\n' ' '; }
+resetgrid() { printf '\e[2J\e[H'; }
+load() {
+    echo "$EPOCHREALTIME" > "$HOME/start-time"
+    seq 1 100000
+    echo "$EPOCHREALTIME" > "$HOME/load"
+}
+frames() {
+    sleep .5
+    for i in {1..30}; do
+        printf '\e[H\e[48;2;%d;112;89m%40s\e[0m\n' "$i" ' '
+        sleep .05
+    done
+    touch "$HOME/finished"
+}
+echo "$$" >> "$HOME/pids"
+"""
+
+
+def wait_for(test, description, timeout=6):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        value = test()
+        if value:
+            return value
+        time.sleep(0.04)
+    raise RuntimeError("Timed out waiting for " + description)
+
+
+def run(*args, **opts):
+    return sp.check_output(args, timeout=10, **opts)
+
+
+def sway(*command):
+    result = json.loads(run("swaymsg", "-r", *command))
+    if "-t" not in command and not all(r["success"] for r in result):
+        raise RuntimeError(result)
+    return result
+
+
+def capture(name, delay=0.4):
+    time.sleep(delay)
+    run("grim", str(output / (name + ".png")))
+    print(name, flush=True)
+
+
+def key(*args):
+    run("wtype", "-s", "350", *args, "-s", "100")
+
+
+def enter(command):
+    key("-d", "14", command, "-k", "Return")
+
+
+def shortcut(letter):
+    key("-M", "ctrl", "-M", "shift", "-k", letter)
+
+
+def compositor(home):
+    config = home / "sway.conf"
+    config.write_text("""xwayland disable
+default_border none
+output HEADLESS-1 mode 1360x928 scale 1
+seat seat0 fallback true
+""")
+    log = output / "sway.log"
+    with log.open("wb") as file:
+        server = sp.Popen(["sway", "-c", config], stdout=file, stderr=file)
+    return server
+
+
+class Pointer:
+    """Keep a virtual pointer on the private seat for the whole test.
+
+    The headless compositor has no mouse. Sway cursor commands alone do
+    not advertise a pointer to clients. Use the wlroots virtual pointer
+    protocol (version 1), with one display, one registry and no file descriptors.
+    """
+
+    def __init__(self, runtime):
+        self.connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.connection.settimeout(5)
+        self.connection.connect(str(runtime / os.environ["WAYLAND_DISPLAY"]))
+        self.request(1, 1, 2)  # wl_display.get_registry
+        self.request(1, 0, 3)  # wl_display.sync
+        interface = b"zwlr_virtual_pointer_manager_v1\0"
+        with self.connection.makefile("rb") as stream:
+            while True:
+                obj, header = struct.unpack("II", stream.read(8))
+                payload = stream.read((header >> 16) - 8)
+                if obj == 3:
+                    raise RuntimeError("No virtual pointer manager")
+                if obj == 2 and payload[8:].startswith(interface):
+                    # wl_registry.bind takes the global name, a padded string,
+                    # the requested interface version and the new object id.
+                    size = (len(interface) + 3) // 4
+                    name = struct.unpack_from("I", payload)[0]
+                    words = struct.unpack(f"{size}I", interface.ljust(size * 4, b"\0"))
+                    self.request(2, 0, name, len(interface), *words, 1, 4)
+                    self.request(4, 0, 0, 5)  # create_virtual_pointer
+                    break
+
+    def request(self, obj, opcode, *args):
+        size = 2 + len(args)
+        self.connection.sendall(
+            struct.pack(f"{size}I", obj, (size * 4 << 16) | opcode, *args)
+        )
+
+    def event(self, opcode, *args):
+        self.request(5, opcode, int(time.monotonic() * 1000) & 0xFFFFFFFF, *args)
+        self.request(5, 4)  # frame
+        time.sleep(0.08)
+
+    def move(self, x, y):
+        self.event(1, x, y, 1360, 928)
+
+    def button(self, pressed):
+        self.event(2, 0x110, int(pressed))  # Linux BTN_LEFT
+
+
+def accept(home, pid, pointer):
+    def marker(name):
+        wait_for((home / name).is_file, name)
+
+    def ticks():
+        stat = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        return int(stat[11]) + int(stat[12])
+
+    def sizes():
+        path = home / "sizes"
+        return path.read_text().splitlines() if path.exists() else []
+
+    def painted():
+        ppm = run("grim", "-g", "0,0 680x180", "-t", "ppm", "-")
+        return ppm.count(bytes([248, 42, 10])) > 1500
+
+    marker("pids")
+    time.sleep(0.6)
+    pointer.move(200, 180)
+    pointer.button(True)
+    pointer.button(False)
+    enter("ready")
+    marker("ready")
+    assert (home / "ready").read_text().strip() == str(home / "work")
+    enter("dimensions")
+    wait_for(sizes, "initial dimensions")
+    capture("shell")
+    start, before = time.monotonic(), ticks()
+    time.sleep(3)
+    cpu = (ticks() - before) / os.sysconf("SC_CLK_TCK")
+    print(
+        f"Idle CPU over 3 s (% of one core) {100 * cpu / (time.monotonic() - start):.2f}"
+    )
+
+    timings = []
+    for _ in range(7):
+        enter("resetgrid")
+        wait_for(lambda: not painted(), "clear")
+        key("-d", "14", "paint")
+        time.sleep(0.35)
+        start = time.monotonic()
+        # The virtual keyboard needs a warm-up after it gains focus.
+        # Exclude only that fixed delay, so this remains an upper bound.
+        with sp.Popen(["wtype", "-s", "350", "-k", "Return", "-s", "80"]) as keyboard:
+            time.sleep(0.35)
+            while not painted():
+                if time.monotonic() - start > 4:
+                    raise RuntimeError("No truecolour block after Return")
+            timings.append(round((time.monotonic() - start) * 1000 - 350, 1))
+            if keyboard.wait() != 0:
+                raise RuntimeError("Key injection failed")
+    print(
+        "Key injection to screenshot (ms)",
+        timings,
+        "median",
+        statistics.median(timings),
+    )
+    capture("colour")
+
+    key("-d", "14", "dimen")
+    sway("output HEADLESS-1 mode 712x476")
+    time.sleep(0.5)
+    enter("sions")
+    wait_for(lambda: len(sizes()) == 2, "resized dimensions")
+    print("PTY sizes", sizes())
+    assert all(a > b for a, b in zip(*[map(int, s.split()) for s in sizes()]))
+    capture("resize")
+    sway("output HEADLESS-1 mode 1360x928")
+    time.sleep(0.5)
+    enter("edit")
+    capture("editor", 0.8)
+    key("-d", "25", "itested", "-k", "Escape", "-s", "150", ":wq", "-k", "Return")
+    sample = home / "work" / "sample"
+    wait_for(sample.is_file, "Vim save")
+    assert sample.read_text() == "tested\n"
+    time.sleep(0.2)
+    # Select the first word with the private pointer. Only the terminal's
+    # clipboard shortcuts can turn this selection back into a command.
+    enter("cliptext")
+    time.sleep(.4)
+    pointer.move(32, 85)
+    pointer.button(True)
+    pointer.move(79, 85)
+    pointer.button(False)
+    capture("selection")
+    shortcut("c")
+    shortcut("v")
+    key("-k", "Return")
+    marker("pasted")
+    enter("cancel")
+    marker("start")
+    time.sleep(.25)
+    shortcut("w")
+    capture("confirm")
+    key("-k", "Escape")
+    key("-M", "ctrl", "-k", "c")
+    time.sleep(0.25)
+    enter("resumed")
+    marker("resumed")
+    enter("load")
+    wait_for(
+        lambda: (home / "load").is_file() and (home / "load").stat().st_size,
+        "100000 lines",
+        45,
+    )
+    elapsed = float((home / "load").read_text()) - float(
+        (home / "start-time").read_text()
+    )
+    print(f"100000 lines to shell completion (s) {elapsed:.3f}")
+    capture("load")
+    shortcut("f")
+    key("-d", "40", "98432")
+    capture("search")
+    key("-k", "Escape")
+    # Measure visible states. Coalescing, rendering and sampling can all
+    # skip markers, so this does not count compositor presentation events.
+    enter("frames")
+    deadline = time.monotonic() + 8
+    seen = set()
+    samples = 0
+    while time.monotonic() < deadline:
+        data = run("grim", "-g", "80,60 50x80", "-t", "ppm", "-")
+        samples += 1
+        for n in range(1, 31):
+            if bytes([n, 112, 89]) * 16 in data:
+                seen.add(n)
+        if 30 in seen and (home / "finished").is_file():
+            break
+    assert 30 in seen, "Last visual marker missing"
+    print(f"{samples} samples, {len(seen)}/30 markers visible at up to 20 Hz")
+    enter("original")
+    marker("original")
+    notebook(home, pointer)
+
+
+def notebook(home, pointer):
+    def chrome():
+        return run("grim", "-t", "ppm", "-g", "80,2 300x12", "-")
+
+    def shells(n):
+        wait_for(
+            lambda: len((home / "pids").read_text().splitlines()) >= n, f"shell {n}"
+        )
+        time.sleep(0.3)
+
+    def cycle():
+        key("-M", "ctrl", "-k", "Tab")
+
+    def edges(scale):
+        ppm = run("grim", "-t", "ppm", "-").split(b"\n", 3)
+        width = int(ppm[1].split()[0])
+        charcoal = bytes([36] * 3)
+        starts = []
+        for y in range(round(40 * scale), round(64 * scale)):
+            row = ppm[3][3 * width * y : 3 * width * (y + 1)]
+            starts.append(row.find(charcoal * 3) // 3)
+        print(f"First tab and sheet edges at {scale:.3f}x", sorted(set(starts)))
+        return min(starts) >= 0 and max(starts) - min(starts) <= 1
+
+    enter("paint")
+    time.sleep(0.4)
+    default = chrome()
+    config = home / ".config" / "rshell"
+    config.mkdir(exist_ok=True, parents=True)
+    path = config / "shell.json"
+    temp = config / "new"
+    temp.write_text('{"appearance":{"accent":"#ff4321"}}')
+    temp.replace(path)
+    wait_for(lambda: chrome() != default, "live accent")
+    capture("accent")
+    custom = chrome()
+    path.write_text("{")
+    time.sleep(0.4)
+    assert chrome() == custom
+    path.unlink()
+    wait_for(lambda: chrome() == default, "accent reset")
+
+    pointer.move(1325, 21)
+    pointer.button(True)
+    capture("press", 0.08)
+    pointer.move(1343, 36)
+    capture("held", 0.08)
+    pointer.button(False)
+    capture("release", 0.24)
+    pointer.move(200, 180)
+    pointer.button(True)
+    pointer.button(False)
+    key("-k", "F10")
+    capture("menu")
+    key("-k", "Down", "-k", "Escape")
+    shortcut("d")
+    shells(2)
+    enter("peer")
+    wait_for((home / "peer").is_file, "peer")
+    assert (home / "peer").read_text() != (home / "original").read_text()
+    capture("split")
+    pointer.move(680, 400)
+    pointer.button(True)
+    pointer.move(750, 400)
+    pointer.move(810, 400)
+    pointer.button(False)
+    capture("drag")
+    shortcut("e")
+    capture("rows")
+    shortcut("w")
+    child_pid = int((home / "peer").read_text())
+    wait_for(lambda: not Path(f"/proc/{child_pid}").exists(), "peer exit")
+    shortcut("t")
+    shells(3)
+    shortcut("t")
+    shells(4)
+    # Sway tiles two windows of this process side by side. Compare the
+    # chrome of each one without sampling the shell or its cursor.
+    shortcut("n")
+    shells(5)
+
+    def washes():
+        return tuple(run("grim", "-t", "ppm", "-g", f"{x},2 180x12", "-")
+                     for x in (80, 760))
+
+    before = washes()
+    for rgb in ("#009192", "#e793bc"):
+        temp.write_text(json.dumps({"appearance": {"accent": rgb}}))
+        temp.replace(path)
+        wait_for(lambda: all(a != b for a, b in zip(washes(), before)),
+                 "both windows updated")
+        before = washes()
+    capture("windows")
+    path.unlink()
+    shortcut("w")
+    time.sleep(.5)
+    aligned = []
+    for num in (3, 4, 5, 6):
+        scale = num / 3
+        sway(
+            f"output HEADLESS-1 mode {round(1360 * scale)}x{round(928 * scale)} scale {scale}"
+        )
+        capture(f"last-{num}", 0.8)
+        cycle()
+        capture(f"first-{num}")
+        aligned.append(edges(scale))
+        cycle()
+        capture(f"middle-{num}")
+        cycle()
+    sway("output HEADLESS-1 mode 320x360 scale 1")
+    capture("narrow", 0.8)
+    assert all(aligned), "Check first-tab edge positions"
+
+
+def fish_session(home, pointer):
+    """Check another interactive shell and bracketed editing with no startup files."""
+    time.sleep(.8)
+    pointer.move(130, 160)
+    pointer.button(True)
+    pointer.button(False)
+    enter("pwd > ../fishcwd")
+    cwd = home / "fishcwd"
+    wait_for(lambda: cwd.exists() and cwd.stat().st_size, "fish working directory")
+    assert cwd.read_text().strip() == str(home / "work")
+    key("-d", "20", "echo fih", "-k", "Left", "s", "-k", "End", " > ../result", "-k", "Return")
+    result = home / "result"
+    wait_for(lambda: result.exists() and result.stat().st_size, "fish cursor editing")
+    assert result.read_text().strip() == "fish"
+    capture("fish")
+
+
+def session(home, command, fish):
+    runtime = home / "run"
+    runtime.mkdir(mode=0o700)
+    (home / "work").mkdir()
+    (home / ".bashrc").write_text(BASHRC)
+    wrapper = home / "shell"
+    bash = shutil.which("bash")
+    wrapper.write_text(
+        f'#!{bash}\nexec {bash} --noprofile --rcfile "$HOME/.bashrc" -i\n'
+    )
+    if fish:
+        shell = shutil.which("fish")
+        if not shell:
+            raise RuntimeError("No fish executable")
+        wrapper.write_text(f"#!{bash}\nexec {shell} --no-config --interactive\n")
+    wrapper.chmod(0o700)
+    keep = (
+        "PATH",
+        "LD_LIBRARY_PATH",
+        "FONTCONFIG_FILE",
+        "VK_DRIVER_FILES",
+        "XKB_CONFIG_ROOT",
+    )
+    env = {k: os.environ[k] for k in keep if k in os.environ}
+    os.environ.clear()
+    os.environ.update(
+        env,
+        SMOKE_PATH=env["PATH"],
+        HOME=str(home),
+        XDG_RUNTIME_DIR=str(runtime),
+        SHELL=str(wrapper),
+        XDG_CONFIG_HOME=str(home / ".config"),
+        LANG="C.UTF-8",
+        WLR_BACKENDS="headless",
+        WLR_RENDERER="pixman",
+        WLR_LIBINPUT_NO_DEVICES="1",
+    )
+    # Do not activate desktop services such as the document portal.
+    config = home / "bus.conf"
+    config.write_text("""<busconfig>
+      <type>session</type><listen>unix:tmpdir=/tmp</listen>
+      <policy context="default">
+        <allow send_destination="*"/><allow receive_sender="*"/><allow own="*"/>
+      </policy>
+    </busconfig>""")
+    with sp.Popen(
+        ["dbus-daemon", "--config-file", config, "--nofork", "--print-address"],
+        stdout=sp.PIPE,
+        text=True,
+    ) as bus:
+        try:
+            os.environ["DBUS_SESSION_BUS_ADDRESS"] = bus.stdout.readline().strip()
+            server = compositor(home)
+            try:
+
+                def socket(pattern):
+                    return wait_for(
+                        lambda: next(
+                            (p for p in runtime.glob(pattern) if p.is_socket()), None
+                        ),
+                        pattern,
+                    )
+
+                os.environ["WAYLAND_DISPLAY"] = socket("wayland-*").name
+                os.environ["SWAYSOCK"] = str(socket("sway-ipc.*.sock"))
+                assert sway("-t", "get_outputs")[0]["name"] == "HEADLESS-1"
+                with (output / "client.log").open("wb") as log:
+                    client = sp.Popen([*command, home / "work"], stdout=log, stderr=log)
+                try:
+
+                    def window():
+                        if client.poll() is not None:
+                            raise RuntimeError("Client exited. Check client.log.")
+                        return sway("-t", "get_tree").get("nodes", [])
+
+                    def focused():
+                        nodes = window()
+                        while nodes:
+                            node = nodes.pop()
+                            if node.get("focused") and node.get("pid"):
+                                return node["pid"]
+                            nodes.extend(node["nodes"])
+
+                    pid = wait_for(focused, "mapped client", 60)
+                    pointer = Pointer(runtime)
+                    try:
+                        if fish:
+                            fish_session(home, pointer)
+                        else:
+                            accept(home, pid, pointer)
+                    finally:
+                        pointer.connection.close()
+                except Exception:
+                    capture("failure")
+                    raise
+                finally:
+                    client.terminate()
+                    client.wait(timeout=5)
+            finally:
+                server.terminate()
+                server.wait(timeout=5)
+        finally:
+            bus.terminate()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--fish", action="store_true", help="test fish with no startup files")
+    parser.add_argument("output", type=Path, help="new directory for test captures")
+    parser.add_argument(
+        "command", nargs=argparse.REMAINDER, help="client command before directory"
+    )
+    args = parser.parse_args()
+    output = args.output.resolve()
+    output.mkdir(mode=0o700, parents=True)
+    for tool in ("sway", "swaymsg", "wtype", "grim", "dbus-daemon", "vim", "bash"):
+        if not shutil.which(tool):
+            sys.exit(f"Missing {tool}. Use nix develop .#smoke.")
+    with tempfile.TemporaryDirectory(prefix="rterm-") as directory:
+        session(Path(directory), args.command or ["target/debug/rterm"], args.fish)
