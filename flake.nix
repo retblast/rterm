@@ -125,6 +125,8 @@
             fish
             nodejs
             vim
+            htop
+            ncurses
             python3
             dbus
             bashInteractive

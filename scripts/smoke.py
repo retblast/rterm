@@ -14,6 +14,10 @@ import tempfile
 import time
 from pathlib import Path
 
+# The 1360 × 928 fixture uses a 9 × 21 cell and a 5 px glass border.
+GUTTER, HEADER, STATUS = 5, 40, 24
+GRID_X, GRID_Y = GUTTER + 10, HEADER + 8
+
 # All input goes to this isolated Bash session. A marker requires the shell
 # to receive and execute the command. A screen capture alone cannot prove it.
 BASHRC = r"""
@@ -22,6 +26,7 @@ PS1='\w $ '
 ready() { pwd > "$HOME/ready"; }
 dimensions() { stty size >> "$HOME/sizes"; }
 edit() { vim -Nu NONE -i NONE -n sample; }
+monitor() { htop --readonly --no-meters -p 9999999 && touch "$HOME/htop-ok"; }
 cancel() { touch "$HOME/start"; sleep 60; }
 flood() { bash --noprofile --norc -c 'echo $$ > "$HOME/writer"; exec yes streaming'; }
 afterload() { touch "$HOME/afterload"; }
@@ -150,6 +155,39 @@ class Pointer:
         self.event(2, 0x110, int(pressed))  # Linux BTN_LEFT
 
 
+def check_monitor(home):
+    # The PID exceeds Linux's maximum. Keep all host process names, users
+    # and resource readings out of the capture while exercising real curses.
+    enter("monitor")
+    capture("htop", 0.8)
+    grid = run("grim", "-g", "40,50 1280x850", "-t", "ppm", "-").split(b"\n", 3)[3]
+    key("q")
+    wait_for((home / "htop-ok").is_file, "htop exit")
+    # Check broad bands of green and cyan. The default ANSI palette may vary.
+    for band, channel in (("green header", 2), ("cyan function bar", 0)):
+        strip = grid[: 70 * 1280 * 3] if channel == 2 else grid[-70 * 1280 * 3 :]
+        count = sum(
+            strip[i + 1] - strip[i + channel] > 35 for i in range(0, len(strip), 3)
+        )
+        assert count > 3000, f"Missing htop {band} ({count} coloured pixels)"
+
+
+def check_status():
+    def ink(x):
+        strip = run("grim", "-g", f"{x},{928 - STATUS + 5} 360x15", "-t", "ppm", "-")
+        return sum(v < 150 for v in strip.split(b"\n", 3)[3][::3])
+
+    assert ink(10) > 60, "Missing working directory"
+    before = ink(990)
+    key("-k", "F10", "-k", "End", "-k", "Return")
+    key("-k", "End", "-k", "Up", "-k", "Return")
+    capture("preferences")
+    reduced = ink(990)
+    assert 50 < reduced < before - 40, "Process memory toggle did not shrink the status"
+    key("-k", "Return", "-k", "Escape")
+    wait_for(lambda: ink(990) > reduced + 40, "restored process memory")
+
+
 def accept(home, pid, pointer):
     def marker(name):
         wait_for((home / name).is_file, name)
@@ -184,6 +222,8 @@ def accept(home, pid, pointer):
         f"Idle CPU over 3 s (% of one core) {100 * cpu / (time.monotonic() - start):.2f}"
     )
 
+    check_status()
+    check_monitor(home)
     timings = []
     for _ in range(7):
         enter("resetgrid")
@@ -230,9 +270,9 @@ def accept(home, pid, pointer):
     # clipboard shortcuts can turn this selection back into a command.
     enter("cliptext")
     time.sleep(0.4)
-    pointer.move(32, 85)
+    pointer.move(GRID_X + 1, GRID_Y + 10)
     pointer.button(True)
-    pointer.move(79, 85)
+    pointer.move(GRID_X + 48, GRID_Y + 10)
     pointer.button(False)
     capture("selection")
     shortcut("c")
@@ -263,7 +303,7 @@ def accept(home, pid, pointer):
     shortcut("f")
     key("-d", "40", "98432")
     capture("search")
-    grid = run("grim", "-g", "24,65 100x800", "-t", "ppm", "-")
+    grid = run("grim", "-g", f"{GRID_X},{GRID_Y} 100x820", "-t", "ppm", "-")
     assert grid.count(bytes([67, 87, 116])) > 100, "No visible search hit"
     key("-k", "Escape")
     # Measure visible states. Coalescing, rendering and sampling can all
@@ -273,7 +313,7 @@ def accept(home, pid, pointer):
     seen = set()
     samples = 0
     while time.monotonic() < deadline:
-        data = run("grim", "-g", "80,60 50x80", "-t", "ppm", "-")
+        data = run("grim", "-g", f"80,{GRID_Y} 50x21", "-t", "ppm", "-")
         samples += 1
         for n in range(1, 31):
             if bytes([n, 112, 89]) * 16 in data:
@@ -289,7 +329,7 @@ def accept(home, pid, pointer):
 
 def notebook(home, pointer):
     def chrome():
-        return run("grim", "-t", "ppm", "-g", "80,2 300x12", "-")
+        return run("grim", "-t", "ppm", "-g", "80,2 300x5", "-")
 
     def shells(n):
         wait_for(
@@ -305,11 +345,13 @@ def notebook(home, pointer):
         width = int(ppm[1].split()[0])
         charcoal = bytes([36] * 3)
         starts = []
-        for y in range(round(40 * scale), round(64 * scale)):
+        for y in range(round((HEADER - 14) * scale), round((HEADER + 6) * scale)):
             row = ppm[3][3 * width * y : 3 * width * (y + 1)]
             starts.append(row.find(charcoal * 3) // 3)
         print(f"First tab and sheet edges at {scale:.3f}x", sorted(set(starts)))
-        return min(starts) >= 0 and max(starts) - min(starts) <= 1
+        return max(starts) - min(starts) <= 1 and all(
+            abs(x - GUTTER * scale) <= 1 for x in starts
+        )
 
     enter("paint")
     time.sleep(0.4)
@@ -322,7 +364,7 @@ def notebook(home, pointer):
     temp.replace(path)
     wait_for(lambda: chrome() != default, "live accent")
     capture("accent")
-    ansi = run("grim", "-g", "30,70 550x30", "-t", "ppm", "-")
+    ansi = run("grim", "-g", f"30,{GRID_Y} 550x21", "-t", "ppm", "-")
     assert ansi.count(bytes([248, 42, 10])) > 1500, "Accent changed truecolour"
     custom = chrome()
     path.write_text("{")
@@ -331,10 +373,10 @@ def notebook(home, pointer):
     path.unlink()
     wait_for(lambda: chrome() == default, "accent reset")
 
-    pointer.move(1325, 21)
+    pointer.move(1331, 14)
     pointer.button(True)
     capture("press", 0.08)
-    pointer.move(1343, 36)
+    pointer.move(1349, 28)
     capture("held", 0.08)
     pointer.button(False)
     capture("release", 0.24)
@@ -389,7 +431,7 @@ def notebook(home, pointer):
 
     def washes():
         return tuple(
-            run("grim", "-t", "ppm", "-g", f"{x},2 180x12", "-") for x in (80, 760)
+            run("grim", "-t", "ppm", "-g", f"{x},2 180x5", "-") for x in (80, 760)
         )
 
     before = washes()
@@ -486,7 +528,9 @@ def ime_session(home, pointer):
                 send(6, 3, serial)
                 capture("preedit")
                 # The underline must span all four cells of the fixed test prompt.
-                strip = run("grim", "-g", "150,74 50x21", "-t", "ppm", "-")
+                strip = run(
+                    "grim", "-g", f"{GRID_X + 120},{GRID_Y} 50x21", "-t", "ppm", "-"
+                )
                 pixels = strip.split(b"\n", 3)[3][::3]
                 assert any(
                     sum(v > 120 for v in pixels[i : i + 50]) >= 32
@@ -604,7 +648,13 @@ def session(home, command, fish, ime):
                 os.environ["SWAYSOCK"] = str(socket("sway-ipc.*.sock"))
                 assert sway("-t", "get_outputs")[0]["name"] == "HEADLESS-1"
                 with (output / "client.log").open("wb") as log:
-                    client = sp.Popen([*command, home / "work"], stdout=log, stderr=log)
+                    # Simulate a launcher that disables its own coloured output.
+                    client = sp.Popen(
+                        [*command, home / "work"],
+                        env={**os.environ, "NO_COLOR": "1"},
+                        stdout=log,
+                        stderr=log,
+                    )
                 try:
 
                     def window():
@@ -660,7 +710,16 @@ if __name__ == "__main__":
     args = parser.parse_args()
     output = args.output.resolve()
     output.mkdir(mode=0o700, parents=True)
-    for tool in ("sway", "swaymsg", "wtype", "grim", "dbus-daemon", "vim", "bash"):
+    for tool in (
+        "sway",
+        "swaymsg",
+        "wtype",
+        "grim",
+        "dbus-daemon",
+        "vim",
+        "bash",
+        "htop",
+    ):
         if not shutil.which(tool):
             sys.exit(f"Missing {tool}. Use nix develop .#smoke.")
     with tempfile.TemporaryDirectory(prefix="rterm-") as directory:
