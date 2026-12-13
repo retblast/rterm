@@ -1,0 +1,234 @@
+use super::*;
+
+fn terminal() -> Vt {
+    Vt::new(Size::new(24, 4, 1, 1)).unwrap()
+}
+
+fn text(frame: &Snapshot) -> String {
+    frame
+        .lines
+        .iter()
+        .map(|line| line.iter().map(|c| c.text.as_str()).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn fragmented_graphemes_attributes_and_replies() {
+    let mut vt = terminal();
+    let mut frame = Snapshot::default();
+    for b in "\x1b]2;test\x07\x1b[1;38;2;10;32;255m界e\u{301}\x1b[0m".as_bytes() {
+        assert!(vt.write(&[*b]).unwrap().is_empty());
+    }
+    assert_eq!(vt.write(b"\x1b[6n").unwrap(), b"\x1b[1;4R");
+    vt.update(&mut frame).unwrap();
+    assert_eq!(frame.title, "test");
+    assert_eq!(frame.cursor, Some((3, 0)));
+    let row = &frame.lines[0];
+    assert_eq!(row[0].text, "界");
+    assert_eq!(row[0].fg, 0x0a20ff);
+    assert!(row[0].bold);
+    assert_eq!(row[1].text, "");
+    assert_eq!(row[2].text, "e\u{301}");
+    assert_eq!(row[3].bg, 0x242424);
+    assert_eq!(row[3].fg, 0xe4e4e0);
+    let saved = frame.clone();
+    vt.write(b"x").unwrap();
+    vt.update(&mut frame).unwrap();
+    assert!(Arc::ptr_eq(&saved.lines[3], &frame.lines[3]));
+    assert_eq!(saved.lines[0][3].text, " ");
+    assert_eq!(frame.lines[0][3].text, "x");
+}
+
+#[test]
+fn modes_and_resize() {
+    let mut vt = terminal();
+    assert_eq!(vt.key("up", "", 0).unwrap(), b"\x1b[A");
+    assert_eq!(vt.key("c", "", 2).unwrap(), b"\x03");
+    assert_eq!(vt.key("c", "c", 2).unwrap(), b"\x03");
+    assert_eq!(vt.key("enter", "", 0).unwrap(), b"\r");
+    assert_eq!(vt.key("a", "A", 1).unwrap(), b"A");
+    assert_eq!(vt.key("space", " ", 0).unwrap(), b" ");
+    assert_eq!(vt.paste(b"a\nb".to_vec()).unwrap(), b"a\rb");
+    vt.resize(Size::new(32, 5, 7, 13)).unwrap();
+    assert_eq!(vt.write(b"\x1b[18t").unwrap(), b"\x1b[8;5;32t");
+    vt.write(b"\x1b[?1h\x1b[?2004h\x1b[?1000h\x1b[?1006h")
+        .unwrap();
+    assert_eq!(vt.key("up", "", 0).unwrap(), b"\x1bOA");
+    assert_eq!(
+        vt.paste(b"a\nb".to_vec()).unwrap(),
+        b"\x1b[200~a\nb\x1b[201~"
+    );
+    assert_eq!(vt.mouse(4, 2, 1, 0).unwrap(), b"\x1b[<0;5;3M");
+    let mut frame = Snapshot::default();
+    vt.update(&mut frame).unwrap();
+    assert!(frame.mouse_tracking);
+    assert_eq!(frame.lines.len(), 5);
+    assert_eq!(frame.lines[0].len(), 32);
+}
+
+#[test]
+fn scrollback_stays_anchored_and_alternate_screen_restores() {
+    let mut vt = terminal();
+    let mut frame = Snapshot::default();
+    vt.write(b"one\r\ntwo\r\nthree\r\nfour\r\nfive\r\nsix")
+        .unwrap();
+    vt.scroll(-2);
+    vt.update(&mut frame).unwrap();
+    let before = text(&frame);
+    assert!(before.starts_with("one"));
+    vt.write(b"\r\nseven").unwrap();
+    vt.update(&mut frame).unwrap();
+    assert_eq!(before, text(&frame));
+    vt.scroll(0);
+    vt.write(b"\x1b[?1049h\x1b[Halt").unwrap();
+    vt.update(&mut frame).unwrap();
+    assert!(text(&frame).starts_with("alt"));
+    vt.write(b"\x1b[?1049l").unwrap();
+    vt.update(&mut frame).unwrap();
+    assert!(text(&frame).contains("seven"));
+}
+
+fn shell(script: &str) -> Session {
+    let mut command = Command::new("bash");
+    command
+        .args(["--noprofile", "--norc", "-c", script])
+        .env_remove("BASH_ENV");
+    Session::start(command, 80, 8).unwrap()
+}
+
+fn wait(session: &Session, predicate: impl Fn(&Snapshot) -> bool) -> Arc<Snapshot> {
+    let start = Instant::now();
+    loop {
+        let frame = session.snapshot();
+        assert!(frame.error.is_none(), "{:?}", frame.error);
+        if predicate(&frame) {
+            return frame;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "terminal did not reach expected state"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn shell_resize_and_independent_sessions() {
+    let a = shell(
+        "test -t 0 && test -t 1 && test -t 2 && echo ready; read -r name; echo got-$name; stty size",
+    );
+    let b = shell("echo independent; read -r name");
+    wait(&a, |s| text(s).contains("ready"));
+    wait(&b, |s| text(s).contains("independent"));
+    a.resize_pixels(68, 12, 8, 16);
+    a.send(b"input\r".to_vec());
+    let frame = wait(&a, |s| s.exited);
+    assert!(text(&frame).contains("got-input"));
+    assert!(text(&frame).contains("12 68"));
+    assert_eq!(frame.lines.len(), 12);
+    assert_eq!(b.snapshot().lines.len(), 8);
+    assert!(!b.snapshot().exited);
+    assert!(!text(&b.snapshot()).contains("input"));
+}
+
+#[test]
+fn unread_frames_coalesce_without_losing_pty_bytes() {
+    let session = shell("for ((i=0; i<12000; ++i)); do echo line-$i; done; printf 'finished'");
+    let frame = wait(&session, |s| s.exited);
+    assert_eq!(session.changed.len(), 1);
+    assert!(text(&frame).contains("line-11999"));
+    assert!(text(&frame).contains("finished"));
+}
+
+#[test]
+fn cancellation_and_shutdown_reap_the_child() {
+    let session = shell("trap 'echo cancelled' INT; echo $$; read -r x; read -r y");
+    let frame = wait(&session, |s| {
+        text(s).starts_with(|c: char| c.is_ascii_digit())
+    });
+    let pid = text(&frame)
+        .lines()
+        .next()
+        .unwrap()
+        .trim()
+        .parse::<i32>()
+        .unwrap();
+    session.key("c", None, true, false, false);
+    wait(&session, |s| text(s).contains("cancelled"));
+    let monitor = session.changed.clone();
+    drop(session);
+    let start = Instant::now();
+    while !monitor.is_closed() {
+        assert!(start.elapsed() < Duration::from_secs(3));
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+    assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
+}
+
+#[test]
+fn reports_pass_through_the_pty() {
+    let session = shell(
+        r#"stty raw -echo; printf '\033[2;7H\033[6n'; IFS= read -rn 6 result; [[ "$result" == $'\033[2;7R' ]] && echo confirmed"#,
+    );
+    let frame = wait(&session, |s| s.exited);
+    assert!(text(&frame).contains("confirmed"));
+}
+
+#[test]
+fn partial_writes_preserve_large_input() {
+    let session = shell(
+        "stty raw -echo; echo ready; dd bs=4096 count=64 iflag=fullblock 2>/dev/null | wc -c",
+    );
+    wait(&session, |s| text(s).contains("ready"));
+    session.send(vec![b'x'; 262_144]);
+    let frame = wait(&session, |s| s.exited);
+    assert!(text(&frame).contains("262144"));
+}
+
+#[test]
+fn interactive_job_control_and_interrupt() {
+    let mut command = Command::new("bash");
+    command
+        .args(["--noprofile", "--norc", "-i"])
+        .env_remove("BASH_ENV")
+        .env_remove("PROMPT_COMMAND")
+        .env("INPUTRC", "/dev/null")
+        .env("HISTFILE", "/dev/null")
+        .env("PS1", "ready> ");
+    let session = Session::start(command, 80, 8).unwrap();
+    wait(&session, |s| text(s).contains("ready>"));
+    session.send(b"sleep 60\r".to_vec());
+    wait(&session, |s| s.busy);
+    session.key("c", None, true, false, false);
+    wait(&session, |s| {
+        !s.busy && text(s).matches("ready>").count() == 2
+    });
+    session.send(b"exit\r".to_vec());
+    wait(&session, |s| s.exited);
+}
+
+#[test]
+fn directory_changes_follow_the_shell() {
+    let mut command = Command::new("bash");
+    command
+        .args([
+            "--noprofile",
+            "--norc",
+            "-c",
+            "echo ready; read -r arg; cd /; read -r arg",
+        ])
+        .env_remove("BASH_ENV")
+        .current_dir(std::env::temp_dir());
+    let session = Session::start(command, 80, 8).unwrap();
+    let frame = wait(&session, |s| text(s).contains("ready"));
+    if frame.cwd.is_none() {
+        // A restricted procfs may hide the child working directory.
+        return;
+    }
+    session.send(b"go\r".to_vec());
+    wait(&session, |s| {
+        s.cwd.as_deref() == Some(std::path::Path::new("/"))
+    });
+}

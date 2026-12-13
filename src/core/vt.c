@@ -1,0 +1,286 @@
+// Only this adapter depends on the public Ghostty C ABI. One PTY worker
+// exclusively owns each instance. Ghostty uses its default allocator.
+#include <ghostty/vt.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct {
+	GhosttyTerminal term;
+	GhosttyRenderState render;
+	GhosttyRenderStateRowIterator rows;
+	GhosttyRenderStateRowCells cells;
+	GhosttyKeyEncoder keys;
+	GhosttyKeyEvent key;
+	GhosttyMouseEncoder mouse;
+	GhosttyMouseEvent event;
+	GhosttySizeReportSize size;
+	GhosttyBuffer text;
+	GhosttyBuffer replies;
+	bool overflow;
+} Vt;
+
+// Never block, re-enter Ghostty or retain callback data. Rust provides a
+// temporary buffer for each write. Overflow ends the session explicitly.
+static void reply(GhosttyTerminal term, void *data, const uint8_t *bytes, size_t len) {
+	(void)term;
+	Vt *vt = data;
+	if (len > vt->replies.cap - vt->replies.len) {
+		vt->overflow = true;
+		return;
+	}
+	memcpy(vt->replies.ptr + vt->replies.len, bytes, len);
+	vt->replies.len += len;
+}
+
+static bool report_size(GhosttyTerminal term, void *data, GhosttySizeReportSize *out) {
+	(void)term;
+	*out = ((Vt *)data)->size;
+	return true;
+}
+
+static bool attributes(GhosttyTerminal term, void *data, GhosttyDeviceAttributes *out) {
+	(void)term;
+	(void)data;
+	*out = (GhosttyDeviceAttributes){
+		.primary = {.conformance_level = 62, .features = {22}, .num_features = 1},
+		.secondary = {.device_type = 1},
+	};
+	return true;
+}
+
+void rt_free(Vt *vt) {
+	if (vt->event) ghostty_mouse_event_free(vt->event);
+	if (vt->mouse) ghostty_mouse_encoder_free(vt->mouse);
+	if (vt->key) ghostty_key_event_free(vt->key);
+	if (vt->keys) ghostty_key_encoder_free(vt->keys);
+	if (vt->cells) ghostty_render_state_row_cells_free(vt->cells);
+	if (vt->rows) ghostty_render_state_row_iterator_free(vt->rows);
+	if (vt->render) ghostty_render_state_free(vt->render);
+	if (vt->term) ghostty_terminal_free(vt->term);
+	free(vt->text.ptr);
+	free(vt);
+}
+
+bool rt_resize(Vt *vt, uint16_t cols, uint16_t rows, uint16_t width, uint16_t height) {
+	vt->size = (GhosttySizeReportSize){
+		.columns = cols, .rows = rows, .cell_width = width, .cell_height = height,
+	};
+	GhosttyMouseEncoderSize size = {
+		.size = sizeof(size),
+		.screen_width = (uint32_t)cols * width,
+		.screen_height = (uint32_t)rows * height,
+		.cell_width = width, .cell_height = height,
+	};
+	ghostty_mouse_encoder_setopt(vt->mouse, GHOSTTY_MOUSE_ENCODER_OPT_SIZE, &size);
+	return ghostty_terminal_resize(vt->term, cols, rows, width, height) == GHOSTTY_SUCCESS;
+}
+
+Vt *rt_new(uint16_t cols, uint16_t rows) {
+	Vt *vt = calloc(1, sizeof(*vt));
+	if (!vt) return NULL;
+	vt->text.ptr = malloc(32);
+	vt->text.cap = 32;
+	if (!vt->text.ptr ||
+	    ghostty_terminal_new(NULL, &vt->term, cols, rows) ||
+	    ghostty_render_state_new(NULL, &vt->render) ||
+	    ghostty_render_state_row_iterator_new(NULL, &vt->rows) ||
+	    ghostty_render_state_row_cells_new(NULL, &vt->cells) ||
+	    ghostty_key_encoder_new(NULL, &vt->keys) ||
+	    ghostty_key_event_new(NULL, &vt->key) ||
+	    ghostty_mouse_encoder_new(NULL, &vt->mouse) ||
+	    ghostty_mouse_event_new(NULL, &vt->event) ||
+	    ghostty_terminal_set(vt->term, GHOSTTY_TERMINAL_OPT_USERDATA, vt) ||
+	    ghostty_terminal_set(vt->term, GHOSTTY_TERMINAL_OPT_WRITE_PTY, reply) ||
+	    ghostty_terminal_set(vt->term, GHOSTTY_TERMINAL_OPT_SIZE, report_size) ||
+	    ghostty_terminal_set(vt->term, GHOSTTY_TERMINAL_OPT_DEVICE_ATTRIBUTES, attributes) ||
+	    ghostty_terminal_set(vt->term, GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_STORAGE_LIMIT, NULL) ||
+	    ghostty_terminal_set(vt->term, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_LINES, &(size_t){10000}) ||
+	    ghostty_terminal_set(vt->term, GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND, &(GhosttyColorRgb){36,36,36}) ||
+	    ghostty_terminal_set(vt->term, GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND, &(GhosttyColorRgb){228,228,224}) ||
+	    !rt_resize(vt, cols, rows, 1, 1)) {
+		rt_free(vt);
+		return NULL;
+	}
+	return vt;
+}
+
+size_t rt_write(Vt *vt, const uint8_t *bytes, size_t len, uint8_t *out, size_t cap) {
+	vt->replies = (GhosttyBuffer){.ptr = out, .cap = cap};
+	ghostty_terminal_vt_write(vt->term, bytes, len);
+	size_t written = vt->replies.len;
+	vt->replies = (GhosttyBuffer){0};
+	return vt->overflow ? SIZE_MAX : written;
+}
+
+void rt_scroll(Vt *vt, int32_t delta) {
+	ghostty_terminal_scroll_viewport(vt->term, (GhosttyTerminalScrollViewport){
+		.tag = delta ? GHOSTTY_SCROLL_VIEWPORT_DELTA : GHOSTTY_SCROLL_VIEWPORT_BOTTOM,
+		.value.delta = delta,
+	});
+}
+
+typedef struct {
+	GhosttyString title;
+	uint16_t x, y;
+	uint8_t style;
+	bool visible, mouse, full;
+} Frame;
+
+#define CHECK(call) do { if ((call) != GHOSTTY_SUCCESS) return false; } while (0)
+#define GET(key, out) CHECK(ghostty_render_state_get(vt->render, GHOSTTY_RENDER_STATE_DATA_##key, out))
+
+bool rt_update(Vt *vt, Frame *frame) {
+	CHECK(ghostty_render_state_update(vt->render, vt->term));
+	CHECK(ghostty_terminal_get(vt->term, GHOSTTY_TERMINAL_DATA_TITLE, &frame->title));
+	CHECK(ghostty_terminal_get(vt->term, GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING, &frame->mouse));
+	GhosttyRenderStateDirty dirty;
+	GhosttyRenderStateCursorVisualStyle style;
+	bool in_view;
+	GET(CURSOR_VISUAL_STYLE, &style);
+	frame->style = style;
+	GET(CURSOR_VISIBLE, &frame->visible);
+	GET(CURSOR_VIEWPORT_HAS_VALUE, &in_view);
+	frame->visible &= in_view;
+	if (frame->visible) {
+		GET(CURSOR_VIEWPORT_X, &frame->x);
+		GET(CURSOR_VIEWPORT_Y, &frame->y);
+	}
+	GET(DIRTY, &dirty);
+	frame->full = dirty == GHOSTTY_RENDER_STATE_DIRTY_FULL;
+	GET(ROW_ITERATOR, &vt->rows);
+	CHECK(ghostty_render_state_set(vt->render, GHOSTTY_RENDER_STATE_OPTION_DIRTY,
+		&(GhosttyRenderStateDirty){GHOSTTY_RENDER_STATE_DIRTY_FALSE}));
+	return true;
+}
+
+bool rt_row(Vt *vt, bool *dirty) {
+	if (!ghostty_render_state_row_iterator_next(vt->rows)) return false;
+	CHECK(ghostty_render_state_row_get(vt->rows, GHOSTTY_RENDER_STATE_ROW_DATA_DIRTY, dirty));
+	CHECK(ghostty_render_state_row_get(vt->rows, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS, &vt->cells));
+	CHECK(ghostty_render_state_row_set(vt->rows, GHOSTTY_RENDER_STATE_ROW_OPTION_DIRTY, &(bool){false}));
+	return true;
+}
+
+typedef struct {
+	GhosttyString text;
+	uint32_t fg, bg;
+	bool bold, italic, underline, strike;
+} Cell;
+
+static uint32_t rgb(GhosttyColorRgb color) {
+	return (color.r << 16) | (color.g << 8) | color.b;
+}
+
+#define CELL(key, out) ghostty_render_state_row_cells_get(vt->cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_##key, out)
+
+// Returned text is borrowed until the next cell. Empty strings mark the
+// second column of wide characters. Blank cells contain a space.
+bool rt_cell(Vt *vt, Cell *out) {
+	if (!ghostty_render_state_row_cells_next(vt->cells)) return false;
+	GhosttyStyle style = GHOSTTY_INIT_SIZED(GhosttyStyle);
+	CHECK(CELL(STYLE, &style));
+	GhosttyColorRgb fg, bg;
+	if (CELL(FG_COLOR, &fg)) fg = (GhosttyColorRgb){228,228,224};
+	if (CELL(BG_COLOR, &bg)) bg = (GhosttyColorRgb){36,36,36};
+	out->fg = rgb(style.inverse ? bg : fg);
+	out->bg = rgb(style.inverse ? fg : bg);
+	out->bold = style.bold;
+	out->italic = style.italic;
+	out->underline = style.underline != 0;
+	out->strike = style.strikethrough;
+	if (style.faint)
+		out->fg = (out->fg & out->bg) + (((out->fg ^ out->bg) & 0xfefefe) >> 1);
+	GhosttyResult result = CELL(GRAPHEMES_UTF8, &vt->text);
+	if (result == GHOSTTY_OUT_OF_SPACE) {
+		uint8_t *ptr = realloc(vt->text.ptr, vt->text.len);
+		if (!ptr) return false;
+		vt->text.ptr = ptr;
+		vt->text.cap = vt->text.len;
+		result = CELL(GRAPHEMES_UTF8, &vt->text);
+	}
+	CHECK(result);
+	out->text = (GhosttyString){vt->text.ptr, vt->text.len};
+	if (!out->text.len || style.invisible) {
+		GhosttyCell raw;
+		GhosttyCellWide wide;
+		CHECK(CELL(RAW, &raw));
+		CHECK(ghostty_cell_get(raw, GHOSTTY_CELL_DATA_WIDE, &wide));
+		out->text = (GhosttyString){(const uint8_t *)" ", wide != GHOSTTY_CELL_WIDE_SPACER_TAIL};
+	}
+	return true;
+}
+
+size_t rt_paste(Vt *vt, char *data, size_t len, char *out, size_t cap) {
+	GhosttyTerminalModeConfig mode = {.mode = GHOSTTY_MODE_BRACKETED_PASTE};
+	size_t written;
+	if (ghostty_terminal_get(vt->term, GHOSTTY_TERMINAL_DATA_MODE, &mode) ||
+	    ghostty_paste_encode(data, len, mode.value, out, cap, &written))
+		return SIZE_MAX;
+	return written;
+}
+
+static GhosttyKey key_code(const char *name) {
+	if (*name && !name[1]) {
+		if (*name >= 'a' && *name <= 'z') return GHOSTTY_KEY_A + (*name - 'a');
+		if (*name >= '0' && *name <= '9') return GHOSTTY_KEY_DIGIT_0 + (*name - '0');
+	}
+	if (*name == 'f') {
+		char *end;
+		long n = strtol(name + 1, &end, 10);
+		if (!*end && n >= 1 && n <= 25) return GHOSTTY_KEY_F1 + (n - 1);
+	}
+	static const struct { const char *name; GhosttyKey code; } table[] = {
+		{"up", GHOSTTY_KEY_ARROW_UP}, {"down", GHOSTTY_KEY_ARROW_DOWN},
+		{"left", GHOSTTY_KEY_ARROW_LEFT}, {"right", GHOSTTY_KEY_ARROW_RIGHT},
+		{"home", GHOSTTY_KEY_HOME}, {"end", GHOSTTY_KEY_END},
+		{"insert", GHOSTTY_KEY_INSERT}, {"delete", GHOSTTY_KEY_DELETE},
+		{"pageup", GHOSTTY_KEY_PAGE_UP}, {"pagedown", GHOSTTY_KEY_PAGE_DOWN},
+		{"enter", GHOSTTY_KEY_ENTER}, {"backspace", GHOSTTY_KEY_BACKSPACE},
+		{"escape", GHOSTTY_KEY_ESCAPE}, {"tab", GHOSTTY_KEY_TAB},
+		{"space", GHOSTTY_KEY_SPACE}, {" ", GHOSTTY_KEY_SPACE},
+		{"[", GHOSTTY_KEY_BRACKET_LEFT}, {"]", GHOSTTY_KEY_BRACKET_RIGHT},
+		{"-", GHOSTTY_KEY_MINUS}, {"=", GHOSTTY_KEY_EQUAL},
+		{"\\", GHOSTTY_KEY_BACKSLASH}, {"/", GHOSTTY_KEY_SLASH},
+		{",", GHOSTTY_KEY_COMMA}, {".", GHOSTTY_KEY_PERIOD},
+		{";", GHOSTTY_KEY_SEMICOLON}, {"'", GHOSTTY_KEY_QUOTE},
+		{"`", GHOSTTY_KEY_BACKQUOTE},
+	};
+	for (size_t i = 0; i < sizeof(table)/sizeof(table[0]); i++)
+		if (!strcmp(name, table[i].name)) return table[i].code;
+	return GHOSTTY_KEY_UNIDENTIFIED;
+}
+
+size_t rt_key(Vt *vt, const char *name, const char *text, size_t len, uint8_t mods,
+              uint32_t base, char *out, size_t cap) {
+	ghostty_key_encoder_setopt_from_terminal(vt->keys, vt->term);
+	ghostty_key_event_set_action(vt->key, GHOSTTY_KEY_ACTION_PRESS);
+	ghostty_key_event_set_key(vt->key, key_code(name));
+	ghostty_key_event_set_mods(vt->key, mods);
+	ghostty_key_event_set_consumed_mods(vt->key, len ? mods & GHOSTTY_MODS_SHIFT : 0);
+	ghostty_key_event_set_unshifted_codepoint(vt->key, base);
+	ghostty_key_event_set_utf8(vt->key, text, len);
+	size_t written;
+	GhosttyResult result = ghostty_key_encoder_encode(vt->keys, vt->key, out, cap, &written);
+	ghostty_key_event_set_utf8(vt->key, NULL, 0);
+	return result ? SIZE_MAX : written;
+}
+
+size_t rt_mouse(Vt *vt, uint16_t x, uint16_t y, uint8_t button, uint8_t action,
+                char *out, size_t cap) {
+	if (button > 5 || action > 2) return 0;
+	ghostty_mouse_encoder_setopt_from_terminal(vt->mouse, vt->term);
+	ghostty_mouse_encoder_setopt(vt->mouse, GHOSTTY_MOUSE_ENCODER_OPT_ANY_BUTTON_PRESSED,
+		&(bool){button && action != GHOSTTY_MOUSE_ACTION_RELEASE});
+	ghostty_mouse_encoder_setopt(vt->mouse, GHOSTTY_MOUSE_ENCODER_OPT_TRACK_LAST_CELL, &(bool){true});
+	ghostty_mouse_event_set_action(vt->event, action);
+	if (button) ghostty_mouse_event_set_button(vt->event, button);
+	else ghostty_mouse_event_clear_button(vt->event);
+	ghostty_mouse_event_set_position(vt->event, (GhosttyMousePosition){
+		.x = (x + 0.5f) * vt->size.cell_width,
+		.y = (y + 0.5f) * vt->size.cell_height,
+	});
+	size_t written;
+	if (ghostty_mouse_encoder_encode(vt->mouse, vt->event, out, cap, &written))
+		return SIZE_MAX;
+	return written;
+}

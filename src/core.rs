@@ -1,0 +1,392 @@
+//! A session has one PTY owner. It publishes immutable snapshots and at
+//! most one pending change notification, independent of UI frame rate.
+mod pty;
+mod vt;
+
+use pty::Pty;
+use std::{
+    collections::VecDeque,
+    env,
+    io::{self, Read, Write},
+    path::PathBuf,
+    process::Command,
+    sync::{Arc, Mutex},
+    thread,
+    time::{Duration, Instant},
+};
+use vt::Vt;
+
+#[derive(Debug, Default, Clone)]
+pub struct Cell {
+    pub text: String,
+    pub fg: u32,
+    pub bg: u32,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub strike: bool,
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct Snapshot {
+    pub lines: Vec<Arc<Vec<Cell>>>,
+    pub cursor: Option<(usize, usize)>,
+    pub cursor_style: u8,
+    pub mouse_tracking: bool,
+    pub title: String,
+    pub cwd: Option<PathBuf>,
+    pub exited: bool,
+    pub busy: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Size {
+    cols: u16,
+    rows: u16,
+    width: u16,
+    height: u16,
+}
+
+impl Size {
+    fn new(cols: u16, rows: u16, width: u16, height: u16) -> Self {
+        Self {
+            cols: cols.clamp(1, 2048),
+            rows: rows.clamp(1, 1024),
+            width: width.max(1),
+            height: height.max(1),
+        }
+    }
+}
+
+enum Input {
+    Bytes(Vec<u8>),
+    Paste(Vec<u8>),
+    Resize(Size),
+    Scroll(i32),
+    Key(String, String, u8),
+    Mouse(u16, u16, u8, u8),
+}
+
+impl Input {
+    fn bytes(&self) -> usize {
+        match self {
+            Self::Bytes(bytes) | Self::Paste(bytes) => bytes.len(),
+            Self::Key(name, text, _) => name.len() + text.len(),
+            _ => 0,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Queue {
+    items: VecDeque<Input>,
+    bytes: usize,
+    overflow: bool,
+}
+
+type Shared = Arc<Mutex<Arc<Snapshot>>>;
+
+pub struct Session {
+    pub changed: async_channel::Receiver<()>,
+    latest: Shared,
+    queue: Arc<Mutex<Queue>>,
+    wake: io::PipeWriter,
+}
+
+impl Session {
+    /// Start an interactive shell. Call this on a background executor.
+    pub fn spawn(cwd: PathBuf, cols: u16, rows: u16) -> io::Result<Self> {
+        let shell = env::var_os("SHELL")
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "/bin/sh".into());
+        let mut command = Command::new(shell);
+        command.current_dir(cwd);
+        Self::start(command, cols, rows)
+    }
+
+    fn start(command: Command, cols: u16, rows: u16) -> io::Result<Self> {
+        let size = Size::new(cols, rows, 1, 1);
+        let pty = Pty::spawn(command, size)?;
+        let (reader, wake) = pty::wake_pipe()?;
+        let (notify, changed) = async_channel::bounded(1);
+        let latest = Shared::default();
+        let queue = Arc::new(Mutex::new(Queue::default()));
+        let worker = Worker {
+            size,
+            pty,
+            reader,
+            notify,
+            latest: latest.clone(),
+            queue: queue.clone(),
+            frame: Snapshot::default(),
+            pending: VecDeque::new(),
+        };
+        thread::Builder::new()
+            .name("rterm-pty".into())
+            .spawn(move || worker.run())?;
+        Ok(Self {
+            changed,
+            latest,
+            queue,
+            wake,
+        })
+    }
+
+    pub fn snapshot(&self) -> Arc<Snapshot> {
+        self.latest
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn send(&self, bytes: Vec<u8>) {
+        self.enqueue(Input::Bytes(bytes));
+    }
+
+    pub fn paste(&self, text: String) {
+        self.enqueue(Input::Paste(text.into_bytes()));
+    }
+
+    pub fn key(&self, name: &str, text: Option<&str>, ctrl: bool, alt: bool, shift: bool) {
+        let mods = shift as u8 | ((ctrl as u8) << 1) | ((alt as u8) << 2);
+        let text = text
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                if name == "space" {
+                    " ".into()
+                } else if name.chars().count() == 1 && !ctrl {
+                    if shift {
+                        name.to_uppercase()
+                    } else {
+                        name.to_owned()
+                    }
+                } else {
+                    String::new()
+                }
+            });
+        self.enqueue(Input::Key(name.into(), text, mods));
+    }
+
+    /// Use zero-based cell coordinates. Buttons 1..5 are left, right,
+    /// middle, wheel up and wheel down. Actions 0..2 are press, release, move.
+    pub fn mouse(&self, x: u16, y: u16, button: u8, action: u8) {
+        self.enqueue(Input::Mouse(x, y, button, action));
+    }
+
+    pub fn resize(&self, cols: u16, rows: u16) {
+        self.resize_pixels(cols, rows, 1, 1);
+    }
+
+    pub fn resize_pixels(&self, cols: u16, rows: u16, width: u16, height: u16) {
+        self.enqueue(Input::Resize(Size::new(cols, rows, width, height)));
+    }
+
+    /// Negative values move toward older output. Zero returns to the bottom.
+    pub fn scroll(&self, delta: i32) {
+        self.enqueue(Input::Scroll(delta));
+    }
+
+    fn enqueue(&self, input: Input) {
+        let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        if matches!(input, Input::Resize(_)) && matches!(queue.items.back(), Some(Input::Resize(_)))
+        {
+            queue.items.pop_back();
+        }
+        if queue.items.len() >= 4096 || queue.bytes + input.bytes() > 8 * 1024 * 1024 {
+            queue.overflow = true;
+        } else {
+            queue.bytes += input.bytes();
+            queue.items.push_back(input);
+        }
+        drop(queue);
+        // A full pipe already has a pending wake. Closing it signals shutdown.
+        while let Err(e) = (&self.wake).write(&[1]) {
+            if e.kind() != io::ErrorKind::Interrupted {
+                break;
+            }
+        }
+    }
+}
+
+struct Worker {
+    size: Size,
+    pty: Pty,
+    reader: io::PipeReader,
+    notify: async_channel::Sender<()>,
+    latest: Shared,
+    queue: Arc<Mutex<Queue>>,
+    frame: Snapshot,
+    pending: VecDeque<u8>,
+}
+
+impl Worker {
+    fn publish(&self) {
+        let frame = Arc::new(self.frame.clone());
+        let old = std::mem::replace(
+            &mut *self.latest.lock().unwrap_or_else(|e| e.into_inner()),
+            frame,
+        );
+        drop(old);
+        let _ = self.notify.try_send(());
+    }
+
+    fn run(mut self) {
+        if let Err(e) = self.drive() {
+            self.frame.error = Some(e.to_string());
+        }
+        self.frame.exited = true;
+        self.frame.busy = false;
+        self.frame.cursor = None;
+        self.publish();
+    }
+
+    fn input(&mut self, vt: &mut Vt) -> io::Result<bool> {
+        let mut dirty = false;
+        while self.pending.len() < 64 * 1024 {
+            let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+            if std::mem::take(&mut queue.overflow) {
+                self.frame.error = Some("Input queue full. Input was refused.".into());
+                dirty = true;
+            }
+            let Some(input) = queue.items.pop_front() else {
+                break;
+            };
+            queue.bytes -= input.bytes();
+            drop(queue);
+            match input {
+                Input::Resize(size) => {
+                    if self.size != size {
+                        vt.resize(size)?;
+                        self.pty.resize(size)?;
+                        self.size = size;
+                        dirty = true;
+                    }
+                }
+                Input::Scroll(delta) => {
+                    vt.scroll(delta);
+                    dirty = true;
+                }
+                Input::Mouse(x, y, button, action) => {
+                    self.pending.extend(vt.mouse(x, y, button, action)?)
+                }
+                event => {
+                    let bytes = match event {
+                        Input::Bytes(bytes) => bytes,
+                        Input::Key(name, text, mods) => vt.key(&name, &text, mods)?,
+                        Input::Paste(bytes) => vt.paste(bytes)?,
+                        _ => unreachable!(),
+                    };
+                    if !bytes.is_empty() {
+                        self.pending.extend(bytes);
+                        vt.scroll(0);
+                        dirty = true;
+                    }
+                }
+            }
+        }
+        Ok(dirty)
+    }
+
+    fn drive(&mut self) -> io::Result<()> {
+        let mut vt = Vt::new(self.size)?;
+        self.frame.cwd = self.pty.cwd();
+        let mut dirty = true;
+        let mut next_frame = Instant::now();
+        let mut check_busy = None;
+        let mut buf = [0; 8192];
+        loop {
+            dirty |= self.input(&mut vt)?;
+            let now = Instant::now();
+            if check_busy.is_some_and(|time| now >= time) {
+                dirty |= self.frame.busy != self.pty.busy();
+                if let Some(cwd) = self.pty.cwd() {
+                    dirty |= self.frame.cwd.as_ref() != Some(&cwd);
+                    self.frame.cwd = Some(cwd);
+                }
+                check_busy = None;
+            }
+            if dirty && now >= next_frame {
+                vt.update(&mut self.frame)?;
+                self.frame.busy = self.pty.busy();
+                self.publish();
+                dirty = false;
+                next_frame = now + Duration::from_millis(8);
+            }
+            // Sleep indefinitely when the screen is stable. A bounded
+            // read burst lets input, cancellation and redraws make progress.
+            let timeout = dirty
+                .then_some(next_frame)
+                .into_iter()
+                .chain(check_busy)
+                .min()
+                .map_or(-1, |t| {
+                    t.saturating_duration_since(Instant::now()).as_millis() as i32 + 1
+                });
+            let ready = self.pty.poll(
+                &self.reader,
+                self.pending.len() < 9 * 1024 * 1024,
+                !self.pending.is_empty(),
+                timeout,
+            )?;
+            if ready.wake {
+                match self.reader.read(&mut buf) {
+                    Ok(0) => return Ok(()),
+                    Ok(_) => {}
+                    Err(e) if transient(&e) => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            let mut done = ready.exited;
+            if ready.read || ready.exited {
+                for _ in 0..32 {
+                    match self.pty.master.read(&mut buf) {
+                        Ok(0) => {
+                            done = true;
+                            break;
+                        }
+                        Ok(n) => {
+                            self.pending.extend(vt.write(&buf[..n])?);
+                            dirty = true;
+                            if self.pending.len() >= 9 * 1024 * 1024 {
+                                break;
+                            }
+                        }
+                        Err(e) if transient(&e) => break,
+                        Err(e) if e.raw_os_error() == Some(libc::EIO) => {
+                            done = true;
+                            break;
+                        }
+                        Err(e) => return Err(e),
+                    }
+                }
+            }
+            if done {
+                vt.update(&mut self.frame)?;
+                return Ok(());
+            }
+            if ready.write {
+                match self.pty.master.write(self.pending.as_slices().0) {
+                    Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+                    Ok(n) => {
+                        self.pending.drain(..n);
+                        check_busy = Some(Instant::now() + Duration::from_millis(50));
+                    }
+                    Err(e) if transient(&e) => {}
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+    }
+}
+
+fn transient(e: &io::Error) -> bool {
+    matches!(
+        e.kind(),
+        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+    )
+}
+
+#[cfg(test)]
+mod tests;

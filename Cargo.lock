@@ -4626,6 +4626,7 @@ dependencies = [
  "gpui-kit",
  "libc",
  "notify",
+ "pkg-config",
  "serde_json",
  "toml 0.9.8",
 ]
