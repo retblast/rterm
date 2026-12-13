@@ -97,6 +97,10 @@ The Intel driver could not configure a Pixman-only display surface.
 The hardware check now uses a GLES2 compositor and an explicit render
 node.
 
+A private virtual KWin 6.8.3 session advertised background effects.
+The packaged client sent a blur region request. This checks protocol
+use only. It does not measure the visible blur radius.
+
 ## Coverage limits
 
 - No live wallpaper producer was available. The tests use injected
@@ -106,7 +110,7 @@ node.
 - Native tests used a disposable compositor. They do not establish
   accuracy for every Hyprland scaling policy, screen reader, input
   method, font or keyboard layout.
-- The app uses an opaque fallback. There is no compositor blur protocol
-  integration or automatic desktop accessibility preference sync.
+- The Sway runs used the opaque fallback. No automatic desktop
+  accessibility preference sync was tested.
 - No long-duration soak or daily application compatibility survey was
   performed. Keep a second terminal available during initial use.

@@ -23,7 +23,8 @@ RTERM_FONT="DejaVu Sans Mono" nix run .#
 Use a monospace family available to Fontconfig. rterm measures the
 advance of M, rounds it to device pixels and gives each terminal column
 that width. The package provides Cantarell, DejaVu, Noto CJK and Noto
-Color Emoji fonts. It uses an opaque fallback for the window chrome.
+Color Emoji fonts. It requests Wayland background blur when available. Other compositors
+use opaque chrome.
 
 ## Keyboard and mouse
 
@@ -53,7 +54,7 @@ New tabs inherit the active shell directory when procfs permits it.
 A split pairs two sessions. Drag its divider to resize both. Repeat the
 same split command to separate the tabs without closing either session.
 Select the other orientation to change an existing split. Use the menu
-to change text size, high contrast and reduced motion for this window.
+to change text size, high contrast, reduced transparency and reduced motion for this window.
 
 The terminal asks for confirmation if it sees another foreground process
 group. This check cannot identify every shell builtin or background job.
@@ -121,4 +122,13 @@ uses software rendering and needs no render node.
 
 ```sh
 nix develop .#smoke -c env VK_DRIVER_FILES="$ICD" WLR_RENDER_DRM_DEVICE="$RENDER_NODE" python3 -u scripts/smoke.py /tmp/rterm-gpu-test env -u LD_LIBRARY_PATH -u FONTCONFIG_FILE nix run .# --
+```
+
+For a separate blur protocol check, set `KWIN` to the absolute path of
+a KWin Wayland executable with virtual output support. Use an ICD that
+supports this compositor. The script starts its own bus and compositor.
+
+```sh
+package=$(nix build .# --no-link --print-out-paths)
+nix develop .#smoke -c env VK_DRIVER_FILES="$ICD" python3 -B scripts/blur.py "$package/bin/rterm" "$KWIN"
 ```
