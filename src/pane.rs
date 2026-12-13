@@ -6,6 +6,11 @@ use gpui_kit::{prelude::*, *};
 use grid::{Geometry, Position, Selection};
 use std::{path::PathBuf, sync::Arc};
 
+// Kit dispatches root actions before key-down listeners. Suppress only those
+// bindings where the pane or a popup owns the keys, including embedded panes.
+struct TerminalBindings;
+impl Global for TerminalBindings {}
+
 pub struct Pane {
     focus: FocusHandle,
     focused: bool,
@@ -25,6 +30,14 @@ pub struct Pane {
 
 impl Pane {
     pub fn new(cwd: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        if !cx.has_global::<TerminalBindings>() {
+            cx.bind_keys([
+                KeyBinding::new("tab", NoAction {}, Some("RtermGrid || RtermPopup")),
+                KeyBinding::new("shift-tab", NoAction {}, Some("RtermGrid || RtermPopup")),
+                KeyBinding::new("ctrl-c", NoAction {}, Some("RtermGrid")),
+            ]);
+            cx.set_global(TerminalBindings);
+        }
         let directory = cwd.clone();
         let focus = cx.focus_handle();
         cx.on_focus(&focus, window, Self::focus_changed).detach();
@@ -275,6 +288,7 @@ impl Render for Pane {
         let entity = cx.entity();
         let mut grid = div()
             .id("terminal-grid")
+            .key_context("RtermGrid")
             .size_full()
             .overflow_hidden()
             .track_focus(&self.focus)

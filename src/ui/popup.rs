@@ -358,6 +358,7 @@ impl Workspace {
         let width = (size.width - px(2. * GUTTER)).min(px(280.));
         let base = div()
             .id("panel")
+            .key_context("RtermPopup")
             .absolute()
             .top(px(super::HEADER))
             .right(px(GUTTER))
