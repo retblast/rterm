@@ -2,6 +2,7 @@
 mod controls;
 pub mod notebook;
 mod popup;
+mod projection;
 
 use std::path::PathBuf;
 

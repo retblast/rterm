@@ -119,7 +119,7 @@ impl NotebookSurface {
         id: impl Into<ElementId>,
         name: impl Into<SharedString>,
         strip: Strip,
-        mut content: impl FnMut(usize, u32) -> [Stateful<Div>; 2],
+        mut content: impl FnMut(usize, u32) -> [AnyElement; 2],
     ) -> Stateful<Div> {
         let Strip {
             visible,
@@ -261,7 +261,10 @@ impl Workspace {
                 )
                 .flex_none()
                 .size(px(28.));
-            [tab, close]
+            [
+                self.project(Command::Select(i), tab),
+                self.project(Command::Close(i), close),
+            ]
         });
         let mut strip =
             div()
@@ -278,10 +281,13 @@ impl Workspace {
                 ))
                 .child(tabs)
                 .child(
-                    self.tool(Command::New, "New terminal", Icon::Plus, cx)
-                        .track_focus(&self.toolbar)
-                        .ml(px(10.))
-                        .mb(px(3.)),
+                    self.project(
+                        Command::New,
+                        self.tool(Command::New, "New terminal", Icon::Plus, cx)
+                            .track_focus(&self.toolbar)
+                            .ml(px(10.))
+                            .mb(px(3.)),
+                    ),
                 );
         if layout.arrows {
             for (backward, name, icon) in [
@@ -289,9 +295,12 @@ impl Workspace {
                 (false, "Next tab", Icon::Right),
             ] {
                 strip = strip.child(
-                    self.tool(Command::Cycle(backward), name, icon, cx)
-                        .ml(px(2.))
-                        .mb(px(3.)),
+                    self.project(
+                        Command::Cycle(backward),
+                        self.tool(Command::Cycle(backward), name, icon, cx)
+                            .ml(px(2.))
+                            .mb(px(3.)),
+                    ),
                 );
             }
         }
@@ -300,24 +309,30 @@ impl Workspace {
         strip
             .child(div().flex_1().min_w_0())
             .child(
-                self.tool(
+                self.project(
                     Command::Split(axis),
-                    if split.is_some() {
-                        "Join panes"
-                    } else {
-                        "Split vertically"
-                    },
-                    Icon::Columns,
-                    cx,
-                )
-                .when(split.is_some(), |d| d.bg(rgb(0xfffefc)))
-                .mb(px(14.)),
+                    self.tool(
+                        Command::Split(axis),
+                        if split.is_some() {
+                            "Join panes"
+                        } else {
+                            "Split vertically"
+                        },
+                        Icon::Columns,
+                        cx,
+                    )
+                    .when(split.is_some(), |d| d.bg(rgb(0xfffefc)))
+                    .mb(px(14.)),
+                ),
             )
             .child(
-                self.tool(Command::Show(Popup::Menu), "Menu", Icon::Menu, cx)
-                    .aria_expanded(self.popup.is_some())
-                    .ml(px(5.))
-                    .mb(px(14.)),
+                self.project(
+                    Command::Show(Popup::Menu),
+                    self.tool(Command::Show(Popup::Menu), "Menu", Icon::Menu, cx)
+                        .aria_expanded(self.popup.is_some())
+                        .ml(px(5.))
+                        .mb(px(14.)),
+                ),
             )
     }
 }

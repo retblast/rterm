@@ -1,13 +1,4 @@
-//! Opaque Meniscus controls for stock GPUI Kit.
-//!
-//! The shared library at d7afbb7 only accepts a text label in Button. Its
-//! paper field and segmented selector are local work in progress. The rshell
-//! d1226fe projective builders also require its private GPUI renderer patches.
-//! Extract a focusable child slot, pressure sampler and face painter into the
-//! public library before switching both clients to that renderer. Here we
-//! translate the face and its contents together. Stock GPUI cannot project
-//! a subtree onto a tilted plane.
-
+//! Shared pressure, light and keyboard states for notebook and popup controls.
 use super::{Command, Workspace};
 use gpui_kit::{prelude::*, *};
 use std::{cell::Cell, rc::Rc, time::Instant};
@@ -194,15 +185,6 @@ impl Workspace {
             let angle = 90. + light.y.atan2(light.x).to_degrees();
             let white = rgba(0xffffff00 | (120. * light.depth) as u32);
             let shade = rgba(0x253b4b00 | (24. * light.depth) as u32);
-            if !self.motion.reduced {
-                if panel {
-                    base = base
-                        .top(px(53. + light.y))
-                        .right(px(super::GUTTER - light.x));
-                } else {
-                    base = base.left(px(light.x)).top(px(light.y));
-                }
-            }
             base = base.child(
                 div()
                     .absolute()
@@ -216,6 +198,28 @@ impl Workspace {
             );
         }
         base
+    }
+
+    pub(super) fn project(&self, command: Command, face: Stateful<Div>) -> AnyElement {
+        let light = self.motion.current;
+        if self.motion.pressed != Some(command)
+            || self.motion.reduced
+            || self.high_contrast
+            || light.depth == 0.
+        {
+            return face.into_any_element();
+        }
+        // The sampled axes are normalized to [-1, 1] and include the panel strength.
+        super::projection::Projected {
+            child: face.into_any_element(),
+            transform: ProjectiveTransform {
+                perspective: px(180.),
+                recession: px(4. * light.depth),
+                rotate_x: Radians((-7. * light.y).to_radians()),
+                rotate_y: Radians((7. * light.x).to_radians()),
+            },
+        }
+        .into_any_element()
     }
 
     pub(super) fn button(

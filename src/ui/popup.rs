@@ -398,7 +398,7 @@ impl Workspace {
                         .when(row.separator, |d| {
                             d.child(div().mx(px(9.)).my(px(4.)).h(px(1.)).bg(rgba(0x1d32461b)))
                         })
-                        .child(button),
+                        .child(self.project(Command::MenuItem(index), button)),
                 );
             }
             panel = panel.child(list);
@@ -413,6 +413,6 @@ impl Workspace {
                     view.execute(Command::Cancel, window, cx);
                 }),
             ))
-            .child(panel)
+            .child(self.project(Command::Panel, panel))
     }
 }
