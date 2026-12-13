@@ -24,6 +24,18 @@ BASHRC = r"""
 export PATH=$SMOKE_PATH
 PS1='\w $ '
 ready() { pwd > "$HOME/ready"; }
+completionprobe() { echo "$$" > "$HOME/completed"; }
+keyprobe() {
+    local saved
+    saved=$(stty -g)
+    stty raw -echo
+    printf '\e[?1049h'
+    touch "$HOME/key-start"
+    timeout 3 cat > "$HOME/key-bytes"
+    printf '\e[?1049l'
+    stty "$saved"
+    touch "$HOME/key-end"
+}
 dimensions() { stty size >> "$HOME/sizes"; }
 edit() { vim -Nu NONE -i NONE -n sample; }
 monitor() { htop --readonly --no-meters -p 9999999 && touch "$HOME/htop-ok"; }
@@ -162,7 +174,7 @@ def check_monitor(home):
     enter("monitor")
     capture("htop", 0.8)
     grid = run("grim", "-g", "40,50 1280x850", "-t", "ppm", "-").split(b"\n", 3)[3]
-    key("q")
+    key("-k", "F10")
     wait_for((home / "htop-ok").is_file, "htop exit")
     # Check broad bands of green and cyan. The default ANSI palette may vary.
     for band, channel in (("green header", 2), ("cyan function bar", 0)):
@@ -188,6 +200,147 @@ def check_status():
     assert 50 < reduced < before - 40, "Process memory toggle did not shrink the status"
     key("-k", "Return", "-k", "Escape")
     wait_for(lambda: ink(990) > reduced + 40, "restored process memory")
+
+
+def keyboard_session(home, _pid, pointer):
+    """Use real Wayland events and read only the private fixture's PTY."""
+    wait_for((home / "pids").is_file, "initial prompt")
+    time.sleep(0.6)
+    pointer.move(110, 110)
+    pointer.button(True)
+    pointer.button(False)
+
+    def completion(index=0):
+        marker = home / "completed"
+        marker.unlink(missing_ok=True)
+        key("-d", "20", "completionpr", "-k", "Tab", "-k", "Return")
+        wait_for(
+            lambda: marker.is_file() and marker.stat().st_size, "Bash Tab completion"
+        )
+        assert (
+            marker.read_text().strip()
+            == (home / "pids").read_text().splitlines()[index]
+        )
+
+    completion()
+    key(
+        "-k",
+        "F6",
+        "-k",
+        "Tab",
+        "-M",
+        "shift",
+        "-k",
+        "Tab",
+        "-m",
+        "shift",
+        "-k",
+        "Escape",
+    )
+    completion()
+    key("-k", "F10", "-M", "shift", "-k", "Tab", "-m", "shift", "-k", "Return")
+    capture("keyboard-preferences")
+    key("-k", "Escape")
+    completion()
+    shortcut("f")
+    key("-k", "Tab", "-k", "Escape")
+    completion()
+
+    enter("keyprobe")
+    wait_for((home / "key-start").is_file, "raw input mode")
+    # wtype assigns synthetic keycodes in argument order. Keep function keys
+    # away from XKB letter positions used by GPUI for layout fallback.
+    keys = [
+        "F6",
+        "F10",
+        "Tab",
+        "BackSpace",
+        "Escape",
+        "Home",
+        "End",
+        "Page_Up",
+        "Page_Down",
+        "Insert",
+        "Delete",
+        "Up",
+        "Left",
+        "Right",
+        "Down",
+        "KP_Enter",
+    ]
+    shift = ["Tab", "Page_Up", "Page_Down"]
+    ctrl = ["i", "m", "bracketleft", "space", "backslash", "bracketright", "slash", "c"]
+
+    def press(names):
+        return [item for name in names for item in ("-k", name)]
+
+    key(
+        "-d",
+        "10",
+        "a",
+        *press(keys),
+        "-M",
+        "shift",
+        *press(shift),
+        "-m",
+        "shift",
+        "-M",
+        "ctrl",
+        *press(ctrl),
+        "-m",
+        "ctrl",
+        "-M",
+        "alt",
+        "-k",
+        "b",
+        "-m",
+        "alt",
+        "z",
+    )
+    wait_for((home / "key-end").is_file, "raw mode exit")
+    expected = (
+        b"a\x1b[17~\x1b[21~\t\x7f\x1b\x1b[H\x1b[F\x1b[5~\x1b[6~\x1b[2~\x1b[3~"
+        b"\x1b[A\x1b[D\x1b[C\x1b[B\r"
+        b"\x1b[Z\x1b[5;2~\x1b[6;2~"
+        b"\t\r\x1b\x00\x1c\x1d\x1f\x03\x1bbz"
+    )
+    actual = (home / "key-bytes").read_bytes()
+    assert actual == expected, (actual, expected)
+
+    enter("edit")
+    time.sleep(0.8)
+    key(
+        "-d",
+        "24",
+        "iA",
+        "-k",
+        "Tab",
+        "B",
+        "-M",
+        "ctrl",
+        "-k",
+        "bracketleft",
+        "-m",
+        "ctrl",
+        "-s",
+        "250",
+        ":wq",
+        "-k",
+        "Return",
+    )
+    sample = home / "work" / "sample"
+    wait_for(sample.is_file, "Vim save after Ctrl+[")
+    assert sample.read_bytes() == b"A\tB\n"
+    check_monitor(home)
+    shortcut("d")
+    wait_for(lambda: len((home / "pids").read_text().splitlines()) == 2, "split")
+    time.sleep(0.4)
+    completion(1)
+    shortcut("j")
+    completion()
+    print(
+        "Bash completion, toolbar, menu, search, raw keys, Vim, htop and splits passed"
+    )
 
 
 def accept(home, pid, pointer):
@@ -664,6 +817,24 @@ def fish_session(home, pointer):
     result = home / "result"
     wait_for(lambda: result.exists() and result.stat().st_size, "fish cursor editing")
     assert result.read_text().strip() == "fish"
+    (home / "work" / "completion-target").write_text("completed\n")
+    key(
+        "-d",
+        "20",
+        "cat completion-tar",
+        "-k",
+        "Tab",
+        "-s",
+        "350",
+        " > ../fish-tab",
+        "-k",
+        "Return",
+    )
+    completed = home / "fish-tab"
+    wait_for(
+        lambda: completed.exists() and completed.stat().st_size, "Fish Tab completion"
+    )
+    assert completed.read_text() == "completed\n"
     capture("fish")
 
 
@@ -787,6 +958,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument(
+        "--keys", action="store_true", help="test terminal and chrome keyboard routing"
+    )
+    modes.add_argument(
         "--ime", action="store_true", help="test text input method composition"
     )
     modes.add_argument(
@@ -813,5 +987,9 @@ if __name__ == "__main__":
             sys.exit(f"Missing {tool}. Use nix develop .#smoke.")
     with tempfile.TemporaryDirectory(prefix="rterm-") as directory:
         session(
-            Path(directory), args.command or ["target/debug/rterm"], args.fish, args.ime
+            Path(directory),
+            args.command or ["target/debug/rterm"],
+            args.fish,
+            args.ime,
+            keyboard_session if args.keys else accept,
         )

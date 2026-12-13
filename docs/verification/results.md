@@ -57,6 +57,18 @@ alias targets changed both crops. The new geometry fits 147 × 39 cells
 at 1360 × 928 with the smoke fonts. The 40 px status strip matches the
 rcodE reference and uses one more grid row than the 24 px strip.
 
+## Keyboard routing
+
+The packaged Intel run used a private Wayland keyboard and a raw PTY.
+The byte comparison covered Tab, Shift+Tab, Ctrl+I, Ctrl+M, Ctrl+[,
+Ctrl+C, Ctrl+Space, Alt+B, arrows, paging, keypad Enter and editing keys.
+F6, F10 and shifted paging reached the alternate screen. Vim saved a
+literal tab and left insert mode on Ctrl+[. F10 closed htop.
+
+Bash completed a command after toolbar, menu and search interactions.
+The test checked both split pane PIDs after completion. Fish completed
+a file name. The IME and full split and window runs also passed.
+
 ## Split groups
 
 The private pointer selected each button in a [grouped tab](native/group.png).
@@ -112,7 +124,7 @@ renderers. The drift script checks seven shared CSS and JavaScript
 blocks and five renderer files against the rshell pin.
 
 The [build guide](../usage.md) lists the commands. Shell entry, rustfmt,
-Clippy with denied warnings, 30 Rust tests, flake checks, package build,
+Clippy with denied warnings, 33 Rust tests, flake checks, package build,
 the headless target and the packaged smoke runs passed. The embedding
 example compiled as a library. The first hover test exposed a duplicate
 style registration. The corrected build passed the pointer tests.

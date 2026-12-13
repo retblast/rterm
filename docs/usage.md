@@ -64,10 +64,16 @@ it in your shell startup file if you prefer monochrome output.
 | Search backward in scrollback | Ctrl+Shift+F, then Enter to repeat |
 | Scroll one page | Shift+Page Up or Shift+Page Down |
 | Larger, smaller or default text | Ctrl++ or Ctrl+- or Ctrl+0 |
-| Focus the toolbar | F6 |
-| Open the menu | F10 |
-| Navigate the menu | Arrow keys and Enter |
+| Focus the toolbar | F6 or Ctrl+Shift+F6 |
+| Open the menu | F10 or Ctrl+Shift+F10 |
+| Navigate the menu | Tab, Shift+Tab, arrow keys and Enter |
 | Close the panel and return to the grid | Escape |
+
+With the grid focused, Tab and Shift+Tab go to the active session.
+Use F6 to move focus to the toolbar and Escape to return to the grid.
+Programs that use the alternate screen receive F6, F10, Shift+Page Up
+and Shift+Page Down. Use Ctrl+Shift+F6 or Ctrl+Shift+F10 to access the
+controls while those programs run.
 
 Click a pane to focus it. Drag to select. Double-click a word or
 triple-click a row. Hold Shift to select in an application that uses
@@ -117,6 +123,7 @@ the smoke shell’s fixed font configuration for consistent pixel checks.
 ```sh
 nix develop .#smoke -c python3 -u scripts/smoke.py /tmp/rterm-bash-test env -u LD_LIBRARY_PATH nix run .# --
 nix develop .#smoke -c python3 -u scripts/smoke.py --fish /tmp/rterm-fish-test env -u LD_LIBRARY_PATH nix run .# --
+nix develop .#smoke -c python3 -u scripts/smoke.py --keys /tmp/rterm-keys-test env -u LD_LIBRARY_PATH nix run .# --
 nix develop .#smoke -c python3 -u scripts/smoke.py --ime /tmp/rterm-ime-test env -u LD_LIBRARY_PATH nix run .# --
 ```
 
