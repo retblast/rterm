@@ -75,7 +75,7 @@ impl Pane {
             snapshot: None,
             directory,
             error: None,
-            font: font(std::env::var("RTERM_FONT").unwrap_or_else(|_| "DejaVu Sans Mono".into())),
+            font: font(crate::fonts::configured().grid.clone()),
             font_size: 15,
             geometry: Geometry::default(),
             selection: None,

@@ -19,6 +19,7 @@ fn main() -> ExitCode {
         eprintln!("Usage: rterm [DIRECTORY]");
         return ExitCode::FAILURE;
     }
+    rterm::fonts::configured();
     gpui_kit::application().run(move |cx| {
         gpui_kit::init(cx);
         theme::install(cx);

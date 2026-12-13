@@ -394,7 +394,7 @@ impl Render for Workspace {
             .flex_col()
             .px(px(GUTTER))
             .overflow_hidden()
-            .font_family("Cantarell")
+            .font_family(crate::fonts::configured().ui.clone())
             .text_size(px(13.))
             .text_color(rgb(0x22303b))
             .bg(wash(accent, self.high_contrast, blur))

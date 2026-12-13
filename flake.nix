@@ -36,6 +36,7 @@
       };
       terminal = pkgs.rustPlatform.buildRustPackage {
         pname = "rterm";
+        RTERM_FC_MATCH = "${pkgs.fontconfig.bin}/bin/fc-match";
         version = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).package.version;
         src = lib.fileset.toSource {
           root = ./.;
@@ -84,7 +85,7 @@
           Terminal=false
           EOF
           wrapProgram "$out/bin/rterm" \
-            --set-default FONTCONFIG_FILE ${fonts}
+            --run 'if [[ -z "$FONTCONFIG_FILE" && ! -r /etc/fonts/fonts.conf ]]; then export FONTCONFIG_FILE=${fonts}; fi'
         '';
         meta.mainProgram = "rterm";
       };
@@ -108,10 +109,10 @@
               clippy
               zig_0_16
               git
+              fontconfig.bin
             ]);
           buildInputs = libraries;
           LD_LIBRARY_PATH = lib.makeLibraryPath libraries;
-          FONTCONFIG_FILE = fonts;
         };
         smoke = pkgs.mkShell {
           LD_LIBRARY_PATH = lib.makeLibraryPath libraries;
