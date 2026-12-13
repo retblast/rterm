@@ -124,6 +124,7 @@
             wtype
             grim
             fish
+            zsh
             nodejs
             vim
             htop
