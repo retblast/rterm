@@ -23,6 +23,8 @@ ready() { pwd > "$HOME/ready"; }
 dimensions() { stty size >> "$HOME/sizes"; }
 edit() { vim -Nu NONE -i NONE -n sample; }
 cancel() { touch "$HOME/start"; sleep 60; }
+flood() { bash --noprofile --norc -c 'echo $$ > "$HOME/writer"; exec yes streaming'; }
+afterload() { touch "$HOME/afterload"; }
 resumed() { touch "$HOME/resumed"; }
 peer() { echo "$$" > "$HOME/peer"; }
 original() { echo "$$" > "$HOME/original"; }
@@ -261,6 +263,8 @@ def accept(home, pid, pointer):
     shortcut("f")
     key("-d", "40", "98432")
     capture("search")
+    grid = run("grim", "-g", "24,65 100x800", "-t", "ppm", "-")
+    assert grid.count(bytes([67, 87, 116])) > 100, "No visible search hit"
     key("-k", "Escape")
     # Measure visible states. Coalescing, rendering and sampling can all
     # skip markers, so this does not count compositor presentation events.
@@ -318,6 +322,8 @@ def notebook(home, pointer):
     temp.replace(path)
     wait_for(lambda: chrome() != default, "live accent")
     capture("accent")
+    ansi = run("grim", "-g", "30,70 550x30", "-t", "ppm", "-")
+    assert ansi.count(bytes([248, 42, 10])) > 1500, "Accent changed truecolour"
     custom = chrome()
     path.write_text("{")
     time.sleep(0.4)
@@ -352,10 +358,27 @@ def notebook(home, pointer):
     capture("drag")
     shortcut("e")
     capture("rows")
+    enter("flood")
+    writer = home / "writer"
+    wait_for(lambda: writer.is_file() and writer.stat().st_size, "output writer")
+    first = int(writer.read_text())
+    key("-M", "ctrl", "-k", "c")
+    wait_for(lambda: not Path(f"/proc/{first}").exists(), "interrupt during output")
+    enter("afterload")
+    wait_for((home / "afterload").is_file, "prompt after high output")
+    enter("flood")
+    wait_for(
+        lambda: writer.read_text().strip() not in ("", str(first)), "second writer"
+    )
+    second = int(writer.read_text())
     shortcut("w")
+    capture("busy-split")
+    key("-k", "Down", "-k", "Return")
+    wait_for(lambda: not Path(f"/proc/{second}").exists(), "writer exit")
     child_pid = int((home / "peer").read_text())
     wait_for(lambda: not Path(f"/proc/{child_pid}").exists(), "peer exit")
-    shortcut("t")
+    key("-k", "F6")
+    key("-k", "Return")
     shells(3)
     shortcut("t")
     shells(4)
