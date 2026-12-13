@@ -366,37 +366,7 @@ impl Render for Workspace {
             self.blurred = blur;
         }
         let width = f32::from(window.viewport_size().width);
-        let pane = self.current().read(cx);
-        let (status, details) = self.status.labels(pane, width);
-        let exited = pane.exited();
-        let footer = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(8.))
-            .h(px(STATUS))
-            .px(px(6.))
-            .text_size(px(12.))
-            .text_color(rgb(if self.high_contrast {
-                0x101820
-            } else {
-                0x344351
-            }))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_ellipsis_start()
-                    .child(status),
-            )
-            .when(!details.is_empty(), |d| {
-                d.child(div().flex_none().child(details))
-            })
-            .when(width > 740. && self.peer().is_some(), |d| {
-                d.child(format!("Pane {}", self.active + 1))
-            })
-            .when(exited, |d| d.child("Exited"));
+        let footer = self.footer(width, cx);
         self.motion.tick(window);
         div()
             .id("workspace")

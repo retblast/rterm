@@ -6,7 +6,7 @@ use gpui_kit::{prelude::*, *};
 
 pub(super) const GUTTER: f32 = 5.;
 pub(super) const HEADER: f32 = 40.;
-pub(super) const STATUS: f32 = 24.;
+pub(super) const STATUS: f32 = 40.;
 
 const TAB: f32 = 32.;
 const GAP: f32 = 4.;
