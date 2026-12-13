@@ -1,0 +1,192 @@
+diff --git a/vendor/gpui-pre-wgpu/src/projective.wgsl b/vendor/gpui-pre-wgpu/src/projective.wgsl
+index a452d11..1facb64 100644
+--- a/vendor/gpui-pre-wgpu/src/projective.wgsl
++++ b/vendor/gpui-pre-wgpu/src/projective.wgsl
+@@ -8,0 +9,7 @@ struct Projection {
++    blur: f32,
++    mask_radius: f32,
++    mask_enabled: u32,
++    pad0: u32,
++    pad1: u32,
++    pad2: u32,
++    mask_bounds: vec4<f32>,
+@@ -33,0 +41,39 @@ struct Vertex {
++// Tent kernel weights for a five tap axis: 1, 4, 6, 4, 1.
++fn kernel_weight(index: i32) -> f32 {
++    var weights = array<f32, 5>(1., 4., 6., 4., 1.);
++    return weights[index + 2] / 16.;
++}
++
++// Sample the layer with a bounded blur. The layer holds premultiplied
++// colours, so averaging the samples keeps that alpha correct.
++fn sample_blurred(uv: vec2<f32>) -> vec4<f32> {
++    if (geometry.blur <= 0.0) {
++        return textureSampleLevel(layer, layer_sampler, uv, 0.0);
++    }
++    let step = vec2<f32>(geometry.blur * 0.5) / geometry.source_size;
++    var total = vec4<f32>(0.0);
++    var weights = 0.0;
++    for (var y = -2; y <= 2; y = y + 1) {
++        for (var x = -2; x <= 2; x = x + 1) {
++            let weight = kernel_weight(x) * kernel_weight(y);
++            let offset = vec2<f32>(f32(x), f32(y)) * step;
++            total = total + textureSampleLevel(layer, layer_sampler, uv + offset, 0.0) * weight;
++            weights = weights + weight;
++        }
++    }
++    return total / weights;
++}
++
++// Coverage of one rounded face, in source pixels.
++fn mask_coverage(uv: vec2<f32>) -> f32 {
++    let point = uv * geometry.source_size;
++    let lower = geometry.mask_bounds.xy;
++    let upper = geometry.mask_bounds.zw;
++    let center = (lower + upper) * 0.5;
++    let half = max((upper - lower) * 0.5, vec2<f32>(0.0));
++    let radius = min(max(geometry.mask_radius, 0.0), min(half.x, half.y));
++    let q = abs(point - center) - half + vec2<f32>(radius);
++    let distance = length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - radius;
++    return 1.0 - smoothstep(-0.5, 0.5, distance);
++}
++
+@@ -35 +81,6 @@ struct Vertex {
+-    return textureSample(layer, layer_sampler, input.uv);
++    var color = sample_blurred(input.uv);
++    if (geometry.mask_enabled != 0u) {
++        let coverage = mask_coverage(input.uv);
++        color = vec4<f32>(color.rgb * coverage, color.a * coverage);
++    }
++    return color;
+diff --git a/vendor/gpui-pre-wgpu/src/wgpu_renderer.rs b/vendor/gpui-pre-wgpu/src/wgpu_renderer.rs
+index a025e6e..3b8dbf0 100644
+--- a/vendor/gpui-pre-wgpu/src/wgpu_renderer.rs
++++ b/vendor/gpui-pre-wgpu/src/wgpu_renderer.rs
+@@ -244,0 +245,7 @@ struct Projection {
++    blur: f32,
++    mask_radius: f32,
++    mask_enabled: u32,
++    pad0: u32,
++    pad1: u32,
++    pad2: u32,
++    mask_bounds: [f32; 4],
+@@ -246,0 +254,10 @@ struct Projection {
++// The WGSL `Projection` struct in projective.wgsl must match this layout
++// exactly. `mask_bounds` is a vec4 there, so it needs a 16-byte offset.
++const _: () = {
++    assert!(std::mem::size_of::<Projection>() == 96);
++    assert!(std::mem::offset_of!(Projection, source) == 24);
++    assert!(std::mem::offset_of!(Projection, blur) == 56);
++    assert!(std::mem::offset_of!(Projection, mask_bounds) == 80);
++    assert!(std::mem::offset_of!(PodBounds, size) == 8);
++};
++
+@@ -1724,0 +1742,21 @@ impl WgpuRendererCore {
++        let (mask_enabled, mask_radius, mask_bounds) = match layer.mask {
++            Some(mask)
++                if mask.bounds.right() > mask.bounds.left()
++                    && mask.bounds.bottom() > mask.bounds.top() =>
++            {
++                // Fragment coordinates are relative to the cropped source
++                // region origin, not the uncropped layer source origin.
++                let origin = source_region.origin;
++                (
++                    1u32,
++                    mask.radius.as_f32().max(0.),
++                    [
++                        mask.bounds.origin.x.0 - origin[0],
++                        mask.bounds.origin.y.0 - origin[1],
++                        mask.bounds.right().0 - origin[0],
++                        mask.bounds.bottom().0 - origin[1],
++                    ],
++                )
++            }
++            _ => (0u32, 0., [0., 0., 0., 0.]),
++        };
+@@ -1735 +1773 @@ impl WgpuRendererCore {
+-                f32::from(transform.perspective) * layer.scale_factor,
++                (f32::from(transform.perspective) * layer.scale_factor).max(1.),
+@@ -1737,0 +1776,7 @@ impl WgpuRendererCore {
++            blur: layer.blur.as_f32(),
++            mask_radius,
++            mask_enabled,
++            pad0: 0,
++            pad1: 0,
++            pad2: 0,
++            mask_bounds,
+diff --git a/vendor/gpui-pre/src/scene.rs b/vendor/gpui-pre/src/scene.rs
+index 6058a34..b6d9b5d 100644
+--- a/vendor/gpui-pre/src/scene.rs
++++ b/vendor/gpui-pre/src/scene.rs
+@@ -289,0 +290,13 @@ pub struct ProjectiveLayer {
++    /// Blur radius applied to the layer when it is composited, in device pixels.
++    pub blur: ScaledPixels,
++    /// Rounded mask applied to the composited layer.
++    pub mask: Option<LayerMask>,
++}
++
++/// A rounded face that limits a composited projective layer to one region.
++#[derive(Clone, Copy, Debug)]
++pub struct LayerMask {
++    /// Visible face of the layer, in device pixels.
++    pub bounds: Bounds<ScaledPixels>,
++    /// Corner radius of the face, in device pixels.
++    pub radius: ScaledPixels,
+diff --git a/vendor/gpui-pre/src/window.rs b/vendor/gpui-pre/src/window.rs
+index 14c0ce5..791998b 100644
+--- a/vendor/gpui-pre/src/window.rs
++++ b/vendor/gpui-pre/src/window.rs
+@@ -4814,0 +4815,2 @@ impl Window {
++                blur: crate::ScaledPixels(0.),
++                mask: None,
+@@ -4820,0 +4823,50 @@ impl Window {
++    /// Record a paint-only group that is composited with a blur and an
++    /// optional rounded mask. Layout, hitboxes and focus stay in the original
++    /// coordinates.
++    ///
++    /// `source` includes the area that feeds the blur. `mask` limits the
++    /// composited result to one rounded face, in window coordinates. The
++    /// group is always recorded, even when the transform is the identity.
++    ///
++    /// The children are clipped to `source`, not to the inherited clip, so
++    /// the blur can sample pixels outside the visible face. The final
++    /// composite still uses the inherited clip.
++    pub fn paint_blurred_projective_layer<R>(
++        &mut self,
++        source: Bounds<Pixels>,
++        origin: Point<Pixels>,
++        transform: crate::ProjectiveTransform,
++        blur: Pixels,
++        mask: Option<(Bounds<Pixels>, Pixels)>,
++        f: impl FnOnce(&mut Self) -> R,
++    ) -> R {
++        self.invalidator.debug_assert_paint();
++        let scale_factor = self.scale_factor();
++        let source_bounds = source;
++        let source = self.cover_bounds(source);
++        let clip = self.snapped_content_mask();
++        self.next_frame
++            .scene
++            .push_projective_layer(crate::ProjectiveLayer {
++                source,
++                origin: origin.scale(scale_factor),
++                clip,
++                transform,
++                scale_factor,
++                blur: blur.scale(scale_factor),
++                mask: mask.map(|(bounds, radius)| crate::LayerMask {
++                    bounds: bounds.scale(scale_factor),
++                    radius: radius.scale(scale_factor),
++                }),
++            });
++        // Cover the complete device-pixel target. A one-pixel logical
++        // margin also covers the fractional edges created by cover_bounds.
++        self.content_mask_stack.push(ContentMask {
++            bounds: source_bounds.inset(px(-1.)),
++        });
++        let result = f(self);
++        self.content_mask_stack.pop();
++        self.next_frame.scene.pop_projective_layer();
++        result
++    }
++

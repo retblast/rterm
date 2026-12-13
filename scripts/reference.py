@@ -5,11 +5,20 @@ import argparse
 import hashlib
 import re
 import subprocess
+import tempfile
 from html.parser import HTMLParser
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PIN = "d1226fe70902a5f4f4b71776f891cc5fcc1d3fc9"
+RENDERER_FILES = (
+    "gpui-pre/src/scene.rs",
+    "gpui-pre/src/window.rs",
+    "gpui-pre-wgpu/src/projective.wgsl",
+    "gpui-pre-wgpu/src/shaders.wgsl",
+    "gpui-pre-wgpu/src/wgpu_renderer.rs",
+)
+RENDERER_PATCH = ROOT / "scripts/reference-renderer.patch"
 
 
 class Preview(HTMLParser):
@@ -71,15 +80,38 @@ def main():
         assert cursor < len(local), f"Drift in shared block at rshell line {ref}"
         cursor += count
 
-    for name in (
-        "gpui-pre/src/scene.rs",
-        "gpui-pre/src/window.rs",
-        "gpui-pre-wgpu/src/projective.wgsl",
-        "gpui-pre-wgpu/src/shaders.wgsl",
-        "gpui-pre-wgpu/src/wgpu_renderer.rs",
-    ):
-        path = "vendor/" + name
-        assert (ROOT / path).read_bytes() == pinned(path), f"Drift in {name}"
+    # The renderer carries one explicit, reviewable local patch. Reverse that
+    # patch in a temporary tree, then compare the result with the pinned
+    # bytes. This keeps the pin meaningful while allowing the bounded blur
+    # extension to live next to the renderer it uses.
+    patch_text = RENDERER_PATCH.read_text()
+    touched = set(re.findall(r"^diff --git a/(\S+) b/\S+$", patch_text, re.MULTILINE))
+    expected = {"vendor/" + name for name in RENDERER_FILES}
+    assert touched <= expected, f"Unexpected renderer patch paths: {touched - expected}"
+    assert touched, "The renderer patch must declare its changed files"
+    with tempfile.TemporaryDirectory(prefix=".reference-", dir=ROOT) as temporary:
+        temporary = Path(temporary)
+        for name in RENDERER_FILES:
+            destination = temporary / "vendor" / name
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes((ROOT / "vendor" / name).read_bytes())
+        relative = temporary.relative_to(ROOT)
+        subprocess.run(
+            [
+                "git",
+                "apply",
+                "--reverse",
+                "--unidiff-zero",
+                f"--directory={relative}",
+                str(RENDERER_PATCH),
+            ],
+            cwd=ROOT,
+            check=True,
+        )
+        for name in RENDERER_FILES:
+            path = "vendor/" + name
+            restored = temporary / path
+            assert restored.read_bytes() == pinned(path), f"Drift in {name}"
     print("Preview SHA-256", hashlib.sha256(html.encode()).hexdigest())
     print(f"{len(refs)} ids, {len(blocks)} shared blocks and 5 renderer files verified")
 

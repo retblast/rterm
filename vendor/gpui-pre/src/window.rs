@@ -4812,8 +4812,60 @@ impl Window {
                 clip,
                 transform,
                 scale_factor,
+                blur: crate::ScaledPixels(0.),
+                mask: None,
             });
         let result = f(self);
+        self.next_frame.scene.pop_projective_layer();
+        result
+    }
+
+    /// Record a paint-only group that is composited with a blur and an
+    /// optional rounded mask. Layout, hitboxes and focus stay in the original
+    /// coordinates.
+    ///
+    /// `source` includes the area that feeds the blur. `mask` limits the
+    /// composited result to one rounded face, in window coordinates. The
+    /// group is always recorded, even when the transform is the identity.
+    ///
+    /// The children are clipped to `source`, not to the inherited clip, so
+    /// the blur can sample pixels outside the visible face. The final
+    /// composite still uses the inherited clip.
+    pub fn paint_blurred_projective_layer<R>(
+        &mut self,
+        source: Bounds<Pixels>,
+        origin: Point<Pixels>,
+        transform: crate::ProjectiveTransform,
+        blur: Pixels,
+        mask: Option<(Bounds<Pixels>, Pixels)>,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        self.invalidator.debug_assert_paint();
+        let scale_factor = self.scale_factor();
+        let source_bounds = source;
+        let source = self.cover_bounds(source);
+        let clip = self.snapped_content_mask();
+        self.next_frame
+            .scene
+            .push_projective_layer(crate::ProjectiveLayer {
+                source,
+                origin: origin.scale(scale_factor),
+                clip,
+                transform,
+                scale_factor,
+                blur: blur.scale(scale_factor),
+                mask: mask.map(|(bounds, radius)| crate::LayerMask {
+                    bounds: bounds.scale(scale_factor),
+                    radius: radius.scale(scale_factor),
+                }),
+            });
+        // Cover the complete device-pixel target. A one-pixel logical
+        // margin also covers the fractional edges created by cover_bounds.
+        self.content_mask_stack.push(ContentMask {
+            bounds: source_bounds.inset(px(-1.)),
+        });
+        let result = f(self);
+        self.content_mask_stack.pop();
         self.next_frame.scene.pop_projective_layer();
         result
     }
