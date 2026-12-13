@@ -28,14 +28,27 @@
       ];
       fonts = pkgs.makeFontsConf {
         fontDirectories = with pkgs; [
+          cantarell-fonts
           dejavu_fonts
+          noto-fonts-cjk-sans
           noto-fonts-color-emoji
         ];
       };
       terminal = pkgs.rustPlatform.buildRustPackage {
         pname = "rterm";
         version = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).package.version;
-        src = lib.cleanSource ./.;
+        src = lib.fileset.toSource {
+          root = ./.;
+          fileset = lib.fileset.unions [
+            ./Cargo.toml
+            ./Cargo.lock
+            ./build.rs
+            ./assets
+            ./src
+            ./vendor
+            ./docs/design/Lucide-LICENSE.txt
+          ];
+        };
         strictDeps = true;
         cargoLock.lockFile = ./Cargo.lock;
         nativeBuildInputs = tools ++ [
@@ -57,6 +70,19 @@
           export FONTCONFIG_FILE=${fonts}
         '';
         postInstall = ''
+          install -Dm644 docs/design/Lucide-LICENSE.txt "$out/share/licenses/rterm/Lucide-LICENSE.txt"
+          install -Dm644 vendor/gpui-pre/LICENSE-APACHE "$out/share/licenses/rterm/GPUI-LICENSE"
+          mkdir -p "$out/share/applications"
+          cat > "$out/share/applications/rterm.desktop" <<EOF
+          [Desktop Entry]
+          Type=Application
+          Name=rterm
+          GenericName=Terminal
+          Exec=$out/bin/rterm
+          Icon=utilities-terminal
+          Categories=System;TerminalEmulator;
+          Terminal=false
+          EOF
           wrapProgram "$out/bin/rterm" \
             --set-default FONTCONFIG_FILE ${fonts}
         '';
@@ -95,6 +121,8 @@
             sway-unwrapped
             wtype
             grim
+            fish
+            nodejs
             vim
             python3
             dbus
