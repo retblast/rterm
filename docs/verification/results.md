@@ -5,7 +5,51 @@ with an isolated home directory and shell. The red rectangle in several
 images is an explicit truecolour test from the shell. The program does
 not print it on startup.
 
-## Native results
+## Native blur on Hyprland
+
+Compare the packaged client with [compositor blur enabled](native/hyprland-blur.png)
+and [compositor blur disabled](native/hyprland-no-blur.png). Both captures
+use nested Hyprland 0.57.2 at 1360 × 928, a private bus, an isolated home
+and the Intel Vulkan driver. Headless Sway hosted the nested compositor.
+A Wayland version adapter limited the nested compositor's parent connection
+to the advertised protocol versions. The client connected directly to
+Hyprland and sent `set_blur_region` in both runs.
+
+The vertical stripes behind the footer soften when Hyprland enables blur
+with size 8 and three passes. With blur disabled, their edges remain sharp.
+An advertised protocol cannot guarantee that the compositor enables the
+effect. The terminal paper stays opaque in both runs. The popup uses its
+own masked 25-sample GPU filter over the terminal's rendered cells. This
+filter approximates the browser blur and omits the CSS saturation boost.
+
+Run the separate repeatable popup check in the private Sway fixture with
+a new capture directory. The fixture paints red and cyan bands in Bash.
+
+```sh
+app=$(nix build .# --no-link --print-out-paths)
+nix develop .#smoke -c python3 scripts/smoke.py --frost /tmp/rterm-frost "$app/bin/rterm"
+```
+
+The green channel at the four test points changed from 0, 0, 255, 255
+to 229, 232, 237, 240 under the menu on software Vulkan. The Intel run
+measured 229, 232, 236, 240. The test also checks opaque fills
+for high contrast and reduced transparency. It captures the menu across
+a divider and at 1×, 4/3×, 5/3× and 2× for visual review.
+Resizing can reflow the painted rows, so the numeric check runs before
+changing the output scale.
+
+The full smoke and keyboard suites passed on both renderers. Earlier
+runs under load sent keys before the preferences panel or split selection
+appeared. The fixture now waits for the relevant frame and still checks
+the receiving shell PID. Both final runs showed all 30 markers at up to
+20 Hz. Median key injection to screenshot was 57.7 ms on Intel and
+91.4 ms on software Vulkan. This includes capture time.
+
+The renderer check reverses [the local extension](../../scripts/reference-renderer.patch)
+in a temporary tree before comparing five files with the rshell pin.
+Regenerate the patch from the pinned sources when changing the extension.
+
+## Earlier native results
 
 The test used headless Sway, a private session bus and a virtual keyboard
 and pointer. The application ran through `nix run .# --` with the shell's

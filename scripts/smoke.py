@@ -49,6 +49,15 @@ original() { echo "$$" > "$HOME/original"; }
 cliptext() { printf '\e[2J\e[Hcopied\n'; }
 copied() { touch "$HOME/pasted"; }
 paint() { printf '\e[2J\e[H\e[48;2;248;42;10m%60s\e[0m\n' ' '; }
+bands() {
+    local i colour
+    printf '\e[2J\e[H'
+    for i in {1..19}; do
+        if ((i<=9)); then colour='255;0;0'; else colour='0;255;255'; fi
+        printf '\e[%d;1H\e[48;2;%sm\e[2K\e[0m' "$i" "$colour"
+    done
+    printf '\e[21;1H'
+}
 resetgrid() { printf '\e[2J\e[H'; }
 load() {
     echo "$EPOCHREALTIME" > "$HOME/start-time"
@@ -194,12 +203,76 @@ def check_status():
     assert ink(10) > 60, "Missing working directory"
     before = ink(990)
     key("-k", "F10", "-k", "End", "-k", "Return")
+    # Preferences extends below the main menu. Wait until its last row
+    # covers the dark grid before sending keys to the new focus target.
+    def preferences_visible():
+        pixel = run("grim", "-g", "1270,431 1x1", "-t", "ppm", "-")
+        return min(pixel.split(b"\n", 3)[3]) > 150
+
+    wait_for(preferences_visible, "mapped preferences")
     key("-k", "End", "-k", "Up", "-k", "Return")
+    wait_for(lambda: 50 < ink(990) < before - 40, "hidden process memory")
     capture("preferences")
     reduced = ink(990)
     assert 50 < reduced < before - 40, "Process memory toggle did not shrink the status"
     key("-k", "Return", "-k", "Escape")
     wait_for(lambda: ink(990) > reduced + 40, "restored process memory")
+
+
+def frost_session(home, _pid, pointer):
+    """Check that the menu softens a sharp colour boundary in the grid."""
+    def check_solid(expected):
+        # Sample both sides of the boundary outside labels and focus rings.
+        for y in (134, 294):
+            ppm = run("grim", "-g", f"1270,{y} 1x1", "-t", "ppm", "-")
+            pixel = ppm.split(b"\n", 3)[3]
+            assert pixel == expected, f"Unexpected fallback at y={y}: {pixel.hex()}"
+
+    wait_for((home / "pids").is_file, "initial prompt")
+    time.sleep(0.6)
+    pointer.move(100, 280)
+    enter("bands")
+    capture("bands")
+
+    def green_samples():
+        # The ninth row ends at y=237. Sample a clear column between
+        # menu labels and shortcut hints, away from row separators.
+        ppm = run("grim", "-g", "1240,215 1x41", "-t", "ppm", "-")
+        green = ppm.split(b"\n", 3)[3][1::3]
+        return [green[y - 215] for y in (219, 233, 241, 253)]
+
+    assert green_samples() == [0, 0, 255, 255], "Missing sharp grid boundary"
+    key("-k", "F10")
+    capture("glass")
+    levels = green_samples()
+    print("Menu green samples", levels, flush=True)
+    # The two intermediate steps distinguish blur from a translucent tint.
+    assert min(levels) > 180 and all(
+        b - a >= 2 for a, b in zip(levels, levels[1:])
+    ), f"Missing frosted transition: {levels}"
+
+    for n in (4, 5, 6, 3):
+        scale = n / 3
+        sway(
+            f"output HEADLESS-1 mode {round(1360 * scale)}x{round(928 * scale)} scale {scale}"
+        )
+        capture(f"glass-{n}", 1)
+    key("-k", "End", "-k", "Return")
+    capture("preferences")
+    key("-k", "Home", *(["-k", "Down"] * 4), "-k", "Return")
+    capture("reduced-transparency")
+    check_solid(bytes.fromhex("f6f8fb"))
+    key("-k", "Return", "-k", "Up", "-k", "Return")
+    capture("high-contrast")
+    check_solid(bytes.fromhex("ffffff"))
+    key("-k", "Return", "-k", "Escape")
+    shortcut("d")
+    wait_for(lambda: len((home / "pids").read_text().splitlines()) >= 2, "split")
+    sway("output HEADLESS-1 mode 490x580 scale 1")
+    time.sleep(0.6)
+    enter("bands")
+    key("-k", "F10")
+    capture("glass-across-divider")
 
 
 def keyboard_session(home, _pid, pointer):
@@ -489,6 +562,16 @@ def check_split_group(home, pointer):
         pointer.move(x, 24)
         pointer.button(True)
         pointer.button(False)
+        if x in (166, 277):
+            # Observe the selected face before injecting keyboard input.
+            # The shell PID assertion below checks actual input routing.
+            def selected():
+                band = run("grim", "-g", "183,14 110x1", "-t", "ppm", "-")
+                pixels = band.split(b"\n", 3)[3]
+                delta = pixels[0] - pixels[-3]
+                return delta > 10 if x == 166 else delta < -10
+
+            wait_for(selected, f"pane selection at x={x}")
 
     def record(x, name):
         click(x)
@@ -504,6 +587,13 @@ def check_split_group(home, pointer):
     count = len(procs())
     shortcut("d")
     wait_for(lambda: len(procs()) == count + 1, "grouped split")
+    # The new shell can start before the grouped tab receives its first
+    # frame. The right tab face must replace the pale strip before clicking.
+    def group_visible():
+        pixel = run("grim", "-g", "292,14 1x1", "-t", "ppm", "-")
+        return max(pixel.split(b"\n", 3)[3]) < 110
+
+    wait_for(group_visible, "grouped tab face")
     right = procs()[-1]
     assert record(166, "left") == left
     assert record(277, "right") == right
@@ -958,6 +1048,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument(
+        "--frost", action="store_true", help="check native popup blur and capture fallbacks"
+    )
+    modes.add_argument(
         "--keys", action="store_true", help="test terminal and chrome keyboard routing"
     )
     modes.add_argument(
@@ -991,5 +1084,5 @@ if __name__ == "__main__":
             args.command or ["target/debug/rterm"],
             args.fish,
             args.ime,
-            keyboard_session if args.keys else accept,
+            frost_session if args.frost else keyboard_session if args.keys else accept,
         )
