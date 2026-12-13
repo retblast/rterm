@@ -17,14 +17,39 @@ From the repository root, run the following commands as needed.
 nix build .# --no-link
 nix run .#
 nix run .# -- "$HOME"
-RTERM_FONT="DejaVu Sans Mono" nix run .#
+RTERM_UI_FONT=sans RTERM_FONT=monospace nix run .#
+RTERM_STATUS=directory,process,pid,memory,grid nix run .#
 ```
 
-Use a monospace family available to Fontconfig. rterm measures the
-advance of M, rounds it to device pixels and gives each terminal column
-that width. The package provides Cantarell, DejaVu, Noto CJK and Noto
-Color Emoji fonts. It requests Wayland background blur when available. Other compositors
-use opaque chrome.
+At startup, rterm uses Fontconfig to resolve `system-ui` for controls and
+`monospace` for the grid. Set `RTERM_UI_FONT` or `RTERM_FONT` to a family
+name or an alias such as `sans` or `serif`. Use a fixed-width font for
+the grid. Each column uses the advance of M rounded to device pixels.
+Restart rterm to pick up a change to font aliases. The package respects
+`FONTCONFIG_FILE` and the desktop configuration. It provides fallback
+fonts for machines without a system configuration.
+
+The frame requests Wayland background blur when available. Other
+compositors use opaque chrome. The terminal grid stays opaque.
+
+## Status strip
+
+Open Preferences to toggle the directory, grid dimensions, foreground
+process, memory and PID for this window. For defaults across launches,
+set `RTERM_STATUS` to a comma-separated list. It defaults to
+`directory,grid,process,memory`. Add `pid` to show the process ID.
+The strip hides less important fields on narrow windows.
+
+The name, PID and resident memory (RSS) describe the foreground process
+group leader in the focused pane. At the prompt this is usually the
+shell. In a pipeline the figure excludes other processes. It also
+excludes the renderer and other tabs. Linux reports approximate RSS
+through `/proc/PID/status`. The PTY thread samples it every two seconds
+and after input. Unavailable values stay hidden.
+
+New shells receive `TERM=xterm-256color` and `COLORTERM=truecolor`.
+rterm clears the launcher's `NO_COLOR` for interactive sessions. Set
+it in your shell startup file if you prefer monochrome output.
 
 ## Keyboard and mouse
 
@@ -80,13 +105,13 @@ The headless check builds the package and runs the Rust tests, including
 the PTY and accent fixtures. It needs no compositor. To exercise the
 package in a disposable Sway session with a private bus, run the commands
 below. Use a new output directory for each run. The smoke shell uses
-Mesa software Vulkan. The child receives a fresh home directory. Clearing
-the development library and font variables tests the package wrapper.
+Mesa software Vulkan. The child receives a fresh home directory. The test keeps
+the smoke shell’s fixed font configuration for consistent pixel checks.
 
 ```sh
-nix develop .#smoke -c python3 -u scripts/smoke.py /tmp/rterm-bash-test env -u LD_LIBRARY_PATH -u FONTCONFIG_FILE nix run .# --
-nix develop .#smoke -c python3 -u scripts/smoke.py --fish /tmp/rterm-fish-test env -u LD_LIBRARY_PATH -u FONTCONFIG_FILE nix run .# --
-nix develop .#smoke -c python3 -u scripts/smoke.py --ime /tmp/rterm-ime-test env -u LD_LIBRARY_PATH -u FONTCONFIG_FILE nix run .# --
+nix develop .#smoke -c python3 -u scripts/smoke.py /tmp/rterm-bash-test env -u LD_LIBRARY_PATH nix run .# --
+nix develop .#smoke -c python3 -u scripts/smoke.py --fish /tmp/rterm-fish-test env -u LD_LIBRARY_PATH nix run .# --
+nix develop .#smoke -c python3 -u scripts/smoke.py --ime /tmp/rterm-ime-test env -u LD_LIBRARY_PATH nix run .# --
 ```
 
 For a debug build, first run `nix develop -c cargo build --locked`.
@@ -122,7 +147,15 @@ render node that the current user can access. The default smoke check
 uses software rendering and needs no render node.
 
 ```sh
-nix develop .#smoke -c env VK_DRIVER_FILES="$ICD" WLR_RENDER_DRM_DEVICE="$RENDER_NODE" python3 -u scripts/smoke.py /tmp/rterm-gpu-test env -u LD_LIBRARY_PATH -u FONTCONFIG_FILE nix run .# --
+nix develop .#smoke -c env VK_DRIVER_FILES="$ICD" WLR_RENDER_DRM_DEVICE="$RENDER_NODE" python3 -u scripts/smoke.py /tmp/rterm-gpu-test env -u LD_LIBRARY_PATH nix run .# --
+```
+
+To compare the native tab and grid with explicit font families, run
+the isolated alias test in the smoke shell.
+
+```sh
+package=$(nix build .# --no-link --print-out-paths)
+nix develop .#smoke -c env -u LD_LIBRARY_PATH python3 -B scripts/fonts.py "$package/bin/rterm"
 ```
 
 For a separate blur protocol check, set `KWIN` to the absolute path of

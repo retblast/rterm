@@ -103,6 +103,11 @@ The paper field and segmented selector were uncommitted. The checkout
 had no remote to pin. rterm uses the same GPUI Kit version as rshell and
 the same [projective renderer](../vendor/SOURCES.md). The local control
 builders in `src/ui/controls.rs` are shared within rterm.
+The port in `src/ui/controls/meniscus.rs` adapts the ghost button,
+hover fade, moving reflection, pressure transform and focus treatment
+from rshell's pinned controls, materials and Meniscus modules.
+The search field uses the same local control layer. This is a source
+copy. Check it against the pinned revision when updating either side.
 
 For adoption by both clients, move the generic child projection layer
 in `src/ui/projection.rs`, the pressure sampler and the reflection painter
