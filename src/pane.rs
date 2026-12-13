@@ -1,0 +1,295 @@
+//! Embeddable terminal. All session work runs outside the GPUI executor.
+mod grid;
+mod ime;
+use crate::core::{Session, Snapshot};
+use gpui_kit::{prelude::*, *};
+use grid::{Geometry, Position, Selection};
+use std::{path::PathBuf, sync::Arc};
+
+pub struct Pane {
+    focus: FocusHandle,
+    session: Option<Session>,
+    snapshot: Option<Arc<Snapshot>>,
+    directory: PathBuf,
+    error: Option<String>,
+    font: Font,
+    font_size: i32,
+    geometry: Geometry,
+    selection: Option<Selection>,
+    dragging: bool,
+    reported: Option<MouseButton>,
+    preedit: String,
+    wheel: f32,
+}
+
+impl Pane {
+    pub fn new(cwd: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let directory = cwd.clone();
+        let focus = cx.focus_handle();
+        cx.on_focus(&focus, window, |_, _, cx| cx.notify()).detach();
+        cx.on_blur(&focus, window, |_, _, cx| cx.notify()).detach();
+        let start = cx.background_spawn(async move { Session::spawn(cwd, 80, 24) });
+        cx.spawn(async move |this, cx| {
+            let session = match start.await {
+                Ok(session) => session,
+                Err(error) => {
+                    let _ = this.update(cx, |pane, cx| {
+                        pane.error = Some(error.to_string());
+                        cx.notify()
+                    });
+                    return;
+                }
+            };
+            let changed = session.changed.clone();
+            if this
+                .update(cx, |pane, cx| {
+                    pane.geometry.resize(&session);
+                    pane.snapshot = Some(session.snapshot());
+                    pane.session = Some(session);
+                    cx.notify()
+                })
+                .is_err()
+            {
+                return;
+            }
+            while changed.recv().await.is_ok() {
+                if this
+                    .update(cx, |pane, cx| {
+                        pane.snapshot = pane.session.as_ref().map(Session::snapshot);
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        Self {
+            focus,
+            session: None,
+            snapshot: None,
+            directory,
+            error: None,
+            font: font(std::env::var("RTERM_FONT").unwrap_or_else(|_| "DejaVu Sans Mono".into())),
+            font_size: 15,
+            geometry: Geometry::default(),
+            selection: None,
+            dragging: false,
+            reported: None,
+            preedit: String::new(),
+            wheel: 0.,
+        }
+    }
+    pub fn cwd(&self) -> PathBuf {
+        self.snapshot
+            .as_ref()
+            .and_then(|s| s.cwd.clone())
+            .unwrap_or_else(|| self.directory.clone())
+    }
+    pub fn title(&self) -> String {
+        self.snapshot
+            .as_ref()
+            .map(|s| s.title.clone())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| {
+                let cwd = self.cwd();
+                cwd.file_name()
+                    .unwrap_or(cwd.as_os_str())
+                    .to_string_lossy()
+                    .into_owned()
+            })
+    }
+    pub fn status(&self) -> String {
+        let Some(frame) = &self.snapshot else {
+            return self.error.clone().unwrap_or_else(|| "Starting…".into());
+        };
+        if let Some(error) = &frame.error {
+            return error.clone();
+        }
+        let rows = frame.lines.len();
+        let cols = frame.lines.first().map_or(0, |r| r.len());
+        format!("{}  ·  {cols} × {rows}", self.cwd().display())
+    }
+    pub fn exited(&self) -> bool {
+        self.error.is_some() || self.snapshot.as_ref().is_some_and(|s| s.exited)
+    }
+    pub fn busy(&self) -> bool {
+        self.snapshot.as_ref().is_some_and(|s| s.busy && !s.exited)
+    }
+    pub fn copy(&mut self, cx: &mut Context<Self>) {
+        if let (Some(range), Some(frame)) = (self.selection, &self.snapshot) {
+            let text = range.text(frame);
+            if !text.is_empty() {
+                cx.write_to_clipboard(ClipboardItem::new_string(text))
+            }
+        }
+    }
+    pub fn paste(&mut self, cx: &mut Context<Self>) {
+        if let Some(session) = &self.session
+            && let Some(text) = cx.read_from_clipboard().and_then(|c| c.text())
+        {
+            session.paste(text);
+            self.selection = None;
+            cx.notify()
+        }
+    }
+    pub fn zoom(&mut self, delta: i32, cx: &mut Context<Self>) {
+        self.font_size = if delta == 0 {
+            15
+        } else {
+            (self.font_size + delta).clamp(8, 42)
+        };
+        cx.notify()
+    }
+    pub fn search(&mut self, query: String, cx: &mut Context<Self>) {
+        self.selection = None;
+        if let Some(session) = &self.session {
+            session.search(query)
+        }
+        cx.notify()
+    }
+    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let k = &event.keystroke;
+        let m = k.modifiers;
+        if m.platform {
+            return;
+        }
+        if let Some(session) = &self.session {
+            if m.shift && !m.control && matches!(k.key.as_str(), "pageup" | "pagedown") {
+                let rows = self.geometry.rows.max(1) as i32;
+                session.scroll(if k.key == "pageup" { -rows } else { rows });
+            } else {
+                session.key(&k.key, k.key_char.as_deref(), m.control, m.alt, m.shift);
+            }
+            if self.selection.take().is_some() {
+                cx.notify()
+            }
+            cx.stop_propagation();
+            window.prevent_default();
+        }
+    }
+    fn mouse(&self, pos: Position, button: u8, action: u8, shift: bool) -> bool {
+        if !shift
+            && self.snapshot.as_ref().is_some_and(|s| s.mouse_tracking)
+            && let Some(session) = &self.session
+        {
+            session.mouse(pos.col as u16, pos.row as u16, button, action);
+            true
+        } else {
+            false
+        }
+    }
+    fn down(&mut self, e: &MouseDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        self.focus.focus(w, cx);
+        let p = self.geometry.position(e.position);
+        if self.mouse(p, button(e.button), 0, e.modifiers.shift) {
+            self.reported = Some(e.button);
+        } else if e.button == MouseButton::Left {
+            self.dragging = true;
+            self.selection = match (&self.snapshot, e.click_count) {
+                (Some(s), 2..) => Selection::expand(s, p, e.click_count >= 3),
+                _ => None,
+            };
+            self.geometry.anchor = p;
+        }
+        cx.notify()
+    }
+    fn up(&mut self, e: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
+        if self.reported == Some(e.button) {
+            self.reported = None;
+            self.mouse(
+                self.geometry.position(e.position),
+                button(e.button),
+                1,
+                false,
+            );
+        }
+        self.dragging = false;
+    }
+    fn motion(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let p = self.geometry.position(e.position);
+        if self.dragging && e.pressed_button == Some(MouseButton::Left) {
+            let range = Selection::new(self.geometry.anchor, p);
+            if self.selection != Some(range) {
+                self.selection = Some(range);
+                cx.notify()
+            }
+        } else {
+            self.mouse(p, e.pressed_button.map_or(0, button), 2, e.modifiers.shift);
+        }
+    }
+    fn scroll(&mut self, e: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let height = self.geometry.height.max(1.);
+        self.wheel -= f32::from(e.delta.pixel_delta(px(height)).y) / height;
+        let lines = (self.wheel.trunc() as i32).clamp(-100, 100);
+        if lines == 0 {
+            return;
+        }
+        self.wheel = self.wheel.fract();
+        let pos = self.geometry.position(e.position);
+        if self.snapshot.as_ref().is_some_and(|s| s.mouse_tracking) && !e.modifiers.shift {
+            for _ in 0..lines.abs() {
+                self.mouse(pos, if lines < 0 { 4 } else { 5 }, 0, false);
+            }
+        } else if let Some(session) = &self.session {
+            session.scroll(lines);
+            self.selection = None;
+            cx.notify();
+        }
+    }
+}
+fn button(b: MouseButton) -> u8 {
+    match b {
+        MouseButton::Left => 1,
+        MouseButton::Right => 2,
+        MouseButton::Middle => 3,
+        _ => 0,
+    }
+}
+impl Focusable for Pane {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+impl Render for Pane {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let entity = cx.entity();
+        let mut grid = div()
+            .id("terminal-grid")
+            .size_full()
+            .overflow_hidden()
+            .track_focus(&self.focus)
+            .role(Role::Terminal)
+            .aria_label("Terminal")
+            .on_key_down(cx.listener(Self::key))
+            .on_mouse_move(cx.listener(Self::motion))
+            .on_scroll(cx.listener(Self::scroll));
+        for button in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] {
+            grid = grid
+                .on_mouse_down(button, cx.listener(Self::down))
+                .on_mouse_up(button, cx.listener(Self::up))
+                .on_mouse_up_out(button, cx.listener(Self::up));
+        }
+        if let Some(err) = self.error.as_ref() {
+            return grid
+                .p_4()
+                .text_color(rgb(0xe4e4e0))
+                .child(format!("Could not start the shell. {err}"));
+        }
+        grid.child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, _, window, cx| {
+                    window.handle_input(
+                        &entity.read(cx).focus,
+                        ElementInputHandler::new(bounds, entity.clone()),
+                        cx,
+                    );
+                    entity.update(cx, |pane, cx| pane.paint(bounds, window, cx));
+                },
+            )
+            .size_full(),
+        )
+    }
+}
