@@ -9,7 +9,7 @@ not print it on startup.
 
 The test used headless Sway, a private session bus and a virtual keyboard
 and pointer. The application ran through `nix run .# --` with the shell's
-library and font overrides removed. The two runs used Mesa software
+library override removed. The smoke shell supplied its font configuration. The two runs used Mesa software
 Vulkan and Intel Iris Xe graphics (ADL GT2, Mesa 26.2.6). Process maps
 confirmed the respective Vulkan libraries. The Intel process opened the
 GPU render node. Sway used Pixman for software and GLES2 for hardware.
@@ -17,8 +17,8 @@ GPU render node. Sway used Pixman for software and GLES2 for hardware.
 | Measure | Software | Intel |
 | --- | ---: | ---: |
 | CPU ticks in a 3 s idle sample | 0 | 0 |
-| Median Return to screenshot, 7 trials | 70.9 ms | 41.7 ms |
-| Shell time to write 100,000 numbered lines | 139 ms | 76 ms |
+| Median Return to screenshot, 7 trials | 71.4 ms | 40.9 ms |
+| Shell time to write 100,000 numbered lines | 165 ms | 150 ms |
 | Distinct visual markers observed, up to 20 Hz | 30/30 | 30/30 |
 
 Idle samples use the process user and system tick counters. A zero
@@ -30,8 +30,8 @@ each run. It can detect lost visible states at this rate. It does not
 measure display presentation deadlines or dropped frames at higher
 refresh rates.
 
-Bash ran in the requested directory. The PTY changed from 144 × 38 to
-72 × 16 cells in the middle of typing a command. Vim saved the expected
+Bash ran in the requested directory. The PTY changed from 147 × 40 to
+75 × 18 cells in the middle of typing a command. Vim saved the expected
 file. Mouse selection followed by clipboard copy and paste executed the
 selected test function. The close prompt preserved a running job. Ctrl+C
 interrupted it. The script also checked the final visual marker, distinct
@@ -39,12 +39,22 @@ shell PIDs, split closure, a new tab, two-window accent changes, invalid
 config and reset. A separate fish run checked working directory and cursor
 editing with startup files disabled.
 
-A repeat on Intel interrupted a continuous writer with Ctrl+C, resumed
+The Intel test interrupted a continuous writer with Ctrl+C, resumed
 the prompt, started another writer and confirmed closing the busy split.
 Both writer PIDs and the peer shell PID disappeared. F6 and Enter
 opened a new tab. The run checked the search highlight and the retained
-truecolour pixels after an accent change. The repeat measured 40.7 ms
-median input to capture and 160 ms for the numbered output.
+truecolour pixels after an accent change.
+
+The test launched rterm with `NO_COLOR=1`. The interactive shell ran
+[htop](native/htop.png) with a nonexistent PID filter and hidden meters
+to keep host process data out of the capture. The test detected the
+green header and cyan function bar. [Preferences](native/preferences.png)
+shows the memory field switched off. The test also switched it back on.
+
+A separate private Fontconfig fixture compared tab and prompt pixels
+with aliases and explicit family names. Both matched. Changing both
+alias targets changed both crops. The new geometry fits 147 × 40 cells
+at 1360 × 928 with the smoke fonts. The previous layout fit 144 × 38.
 
 ## Screenshots
 
@@ -59,23 +69,20 @@ median input to capture and 160 ms for the numbered output.
 The pointer pressed the menu near its upper left and moved toward its
 lower right. The harness waited 80 ms before each held capture and
 240 ms after release, in addition to input dispatch and capture time.
-The grid pixels were identical across the two held states. Release
-opened the menu. The only change in the unobscured grid crop was the
-7 × 19 pixel cursor interior. The divider moved from x = 679 to about
-x = 809.
+Release opened the menu. The split test then dragged the divider
+and switched orientation.
 
 | Scale | First tab and sheet x | First | Middle | Last |
 | --- | ---: | --- | --- | --- |
-| 1 | 11 | [First](native/first-3.png) | [Middle](native/middle-3.png) | [Last](native/last-3.png) |
-| 4/3 | 15 | [First](native/first-4.png) | [Middle](native/middle-4.png) | [Last](native/last-4.png) |
-| 5/3 | 18 | [First](native/first-5.png) | [Middle](native/middle-5.png) | [Last](native/last-5.png) |
-| 2 | 22 | [First](native/first-6.png) | [Middle](native/middle-6.png) | [Last](native/last-6.png) |
+| 1 | 5 | [First](native/first-3.png) | [Middle](native/middle-3.png) | [Last](native/last-3.png) |
+| 4/3 | 7 | [First](native/first-4.png) | [Middle](native/middle-4.png) | [Last](native/last-4.png) |
+| 5/3 | 8 | [First](native/first-5.png) | [Middle](native/middle-5.png) | [Last](native/last-5.png) |
+| 2 | 10 | [First](native/first-6.png) | [Middle](native/middle-6.png) | [Last](native/last-6.png) |
 
 The x coordinates are physical pixels. The nominal viewport was
 1360 × 928 logical pixels. Sway rounds fractional output sizes.
-A 76 × 6 logical pixel band through each active join was uniformly
-`#242424` in all 12 images. The magnified 4/3 captures show the straight
-first edge and the two concave joins on later tabs.
+The test scans the left edge across the first tab and sheet join.
+It also captures middle and last selections for visual inspection.
 
 ## Browser and build checks
 
@@ -89,7 +96,7 @@ renderers. The drift script checks seven shared CSS and JavaScript
 blocks and five renderer files against the rshell pin.
 
 The [build guide](../usage.md) lists the commands. Shell entry, rustfmt,
-Clippy with denied warnings, 22 Rust tests, flake checks, package build,
+Clippy with denied warnings, 28 Rust tests, flake checks, package build,
 the headless target and the packaged smoke runs passed. The embedding
 example compiled as a library. The first hover test exposed a duplicate
 style registration. The corrected build passed the pointer tests.
