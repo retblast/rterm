@@ -56,8 +56,8 @@ it in your shell startup file if you prefer monochrome output.
 | Action | Shortcut |
 | --- | --- |
 | New window | Ctrl+Shift+N |
-| New tab or close tab | Ctrl+Shift+T or Ctrl+Shift+W |
-| Next or previous tab | Ctrl+Tab or Ctrl+Shift+Tab |
+| New tab or close focused pane | Ctrl+Shift+T or Ctrl+Shift+W |
+| Next or previous tab group | Ctrl+Tab or Ctrl+Shift+Tab |
 | Split into columns or rows | Ctrl+Shift+D or Ctrl+Shift+E |
 | Change focus between split panes | Ctrl+Shift+J |
 | Copy or paste | Ctrl+Shift+C or Ctrl+Shift+V |
@@ -76,10 +76,16 @@ Clipboard access requires an explicit action. Terminal output cannot
 open a URL or change the system clipboard.
 
 New tabs inherit the active shell directory when procfs permits it.
-A split pairs two sessions. Drag its divider to resize both. Repeat the
-same split command to separate the tabs without closing either session.
-Select the other orientation to change an existing split. Use the menu
-to change text size, high contrast, reduced transparency and reduced motion for this window.
+A split shares one tab. Select either pane button to focus it. Each
+small close button closes that pane. Hover over the group and hold Alt
+to reveal the button on the right that closes both panes. If either pane
+is busy, rterm asks before closing the pair. Ctrl+Tab moves between tabs
+and restores the last focused pane. Ctrl+Shift+J changes panes.
+
+Drag the divider to resize the panes. Repeat the split command to return
+to two independent tabs. Use the other split command to rotate the
+divider. Use the menu to change text size, high contrast, reduced
+transparency and reduced motion for this window.
 
 The terminal asks for confirmation if it sees another foreground process
 group. This check cannot identify every shell builtin or background job.

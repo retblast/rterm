@@ -32,6 +32,7 @@ struct Split {
     second: usize,
     axis: Axis,
     ratio: f32,
+    second_focused: bool,
 }
 
 impl Split {
@@ -61,6 +62,7 @@ pub struct Workspace {
     active: usize,
     splits: Vec<Split>,
     dragging: bool,
+    reveal: notebook::Reveal,
     popup: Option<Popup>,
     popup_focus: FocusHandle,
     toolbar: FocusHandle,
@@ -81,6 +83,7 @@ pub fn workspace(cwd: PathBuf, window: &mut Window, cx: &mut Context<Workspace>)
         active: 0,
         splits: Vec::new(),
         dragging: false,
+        reveal: notebook::Reveal::default(),
         popup: None,
         popup_focus: cx.focus_handle(),
         toolbar: cx.focus_handle(),
@@ -98,7 +101,7 @@ pub fn workspace(cwd: PathBuf, window: &mut Window, cx: &mut Context<Workspace>)
     window.on_window_should_close(cx, move |window, cx| {
         weak.update(cx, |view, cx| {
             if view.tabs.iter().any(|tab| tab.pane.read(cx).busy()) {
-                view.show(Popup::Confirm(None), window, cx);
+                view.show(Popup::Confirm(popup::Target::Window), window, cx);
                 false
             } else {
                 true
@@ -114,11 +117,23 @@ impl Workspace {
         &self.tabs[self.active].pane
     }
 
-    fn focus_grid(&self, window: &mut Window, cx: &mut Context<Self>) {
+    fn remember_pane(&mut self) {
+        if let Some(pair) = self
+            .splits
+            .iter_mut()
+            .find(|pair| pair.peer(self.active).is_some())
+        {
+            pair.second_focused = self.active == pair.second;
+        }
+    }
+
+    fn focus_grid(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.remember_pane();
         self.current().focus_handle(cx).focus(window, cx);
     }
 
     fn open_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reveal = notebook::Reveal::default();
         let cwd = self
             .tabs
             .get(self.active)
@@ -131,6 +146,7 @@ impl Workspace {
                 && view.active != index
             {
                 view.active = index;
+                view.remember_pane();
                 cx.notify();
             }
         });
@@ -170,6 +186,7 @@ impl Workspace {
                 .peer()
                 .unwrap_or_else(|| (index + 1).min(self.tabs.len() - 1));
         }
+        self.reveal = notebook::Reveal::default();
         self.tabs.remove(index);
         self.active = (self.active - usize::from(self.active > index)).min(self.tabs.len() - 1);
         self.splits = self
@@ -186,6 +203,7 @@ impl Workspace {
     }
 
     fn split(&mut self, axis: Axis, window: &mut Window, cx: &mut Context<Self>) {
+        self.reveal = notebook::Reveal::default();
         if let Some(index) = self
             .splits
             .iter()
@@ -205,6 +223,7 @@ impl Workspace {
                 second: self.active,
                 axis,
                 ratio: 0.5,
+                second_focused: true,
             });
         }
         self.focus_grid(window, cx);
@@ -383,6 +402,11 @@ impl Render for Workspace {
             .text_color(rgb(0x22303b))
             .bg(wash(accent, self.high_contrast, blur))
             .capture_key_down(cx.listener(Self::key))
+            .on_modifiers_changed(cx.listener(|view, _, _, cx| {
+                if view.reveal.hovered.is_some() {
+                    cx.notify();
+                }
+            }))
             .on_mouse_move(cx.listener(|view, event, window, cx| {
                 view.resize_split(event, window, cx);
                 view.motion.drag(event, cx);
@@ -424,6 +448,7 @@ mod tests {
             second: 4,
             axis: Axis::Rows,
             ratio: 0.6,
+            second_focused: false,
         };
         assert_eq!(split.after_close(0).unwrap().peer(0), Some(3));
         assert_eq!(split.after_close(2).unwrap().peer(3), Some(1));

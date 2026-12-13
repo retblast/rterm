@@ -6,11 +6,18 @@ use super::{
 use gpui_kit::{prelude::*, *};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Target {
+    Pane(usize),
+    Pair(usize, usize),
+    Window,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Popup {
     Menu,
     Preferences,
     Search,
-    Confirm(Option<usize>),
+    Confirm(Target),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -20,6 +27,7 @@ pub(super) enum Command {
     Select(usize),
     Cycle(bool),
     Close(usize),
+    ClosePair(usize, usize),
     Split(Axis),
     Peer,
     Copy,
@@ -27,7 +35,7 @@ pub(super) enum Command {
     Zoom(i32),
     Show(Popup),
     Cancel,
-    Confirm(Option<usize>),
+    Confirm(Target),
     Contrast,
     ReduceMotion,
     Toggle(super::status::Field),
@@ -115,20 +123,36 @@ impl Workspace {
             NewWindow => crate::window::open(self.current().read(cx).cwd(), cx),
             Select(index) => self.active = index,
             Cycle(reverse) => {
-                let n = self.tabs.len();
-                self.active = (self.active + if reverse { n - 1 } else { 1 }) % n;
+                self.active =
+                    super::notebook::cycle(self.tabs.len(), &self.splits, self.active, reverse);
             }
             Peer => self.active = self.peer().unwrap_or(self.active),
             Split(axis) => self.split(axis, window, cx),
             Close(index) if self.tabs[index].pane.read(cx).busy() => {
-                self.show(Popup::Confirm(Some(index)), window, cx);
+                self.show(Popup::Confirm(Target::Pane(index)), window, cx);
                 return;
             }
-            Close(index) | Confirm(Some(index)) => {
+            Close(index) | Confirm(Target::Pane(index)) => {
                 self.close_tab(index, window, cx);
                 return;
             }
-            Confirm(None) => {
+            ClosePair(..) if !window.modifiers().alt => return,
+            ClosePair(a, b) | Confirm(Target::Pair(a, b)) => {
+                // Only the original two members can be closed by this action.
+                if !self.splits.iter().any(|s| (s.first, s.second) == (a, b)) {
+                    return;
+                }
+                if matches!(command, ClosePair(..))
+                    && [a, b].iter().any(|&i| self.tabs[i].pane.read(cx).busy())
+                {
+                    self.show(Popup::Confirm(Target::Pair(a, b)), window, cx);
+                    return;
+                }
+                self.close_tab(b, window, cx);
+                self.close_tab(a, window, cx);
+                return;
+            }
+            Confirm(Target::Window) => {
                 window.remove_window();
                 return;
             }
@@ -262,10 +286,10 @@ impl Workspace {
                 row(Cancel, "Cancel", "Esc", Icon::Close),
                 row(
                     Confirm(target),
-                    if target.is_some() {
-                        "Close terminal"
-                    } else {
-                        "Close all terminals"
+                    match target {
+                        Target::Pane(_) => "Close terminal",
+                        Target::Pair(..) => "Close both panes",
+                        Target::Window => "Close all terminals",
                     },
                     "",
                     Icon::Check,

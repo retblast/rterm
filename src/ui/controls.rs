@@ -178,6 +178,14 @@ impl Workspace {
         }
     }
 
+    fn dark_face(&self, command: Command) -> bool {
+        match command {
+            Command::Select(i) | Command::Close(i) => i == self.active || self.peer() == Some(i),
+            Command::ClosePair(a, b) => self.active == a || self.active == b,
+            _ => false,
+        }
+    }
+
     pub(super) fn pressure(
         &self,
         base: Stateful<Div>,
@@ -222,7 +230,7 @@ impl Workspace {
         }
         Ghost {
             accent: cx.global::<super::Theme>().accent,
-            dark: matches!(command,Command::Select(i)|Command::Close(i) if i == self.active),
+            dark: self.dark_face(command),
             reduced: self.motion.reduced,
             high_contrast: self.high_contrast,
             press,
@@ -249,8 +257,7 @@ impl Workspace {
         content: impl IntoElement,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let active_tab =
-            matches!(command, Command::Select(i) | Command::Close(i) if i == self.active);
+        let active_tab = self.dark_face(command);
         let ring = mix(
             if active_tab { 0xffffff } else { 0x21435d },
             cx.global::<super::Theme>().accent,

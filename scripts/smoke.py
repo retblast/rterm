@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 
 # The 1360 × 928 fixture uses a 9 × 21 cell and a 5 px glass border.
-GUTTER, HEADER, STATUS = 5, 40, 24
+GUTTER, HEADER, STATUS = 5, 40, 40
 GRID_X, GRID_Y = GUTTER + 10, HEADER + 8
 
 # All input goes to this isolated Bash session. A marker requires the shell
@@ -28,6 +28,7 @@ dimensions() { stty size >> "$HOME/sizes"; }
 edit() { vim -Nu NONE -i NONE -n sample; }
 monitor() { htop --readonly --no-meters -p 9999999 && touch "$HOME/htop-ok"; }
 cancel() { touch "$HOME/start"; sleep 60; }
+hold() { bash --noprofile --norc -c 'echo $$ > "$HOME/held-job"; exec sleep 90'; }
 flood() { bash --noprofile --norc -c 'echo $$ > "$HOME/writer"; exec yes streaming'; }
 afterload() { touch "$HOME/afterload"; }
 resumed() { touch "$HOME/resumed"; }
@@ -174,7 +175,8 @@ def check_monitor(home):
 
 def check_status():
     def ink(x):
-        strip = run("grim", "-g", f"{x},{928 - STATUS + 5} 360x15", "-t", "ppm", "-")
+        y = 928 - STATUS // 2 - 9
+        strip = run("grim", "-g", f"{x},{y} 360x18", "-t", "ppm", "-")
         return sum(v < 150 for v in strip.split(b"\n", 3)[3][::3])
 
     assert ink(10) > 60, "Missing working directory"
@@ -327,6 +329,90 @@ def accept(home, pid, pointer):
     notebook(home, pointer)
 
 
+def check_split_group(home, pointer):
+    """Exercise the pair after a single neighbor, on the 1360 px output."""
+
+    def click(x):
+        pointer.move(x, 24)
+        pointer.button(True)
+        pointer.button(False)
+
+    def record(x, name):
+        click(x)
+        enter(f"echo $$ > ../{name}")
+        marker = home / name
+        wait_for(lambda: marker.exists() and marker.stat().st_size, name)
+        return int(marker.read_text())
+
+    def procs():
+        return [int(pid) for pid in (home / "pids").read_text().splitlines()]
+
+    neighbor, left = procs()[0], procs()[-1]
+    count = len(procs())
+    shortcut("d")
+    wait_for(lambda: len(procs()) == count + 1, "grouped split")
+    right = procs()[-1]
+    assert record(166, "left") == left
+    assert record(277, "right") == right
+    # Cycle across whole tabs and return to the last focused pane.
+    for name, expected in [("neighbor", neighbor), ("restored", right)]:
+        key("-M", "ctrl", "-k", "Tab")
+        enter(f"echo $$ > ../{name}")
+        marker = home / name
+        wait_for(lambda marker=marker: marker.is_file() and marker.stat().st_size, name)
+        assert int(marker.read_text()) == expected
+    capture("group")
+    # The two pane buttons share a single, unbroken upper edge.
+    join = run("grim", "-g", "236,10 10x1", "-t", "ppm", "-").split(b"\n", 3)[3]
+    assert max(join) < 130, "Split buttons have separate tab outlines"
+
+    click(166)
+    enter("hold")
+    job = home / "held-job"
+    wait_for(lambda: job.is_file() and job.stat().st_size, "busy left pane")
+    busy = int(job.read_text())
+    click(277)  # The busy pane is not focused.
+
+    def expanded():
+        band = run("grim", "-g", "358,12 22x1", "-t", "ppm", "-")
+        return sum(v < 130 for v in band.split(b"\n", 3)[3][::3])
+
+    def reveal(close):
+        pointer.move(178, 24)
+        time.sleep(0.3)
+        assert expanded() <= 2, "Group close visible before Alt"
+        with sp.Popen(
+            ["wtype", "-s", "350", "-M", "alt", "-s", "1500", "-m", "alt"]
+        ) as keyboard:
+            samples = []
+            deadline = time.monotonic() + 1.4
+            while time.monotonic() < deadline:
+                samples.append(expanded())
+                if samples[-1] >= 20:
+                    break
+            assert samples[-1] >= 20, "Alt did not expand the hovered split"
+            print("Group close reveal widths", sorted(set(samples)))
+            if close:
+                click(372)
+            else:
+                capture("group-expanded", 0.16)
+            assert keyboard.wait(timeout=3) == 0
+
+    reveal(False)
+    wait_for(lambda: expanded() <= 2, "group collapse after releasing Alt")
+    reveal(True)
+    capture("group-confirm")
+    key("-k", "Escape")
+    assert all(Path(f"/proc/{p}").exists() for p in (neighbor, left, right, busy))
+    assert record(277, "after-cancel") == right
+    reveal(True)
+    key("-k", "Down", "-k", "Return")
+    for pid in (left, right, busy):
+        wait_for(lambda p=pid: not Path(f"/proc/{p}").exists(), "split process exit")
+    assert record(48, "survivor") == neighbor
+    capture("group-closed")
+
+
 def notebook(home, pointer):
     def chrome():
         return run("grim", "-t", "ppm", "-g", "80,2 300x5", "-")
@@ -422,12 +508,15 @@ def notebook(home, pointer):
     key("-k", "F6")
     key("-k", "Return")
     shells(3)
+    check_split_group(home, pointer)
     shortcut("t")
-    shells(4)
+    shells(5)
+    shortcut("t")
+    shells(6)
     # Sway tiles two windows of this process side by side. Compare the
     # chrome of each one without sampling the shell or its cursor.
     shortcut("n")
-    shells(5)
+    shells(7)
 
     def washes():
         return tuple(
