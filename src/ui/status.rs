@@ -132,8 +132,9 @@ mod tests {
     #[test]
     fn memory_follows_the_grid_and_process_until_hidden() {
         let config = Status::parse("memory,grid,pid,process");
+        let row = std::sync::Arc::new(vec![crate::core::Cell::default(); 80]);
         let frame = Snapshot {
-            lines: vec![std::sync::Arc::new(vec![crate::core::Cell::default(); 80]); 24],
+            lines: vec![row; 24],
             foreground: Some(crate::core::Process {
                 pid: 42,
                 name: "bash".into(),
