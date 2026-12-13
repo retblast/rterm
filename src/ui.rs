@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use gpui_kit::{prelude::*, *};
 
 use crate::{pane::Pane, theme::Theme};
-use controls::{Motion, wash};
+use controls::{Motion, chrome_base, chrome_wash, frost_gradient, frost_wash};
 use notebook::{GUTTER, HEADER, NotebookSurface, STATUS};
 use popup::{Command, Popup};
 
@@ -53,6 +53,15 @@ impl Split {
         self.first -= usize::from(self.first > removed);
         self.second -= usize::from(self.second > removed);
         Some(self)
+    }
+}
+
+/// Tabs visible in the sheet, in layout order. A split shows both panes;
+/// otherwise only the active tab is visible.
+fn visible_tabs(splits: &[Split], active: usize) -> Vec<usize> {
+    match splits.iter().find(|split| split.peer(active).is_some()) {
+        Some(split) => vec![split.first, split.second],
+        None => vec![active],
     }
 }
 
@@ -404,7 +413,25 @@ impl Render for Workspace {
             .font_family(crate::fonts::configured().ui.clone())
             .text_size(px(13.))
             .text_color(rgb(0x22303b))
-            .bg(wash(accent, self.high_contrast, blur))
+            .bg(chrome_base(self.high_contrast, blur))
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .when(!self.high_contrast, |layer| layer.bg(chrome_wash(accent))),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .when(blur, |layer| layer.bg(frost_gradient())),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .when(blur, |layer| layer.bg(frost_wash(accent))),
+            )
             .capture_key_down(cx.listener(Self::key))
             .on_modifiers_changed(cx.listener(|view, _, _, cx| {
                 if view.reveal.hovered.is_some() {
@@ -428,7 +455,7 @@ impl Render for Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{Axis, Command, Keystroke, Split, shortcut};
+    use super::{Axis, Command, Keystroke, Split, shortcut, visible_tabs};
 
     #[test]
     fn shortcuts_leave_interrupt_and_shell_keys_to_the_pty() {
@@ -457,6 +484,23 @@ mod tests {
             let explicit = Keystroke::parse(explicit).unwrap();
             assert_eq!(shortcut(&explicit, 0, true), Some(command));
         }
+    }
+
+    #[test]
+    fn popup_backdrop_copies_every_visible_pane_in_layout_order() {
+        let split = |axis| Split {
+            first: 1,
+            second: 4,
+            axis,
+            ratio: 0.5,
+            second_focused: false,
+        };
+        assert_eq!(visible_tabs(&[split(Axis::Columns)], 1), vec![1, 4]);
+        assert_eq!(visible_tabs(&[split(Axis::Columns)], 4), vec![1, 4]);
+        assert_eq!(visible_tabs(&[split(Axis::Rows)], 1), vec![1, 4]);
+        assert_eq!(visible_tabs(&[split(Axis::Rows)], 4), vec![1, 4]);
+        assert_eq!(visible_tabs(&[], 2), vec![2]);
+        assert_eq!(visible_tabs(&[split(Axis::Columns)], 3), vec![3]);
     }
 
     #[test]

@@ -1,12 +1,14 @@
 use super::{
     Axis, Workspace,
-    controls::{Icon, frost, frost_light, frost_shadow, mix},
-    notebook::GUTTER,
+    controls::{
+        Icon, chrome_wash, frost_base, frost_fallback, frost_gradient, frost_light, frost_shadow,
+        frost_wash, mix,
+    },
+    notebook::{GUTTER, HEADER, SHEET_RADIUS, STATUS},
+    visible_tabs,
 };
-use crate::core::{Cell, Snapshot};
 use crate::pane::Pane;
 use gpui_kit::{prelude::*, *};
-use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Target {
@@ -72,59 +74,135 @@ impl Row {
     }
 }
 
-/// Average the terminal colours behind a panel. The popup sits at the top
-/// right of the grid, so the right side of the visible cells feeds the
-/// frosted backdrop. Text contributes a small share, which reads as a blur
-/// instead of a flat sheet. The result never contains sharp glyphs.
-fn backdrop_averages(frame: Option<&Snapshot>) -> (u32, u32) {
-    const PAPER: u32 = 0x242424;
-    let Some(frame) = frame else {
-        return (PAPER, PAPER);
-    };
-    let rows = frame.lines.len();
-    if rows == 0 {
-        return (PAPER, PAPER);
-    }
-    let third = (rows / 3).max(1);
-    let top_end = third.min(rows);
-    let bottom_end = (third * 2).min(rows);
-    let top = average_rows(&frame.lines[..top_end]).unwrap_or(PAPER);
-    let bottom = average_rows(&frame.lines[top_end..bottom_end]).unwrap_or(top);
-    (top, bottom)
+/// Blur radius of the frosted panel. The HTML mock uses `blur(18px)` with
+/// `saturate(120%)` on the compositor. Only the blur is reproduced here.
+const BLUR: f32 = 18.;
+
+/// Corner radius of a popup panel.
+const PANEL_RADIUS: f32 = 16.;
+
+/// Bounds of the sheet in window coordinates, matching the workspace layout:
+/// the tab strip above and the status footer below set its vertical extent.
+fn sheet_bounds(viewport: Size<Pixels>) -> Bounds<Pixels> {
+    Bounds::new(
+        point(px(GUTTER), px(HEADER)),
+        size(
+            viewport.width - px(2. * GUTTER),
+            viewport.height - px(HEADER + STATUS),
+        ),
+    )
 }
 
-/// Average the right side of the given rows. Cells without text use their
-/// background. Text cells blend a little of the ink into the background.
-fn average_rows(rows: &[Arc<Vec<Cell>>]) -> Option<u32> {
-    let mut sums = [0u64; 3];
-    let mut count = 0u64;
-    for row in rows {
-        let cells = row.as_slice();
-        if cells.is_empty() {
-            continue;
+/// The one pixel divider line centred in the gap between two split panes.
+fn divider_line(first: Bounds<Pixels>, second: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
+    if second.left() >= first.right() {
+        let top = first.top().max(second.top());
+        let bottom = first.bottom().min(second.bottom());
+        if bottom <= top {
+            return None;
         }
-        // The panel covers the right side of the grid.
-        let start = cells.len() * 3 / 5;
-        for cell in &cells[start..] {
-            let colour = if cell.text.trim().is_empty() {
-                cell.bg
-            } else {
-                mix(cell.bg, cell.fg, 18)
-            };
-            sums[0] += u64::from((colour >> 16) & 255);
-            sums[1] += u64::from((colour >> 8) & 255);
-            sums[2] += u64::from(colour & 255);
-            count += 1;
+        let x = (f32::from(first.right()) + f32::from(second.left())) / 2. - 0.5;
+        Some(Bounds::new(point(px(x), top), size(px(1.), bottom - top)))
+    } else if second.top() >= first.bottom() {
+        let left = first.left().max(second.left());
+        let right = first.right().min(second.right());
+        if right <= left {
+            return None;
         }
+        let y = (f32::from(first.bottom()) + f32::from(second.top())) / 2. - 0.5;
+        Some(Bounds::new(point(left, px(y)), size(right - left, px(1.))))
+    } else {
+        None
     }
-    if count == 0 {
-        return None;
+}
+
+/// Blur the app's own pixels behind the panel. The copy comes from the
+/// terminal panes that sit under the panel, so the panel never shows sharp
+/// glyphs. No desktop, other application, or screen capture is sampled.
+fn backdrop_blur(
+    window: &mut Window,
+    cx: &mut App,
+    bounds: Bounds<Pixels>,
+    panes: &[Entity<Pane>],
+) {
+    // The source reaches past the panel, so the blur has real pixels to
+    // average instead of the edge of the surface. Keep it inside the window
+    // so the texture edge contains an opaque app pixel.
+    let viewport = Bounds::new(point(px(0.), px(0.)), window.viewport_size());
+    let source = bounds.inset(px(-BLUR)).intersect(&viewport);
+    if source.is_empty() {
+        return;
     }
-    Some(
-        ((((sums[0] / count) as u32) & 255) << 16)
-            | ((((sums[1] / count) as u32) & 255) << 8)
-            | (((sums[2] / count) as u32) & 255),
-    )
+    let transform = ProjectiveTransform {
+        perspective: px(180.),
+        recession: px(0.),
+        rotate_x: Radians(0.),
+        rotate_y: Radians(0.),
+    };
+    window.paint_blurred_projective_layer(
+        source,
+        source.center(),
+        transform,
+        px(BLUR),
+        Some((bounds, px(PANEL_RADIUS))),
+        |window| {
+            // Read bounds without updating panes. Only panes that intersect
+            // the padded panel region are painted into the copy.
+            let mut visible: Vec<(Entity<Pane>, Bounds<Pixels>)> = Vec::new();
+            for pane in panes {
+                if let Some(area) = pane.read(cx).grid_bounds()
+                    && !area.intersect(&source).is_empty()
+                {
+                    visible.push((pane.clone(), area));
+                }
+            }
+            // The chrome sits under the sheet. Paint an opaque copy, so the
+            // blur never mixes in empty pixels.
+            window.paint_quad(quad(
+                viewport,
+                Corners::all(px(0.)),
+                rgb(0xeaf1f6),
+                px(0.),
+                transparent_black(),
+                BorderStyle::Solid,
+            ));
+            // The sheet carries the terminal paper behind both panes.
+            let sheet = sheet_bounds(window.viewport_size());
+            if !sheet.intersect(&source).is_empty() {
+                window.paint_quad(quad(
+                    sheet,
+                    Corners {
+                        top_left: px(0.),
+                        top_right: px(SHEET_RADIUS),
+                        bottom_right: px(SHEET_RADIUS),
+                        bottom_left: px(SHEET_RADIUS),
+                    },
+                    rgb(0x242424),
+                    px(0.),
+                    transparent_black(),
+                    BorderStyle::Solid,
+                ));
+            }
+            for (pane, _) in &visible {
+                pane.update(cx, |pane, cx| {
+                    pane.paint_backdrop(window, cx, source);
+                });
+            }
+            if let [(_, first), (_, second)] = visible.as_slice()
+                && let Some(line) = divider_line(*first, *second)
+                && !line.intersect(&source).is_empty()
+            {
+                window.paint_quad(quad(
+                    line,
+                    Corners::all(px(0.)),
+                    rgb(0x666666),
+                    px(0.),
+                    transparent_black(),
+                    BorderStyle::Solid,
+                ));
+            }
+        },
+    );
 }
 
 impl Workspace {
@@ -410,30 +488,12 @@ impl Workspace {
         }
     }
 
-    /// The pane that sits under the top right of the grid. A column split puts
-    /// the second pane on the right. A row split keeps the first pane on top.
-    fn backdrop_pane(&self) -> &Entity<Pane> {
-        if let Some(split) = self.splits.iter().find(|s| s.peer(self.active).is_some()) {
-            return if split.axis == Axis::Columns {
-                &self.tabs[split.second].pane
-            } else {
-                &self.tabs[split.first].pane
-            };
-        }
-        &self.tabs[self.active].pane
-    }
-
     pub(super) fn panel(&self, popup: Popup, window: &Window, cx: &Context<Self>) -> Div {
         let accent = cx.global::<super::Theme>().accent;
         let size = window.viewport_size();
         let width = (size.width - px(2. * GUTTER)).min(px(280.));
-        let backdrop = if self.high_contrast || self.reduce_transparency {
-            // Accessibility modes use a solid panel, so no backdrop is needed.
-            (0x242424, 0x242424)
-        } else {
-            let pane = self.backdrop_pane().read(cx);
-            backdrop_averages(pane.frame())
-        };
+        // Accessibility modes use a solid panel, so no blur pass is needed.
+        let frosted = !self.high_contrast && !self.reduce_transparency;
         let base = div()
             .id("panel")
             .key_context("RtermPopup")
@@ -441,16 +501,16 @@ impl Workspace {
             .top(px(super::HEADER))
             .right(px(GUTTER))
             .w(width)
-            .max_h(size.height - px(super::HEADER + 6.))
+            .max_h(size.height - px(super::HEADER + STATUS + 6.))
             .p(px(8.))
-            .rounded(px(16.))
+            .rounded(px(PANEL_RADIUS))
+            .text_color(rgb(0x0b1720))
             .shadow(frost_shadow(self.high_contrast))
-            .bg(frost(
-                accent,
-                self.high_contrast,
-                self.reduce_transparency,
-                backdrop,
-            ))
+            .bg(if frosted {
+                transparent_black().into()
+            } else {
+                frost_fallback(self.high_contrast)
+            })
             .track_focus(&self.popup_focus)
             .occlude()
             .role(if popup == Popup::Search {
@@ -464,16 +524,47 @@ impl Workspace {
                 Popup::Confirm(_) => "A program is running",
                 Popup::Menu => "Menu",
             });
-        let mut panel = self.pressure(base, Command::Panel, cx);
-        if !self.high_contrast {
+        let mut panel = self.pressure_face(base, Command::Panel, cx);
+        if frosted {
+            // The blurred backdrop sits under the tint layers of the mock:
+            // base, accent wash, gradient, then the accent wash again.
+            let panes = visible_tabs(&self.splits, self.active)
+                .into_iter()
+                .map(|index| self.tabs[index].pane.clone())
+                .collect::<Vec<_>>();
             panel = panel.child(
                 canvas(
                     |_, _, _| (),
-                    move |bounds, _, window, _| frost_light(window, bounds, 16.),
+                    move |bounds, _, window, cx| backdrop_blur(window, cx, bounds, &panes),
                 )
                 .absolute()
                 .inset_0(),
             );
+            for layer in [
+                frost_base(),
+                chrome_wash(accent),
+                frost_gradient(),
+                frost_wash(accent),
+            ] {
+                panel = panel.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .rounded(px(PANEL_RADIUS))
+                        .bg(layer),
+                );
+            }
+            panel = panel.child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, _| frost_light(window, bounds, PANEL_RADIUS),
+                )
+                .absolute()
+                .inset_0(),
+            );
+        }
+        if let Some(shade) = self.panel_shade(Command::Panel) {
+            panel = panel.child(shade);
         }
         if popup == Popup::Search {
             panel = panel.child(
@@ -574,75 +665,32 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{backdrop_averages, mix};
-    use crate::core::{Cell, Snapshot};
+    use super::{Bounds, GUTTER, HEADER, STATUS, divider_line, point, px, sheet_bounds, size};
 
-    use std::sync::Arc;
-
-    fn row(bg: u32, fg: u32, text: &str, count: usize) -> Arc<Vec<Cell>> {
-        Arc::new(
-            (0..count)
-                .map(|_| Cell {
-                    text: text.to_owned(),
-                    fg,
-                    bg,
-                    ..Default::default()
-                })
-                .collect(),
-        )
+    #[test]
+    fn sheet_spans_between_gutters_below_the_strip() {
+        let sheet = sheet_bounds(size(px(800.), px(600.)));
+        assert_eq!(sheet.origin, point(px(GUTTER), px(HEADER)));
+        assert_eq!(sheet.size.width, px(800. - 2. * GUTTER));
+        assert_eq!(sheet.size.height, px(600. - HEADER - STATUS));
     }
 
     #[test]
-    fn backdrop_average_reads_the_right_side_of_the_grid() {
-        // The left side of the row carries a different colour. The average
-        // must ignore it, because the panel covers the right side only.
-        let mut cells: Vec<Cell> = (0..10)
-            .map(|_| Cell {
-                text: " ".to_owned(),
-                fg: 0x00ff00,
-                bg: 0x00ff00,
-                ..Default::default()
-            })
-            .collect();
-        for cell in cells.iter_mut().skip(6) {
-            cell.bg = 0x202020;
-            cell.fg = 0xffffff;
-            cell.text = "x".to_owned();
-        }
-        let frame = Snapshot {
-            lines: vec![Arc::new(cells)],
-            ..Default::default()
-        };
-        let (top, bottom) = backdrop_averages(Some(&frame));
-        // Text cells keep a small share of the ink.
-        let expected = mix(0x202020, 0xffffff, 18);
-        assert_eq!(top, expected);
-        assert_eq!(bottom, expected);
-    }
+    fn divider_line_centres_in_the_split_gap() {
+        let left = Bounds::new(point(px(100.), px(50.)), size(px(200.), px(300.)));
+        let right = Bounds::new(point(px(308.), px(50.)), size(px(200.), px(300.)));
+        let line = divider_line(left, right).unwrap();
+        assert_eq!(line.origin.x, px(303.5));
+        assert_eq!(line.size.width, px(1.));
+        assert_eq!((line.origin.y, line.size.height), (px(50.), px(300.)));
 
-    #[test]
-    fn backdrop_average_separates_the_top_from_the_lower_rows() {
-        let frame = Snapshot {
-            lines: vec![
-                row(0x000000, 0x000000, " ", 10),
-                row(0x000000, 0x000000, " ", 10),
-                row(0x000000, 0x000000, " ", 10),
-                row(0x404040, 0x404040, " ", 10),
-                row(0x404040, 0x404040, " ", 10),
-                row(0x404040, 0x404040, " ", 10),
-            ],
-            ..Default::default()
-        };
-        let (top, bottom) = backdrop_averages(Some(&frame));
-        assert_eq!(top, 0x000000);
-        // The middle third contains one dark row and one grey row.
-        assert_eq!(bottom, 0x202020);
-    }
+        let top = Bounds::new(point(px(100.), px(50.)), size(px(400.), px(200.)));
+        let bottom = Bounds::new(point(px(100.), px(258.)), size(px(400.), px(200.)));
+        let line = divider_line(top, bottom).unwrap();
+        assert_eq!(line.origin.y, px(253.5));
+        assert_eq!(line.size.height, px(1.));
+        assert_eq!((line.origin.x, line.size.width), (px(100.), px(400.)));
 
-    #[test]
-    fn backdrop_average_falls_back_to_the_terminal_paper() {
-        assert_eq!(backdrop_averages(None), (0x242424, 0x242424));
-        let empty = Snapshot::default();
-        assert_eq!(backdrop_averages(Some(&empty)), (0x242424, 0x242424));
+        assert_eq!(divider_line(left, left), None);
     }
 }

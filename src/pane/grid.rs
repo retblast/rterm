@@ -95,6 +95,13 @@ impl Geometry {
 
 impl Pane {
     pub(super) fn paint(&mut self, b: Bounds<Pixels>, w: &mut Window, cx: &mut App) {
+        self.measure(b, w);
+        self.paint_cells(w, cx, b);
+    }
+
+    /// Measure the grid for the given bounds. The measured size drives the
+    /// terminal resize and the cell geometry.
+    fn measure(&mut self, b: Bounds<Pixels>, w: &mut Window) {
         let scale = w.scale_factor();
         let font_size = px(self.font_size as f32);
         let system = w.text_system();
@@ -125,7 +132,35 @@ impl Pane {
             self.geometry.resize(session);
             self.selection = None;
         }
+        self.bounds = Some(b);
+    }
+
+    /// Bounds of the grid as it was last painted, in window coordinates.
+    pub(crate) fn grid_bounds(&self) -> Option<Bounds<Pixels>> {
+        self.bounds
+    }
+
+    /// Paint the grid again with the measured geometry. A backdrop pass uses
+    /// this to copy the terminal into an offscreen surface, so the copy
+    /// matches the pixels already on screen. Only the intersection of the
+    /// pane with `visible` is painted; rows, columns and runs outside it
+    /// are skipped before any text shaping.
+    pub(crate) fn paint_backdrop(&self, w: &mut Window, cx: &mut App, visible: Bounds<Pixels>) {
+        self.paint_cells(w, cx, visible);
+    }
+
+    fn paint_cells(&self, w: &mut Window, cx: &mut App, visible: Bounds<Pixels>) {
+        let Some(b) = self.bounds else { return };
+        let clip = b.intersect(&visible);
+        if clip.is_empty() {
+            return;
+        }
         let Some(frame) = &self.snapshot else { return };
+        let rows = self.geometry.rows;
+        let cols = self.geometry.cols;
+        let width = self.geometry.width;
+        let height = self.geometry.height;
+        let font_size = px(self.font_size as f32);
         let selection = self.selection.or_else(|| {
             frame.hit.map(|(row, start, end)| {
                 Selection::new(Position { row, col: start }, Position { row, col: end })
@@ -134,6 +169,10 @@ impl Pane {
         let focused = self.focus.is_focused(w);
         w.with_content_mask(Some(ContentMask { bounds: b }), |w| {
             for (y, row) in frame.lines.iter().take(rows as usize).enumerate() {
+                let strip = self.geometry.bounds(0, y);
+                if strip.bottom() <= clip.top() || strip.top() >= clip.bottom() {
+                    continue;
+                }
                 let mut x = 0;
                 while x < row.len().min(cols as usize) {
                     let cell = &row[x];
@@ -158,9 +197,13 @@ impl Pane {
                             end += 1
                         }
                     }
+                    let mut area = bounds;
+                    area.size.width = px(width * (end - x) as f32);
+                    if area.right() <= clip.left() || area.origin.x >= clip.right() {
+                        x = end;
+                        continue;
+                    }
                     if bg != PAPER {
-                        let mut area = bounds;
-                        area.size.width = px(width * (end - x) as f32);
                         w.paint_quad(fill(area, rgb(bg)));
                     }
                     if caret {
@@ -220,28 +263,35 @@ impl Pane {
                 && !frame.exited
                 && !self.preedit.is_empty()
             {
-                let run = TextRun {
-                    len: self.preedit.len(),
-                    font: self.font.clone(),
-                    color: rgb(INK).into(),
-                    background_color: None,
-                    underline: Some(UnderlineStyle {
-                        thickness: px(1.),
-                        ..Default::default()
-                    }),
-                    strikethrough: None,
-                };
-                let line = w.text_system().shape_line(
-                    self.preedit.clone().into(),
-                    font_size,
-                    &[run],
-                    None,
-                );
-                let mut area = self.geometry.bounds(x, y);
-                area.size.width = line.width;
-                area.origin.x = area.origin.x.min(b.right() - line.width).max(b.left());
-                w.paint_quad(fill(area, rgb(PAPER)));
-                let _ = line.paint(area.origin, px(height), TextAlign::Left, None, w, cx);
+                let cell = self.geometry.bounds(x, y);
+                let outside = cell.right() <= clip.left()
+                    || cell.origin.x >= clip.right()
+                    || cell.bottom() <= clip.top()
+                    || cell.top() >= clip.bottom();
+                if !outside {
+                    let run = TextRun {
+                        len: self.preedit.len(),
+                        font: self.font.clone(),
+                        color: rgb(INK).into(),
+                        background_color: None,
+                        underline: Some(UnderlineStyle {
+                            thickness: px(1.),
+                            ..Default::default()
+                        }),
+                        strikethrough: None,
+                    };
+                    let line = w.text_system().shape_line(
+                        self.preedit.clone().into(),
+                        font_size,
+                        &[run],
+                        None,
+                    );
+                    let mut area = self.geometry.bounds(x, y);
+                    area.size.width = line.width;
+                    area.origin.x = area.origin.x.min(b.right() - line.width).max(b.left());
+                    w.paint_quad(fill(area, rgb(PAPER)));
+                    let _ = line.paint(area.origin, px(height), TextAlign::Left, None, w, cx);
+                }
             }
         })
     }

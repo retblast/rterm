@@ -8,6 +8,9 @@ use std::time::Instant;
 pub(super) const GUTTER: f32 = 5.;
 pub(super) const HEADER: f32 = 40.;
 pub(super) const STATUS: f32 = 40.;
+/// Corner radius of the sheet. The top left corner stays square, so the
+/// active tab fuses with the sheet.
+pub(super) const SHEET_RADIUS: f32 = 10.;
 
 const TAB: f32 = 32.;
 const GAP: f32 = 4.;
@@ -106,7 +109,7 @@ impl NotebookSurface {
             .min_h_0()
             .min_w_0()
             .overflow_hidden()
-            .rounded(px(10.))
+            .rounded(px(SHEET_RADIUS))
             .rounded_tl(px(0.))
             .bg(rgb(self.fill()))
             .shadow(vec![

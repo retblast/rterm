@@ -63,62 +63,68 @@ pub(super) fn mix(base: u32, accent: u32, weight: u32) -> u32 {
     })
 }
 
-/// Chrome wash stops. The HTML mock layers a 14 percent accent wash over the
-/// frosted base, `#edfafc55`. These stops are that composite, so the native
-/// chrome keeps the same direction and opacity without a second layer.
-fn wash_stops(accent: u32, high_contrast: bool, blur: bool) -> Option<(Rgba, Rgba)> {
+const CHROME_BASE_BLUR: u32 = 0xedfafc55;
+const CHROME_BASE_OPAQUE: u32 = 0xeaf1f6;
+const CHROME_WASH_ALPHA: u32 = 0x24;
+const FROST_BASE: u32 = 0xedf4f9ed;
+const FROST_WASH_ALPHA: u32 = 0x14;
+const FROST_GRADIENT_START: u32 = 0xeef7ff69;
+const FROST_GRADIENT_END: u32 = 0xeef4fa43;
+
+/// Chrome base layer. The HTML mock paints `#edfafc55` over the blurred
+/// desktop. Without compositor blur the chrome falls back to the solid
+/// colour that the mock uses for reduced transparency.
+pub(super) fn chrome_base(high_contrast: bool, blur: bool) -> Background {
     if high_contrast {
-        return None;
+        return rgb(0xffffff).into();
     }
-    // Without compositor blur the wash must stay opaque and readable.
-    let (top, bottom) = if blur { (172, 129) } else { (255, 255) };
-    Some((
-        rgba((mix(0xeef8fe, accent, 22) << 8) | top),
-        rgba((0xeef6fb << 8) | bottom),
-    ))
+    if blur {
+        return rgba(CHROME_BASE_BLUR).into();
+    }
+    rgb(CHROME_BASE_OPAQUE).into()
 }
 
-pub(super) fn wash(accent: u32, high_contrast: bool, blur: bool) -> Background {
-    let Some((top, bottom)) = wash_stops(accent, high_contrast, blur) else {
-        return rgb(0xffffff).into();
-    };
+/// Chrome accent wash. The mock mixes the accent at 14 percent and fades it
+/// out at 75 percent of the surface.
+pub(super) fn chrome_wash(accent: u32) -> Background {
     linear_gradient(
         135.,
-        linear_color_stop(top, 0.),
-        linear_color_stop(bottom, 1.),
+        linear_color_stop(rgba((accent << 8) | CHROME_WASH_ALPHA), 0.),
+        linear_color_stop(rgba(accent << 8), 0.75),
     )
 }
 
-/// Approximate the blurred menu backdrop with two tint samples.
-/// Opaque stops keep sharp terminal text out of the panel.
-fn frost_stops(
-    accent: u32,
-    high_contrast: bool,
-    reduce_transparency: bool,
-    backdrop: (u32, u32),
-) -> (u32, u32) {
+/// Solid fallback for the frost material. Accessibility modes use it.
+pub(super) fn frost_fallback(high_contrast: bool) -> Background {
     if high_contrast {
-        return (0xffffff, 0xffffff);
+        return rgb(0xffffff).into();
     }
-    if reduce_transparency {
-        return (0xf6f8fb, 0xf6f8fb);
-    }
-    let top = mix(backdrop.0, mix(0xeef7ff, accent, 8), 90);
-    let bottom = mix(backdrop.1, mix(0xeef4fa, accent, 4), 94);
-    (top, bottom)
+    rgb(0xf6f8fb).into()
 }
 
-pub(super) fn frost(
-    accent: u32,
-    high_contrast: bool,
-    reduce_transparency: bool,
-    backdrop: (u32, u32),
-) -> Background {
-    let (top, bottom) = frost_stops(accent, high_contrast, reduce_transparency, backdrop);
+/// Frost base layer of the modern menu. The panel paints it above the
+/// blurred backdrop, below the accent wash and gradient layers.
+pub(super) fn frost_base() -> Background {
+    rgba(FROST_BASE).into()
+}
+
+/// Accent wash of the frosted gradient. The mock paints the whole group at
+/// 56 percent, so the 14 percent accent wash keeps 8 percent.
+pub(super) fn frost_wash(accent: u32) -> Background {
     linear_gradient(
-        180.,
-        linear_color_stop(rgb(top), 0.),
-        linear_color_stop(rgb(bottom), 1.),
+        135.,
+        linear_color_stop(rgba((accent << 8) | FROST_WASH_ALPHA), 0.),
+        linear_color_stop(rgba(accent << 8), 0.76),
+    )
+}
+
+/// Frost gradient layer. The mock paints `#eef7ffbc` to `#eef4fa77` at the
+/// same 56 percent group opacity.
+pub(super) fn frost_gradient() -> Background {
+    linear_gradient(
+        145.,
+        linear_color_stop(rgba(FROST_GRADIENT_START), 0.),
+        linear_color_stop(rgba(FROST_GRADIENT_END), 1.),
     )
 }
 
@@ -277,42 +283,14 @@ impl Workspace {
         command: Command,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let bounds = Rc::new(Cell::new(Bounds::default()));
-        let capture = bounds.clone();
-        let panel = command == Command::Panel;
-        let strength = if panel { PANEL_STRENGTH } else { 1. };
-        let mut base = base
-            .child(
-                canvas(move |b, _, _| capture.set(b), |_, _, _, _| {})
-                    .absolute()
-                    .inset_0(),
-            )
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |view, event: &MouseDownEvent, window, cx| {
-                    let motion = &mut view.motion;
-                    motion.bounds = bounds.get();
-                    if motion.pressed != Some(command) {
-                        motion.current = Light::default();
-                    }
-                    motion.pressed = Some(command);
-                    motion.pressed_at = Some(Instant::now());
-                    motion.transition(Light::contact(motion.bounds, event.position, strength));
-                    window.prevent_default();
-                    cx.stop_propagation();
-                    cx.notify();
-                }),
-            );
-        let press = self.motion.visual(command);
-        if panel {
-            if press.amount > 0. {
-                base = base.child(div().absolute().inset_0().rounded(px(PANEL)).bg(Rgba {
-                    a: 0.02 * press.amount / PANEL_STRENGTH,
-                    ..rgb(0)
-                }));
-            }
-            return base;
+        let base = self.pressure_face(base, command, cx);
+        if command == Command::Panel {
+            return match self.panel_shade(command) {
+                Some(shade) => base.child(shade),
+                None => base,
+            };
         }
+        let press = self.motion.visual(command);
         Ghost {
             accent: cx.global::<super::Theme>().accent,
             dark: self.dark_face(command),
@@ -321,6 +299,53 @@ impl Workspace {
             press,
         }
         .ghost_face_projective(base)
+    }
+
+    /// Capture the face bounds and route presses. A panel adds its own shade
+    /// layer, so the shade can sit above the frosted material.
+    pub(super) fn pressure_face(
+        &self,
+        base: Stateful<Div>,
+        command: Command,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let bounds = Rc::new(Cell::new(Bounds::default()));
+        let capture = bounds.clone();
+        let panel = command == Command::Panel;
+        let strength = if panel { PANEL_STRENGTH } else { 1. };
+        base.child(
+            canvas(move |b, _, _| capture.set(b), |_, _, _, _| {})
+                .absolute()
+                .inset_0(),
+        )
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |view, event: &MouseDownEvent, window, cx| {
+                let motion = &mut view.motion;
+                motion.bounds = bounds.get();
+                if motion.pressed != Some(command) {
+                    motion.current = Light::default();
+                }
+                motion.pressed = Some(command);
+                motion.pressed_at = Some(Instant::now());
+                motion.transition(Light::contact(motion.bounds, event.position, strength));
+                window.prevent_default();
+                cx.stop_propagation();
+                cx.notify();
+            }),
+        )
+    }
+
+    /// The shade that marks a pressed panel.
+    pub(super) fn panel_shade(&self, command: Command) -> Option<Div> {
+        let press = self.motion.visual(command);
+        if press.amount == 0. {
+            return None;
+        }
+        Some(div().absolute().inset_0().rounded(px(PANEL)).bg(Rgba {
+            a: 0.02 * press.amount / PANEL_STRENGTH,
+            ..rgb(0)
+        }))
     }
 
     pub(super) fn project(&self, command: Command, face: Stateful<Div>) -> AnyElement {
@@ -378,33 +403,36 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{Bounds, Light, frost_stops, mix, point, px, rgba, size, wash_stops};
+    use super::{
+        Bounds, CHROME_BASE_BLUR, CHROME_BASE_OPAQUE, CHROME_WASH_ALPHA, FROST_BASE,
+        FROST_GRADIENT_END, FROST_GRADIENT_START, FROST_WASH_ALPHA, Light, chrome_base,
+        chrome_wash, frost_base, frost_fallback, frost_gradient, frost_wash, linear_color_stop,
+        linear_gradient, mix, point, px, rgba, size,
+    };
 
-    #[test]
-    fn chrome_wash_matches_the_html_composite() {
-        let accent = 0x3584e4;
-        let (top, bottom) = wash_stops(accent, false, true).unwrap();
-        assert_eq!(top, rgba((mix(0xeef8fe, accent, 22) << 8) | 172));
-        assert_eq!(bottom, rgba((0xeef6fb << 8) | 129));
+    fn alpha(colour: u32) -> f32 {
+        (colour & 255) as f32 / 255.
     }
 
-    #[test]
-    fn chrome_wash_stays_opaque_without_compositor_blur() {
-        let (top, bottom) = wash_stops(0x3584e4, false, false).unwrap();
-        assert_eq!(top.a, 1.);
-        assert_eq!(bottom.a, 1.);
-        assert!(wash_stops(0x3584e4, true, true).is_none());
+    fn assert_close(actual: f32, expected: f32) {
+        assert!(
+            (actual - expected).abs() < 0.002,
+            "expected {expected}, got {actual}"
+        );
     }
 
-    #[test]
-    fn frost_layers_the_menu_tint_over_the_backdrop_average() {
-        let accent = 0x3584e4;
-        let (top, bottom) = frost_stops(accent, false, false, (0x242424, 0x242424));
-        // The frost dominates the backdrop, so terminal text cannot bleed.
-        assert_eq!(top, mix(0x242424, mix(0xeef7ff, accent, 8), 90));
-        assert_eq!(bottom, mix(0x242424, mix(0xeef4fa, accent, 4), 94));
-        let darker = frost_stops(accent, false, false, (0x000000, 0x000000));
-        assert!((darker.0 >> 16) < (top >> 16));
+    fn solid_hex(background: super::Background) -> u32 {
+        let colour = background.as_solid().expect("solid background");
+        u32::from(super::Rgba::from(colour))
+    }
+
+    fn layer_over(top: u32, top_alpha: f32, bottom: u32) -> u32 {
+        let channel = |shift: u32| {
+            let top = ((top >> shift) & 255) as f32;
+            let bottom = ((bottom >> shift) & 255) as f32;
+            (top * top_alpha + bottom * (1. - top_alpha)).round() as u32
+        };
+        (channel(16) << 16) | (channel(8) << 8) | channel(0)
     }
 
     fn luminance(rgb: u32) -> f64 {
@@ -425,17 +453,96 @@ mod tests {
     }
 
     #[test]
-    fn chrome_ink_stays_legible_for_extreme_accents() {
-        // Black minimises the light wash and white maximises editor ink.
-        for (ink, paper) in [
-            (0x344351, mix(0xeef8fe, 0, 22)),
-            (0x344351, mix(0xffffff, 0, 15)),
-            (mix(0x172f42, 0xffffff, 25), 0xfffefc),
-            (0x344351, 0xdbe3e9),
-            (0x242424, 0xfaf9f6),
-        ] {
-            assert!(contrast(ink, paper) >= 4.5);
+    fn chrome_keeps_the_mock_layers_separate() {
+        let accent = 0x3584e4;
+        assert_eq!(solid_hex(chrome_base(false, true)), CHROME_BASE_BLUR);
+        assert_eq!(
+            solid_hex(chrome_base(false, false)),
+            (CHROME_BASE_OPAQUE << 8) | 0xff
+        );
+        assert_eq!(solid_hex(chrome_base(true, true)), 0xffffffff);
+        assert_close(alpha(CHROME_WASH_ALPHA), 0.14);
+        assert_eq!(
+            chrome_wash(accent),
+            linear_gradient(
+                135.,
+                linear_color_stop(rgba((accent << 8) | CHROME_WASH_ALPHA), 0.),
+                linear_color_stop(rgba(accent << 8), 0.75),
+            )
+        );
+    }
+
+    #[test]
+    fn blurred_chrome_stack_reaches_the_mock_opacity() {
+        let stack = |alphas: &[f32]| 1. - alphas.iter().fold(1., |a, &x| a * (1. - x));
+        // Top-left corner: every layer is at its start stop.
+        let top = stack(&[
+            alpha(CHROME_BASE_BLUR),
+            alpha(CHROME_WASH_ALPHA),
+            alpha(FROST_GRADIENT_START),
+            alpha(FROST_WASH_ALPHA),
+        ]);
+        assert!((0.67..=0.70).contains(&top), "top stack alpha {top}");
+        // Far corner: both washes have faded out, gradient is at its end stop.
+        let bottom = stack(&[alpha(CHROME_BASE_BLUR), alpha(FROST_GRADIENT_END)]);
+        assert!(
+            (0.50..=0.52).contains(&bottom),
+            "bottom stack alpha {bottom}"
+        );
+    }
+
+    #[test]
+    fn frost_keeps_the_mock_layers_separate() {
+        let accent = 0x3584e4;
+        assert_eq!(solid_hex(frost_base()), FROST_BASE);
+        assert_close(alpha(FROST_WASH_ALPHA), 0.14 * 0.56);
+        assert_close(alpha(FROST_GRADIENT_START), 188. / 255. * 0.56);
+        assert_close(alpha(FROST_GRADIENT_END), 119. / 255. * 0.56);
+        assert_eq!(
+            frost_wash(accent),
+            linear_gradient(
+                135.,
+                linear_color_stop(rgba((accent << 8) | FROST_WASH_ALPHA), 0.),
+                linear_color_stop(rgba(accent << 8), 0.76),
+            )
+        );
+        assert_eq!(
+            frost_gradient(),
+            linear_gradient(
+                145.,
+                linear_color_stop(rgba(FROST_GRADIENT_START), 0.),
+                linear_color_stop(rgba(FROST_GRADIENT_END), 1.),
+            )
+        );
+    }
+
+    #[test]
+    fn frost_keeps_menu_ink_legible_over_any_backdrop() {
+        // Panel text and row icon colours, as painted in the popup.
+        for ink in [0x0b1720, 0x374b5c] {
+            for backdrop in [0x000000, 0x242424, 0x808080, 0xffffff] {
+                for accent in [0x000000, 0x3584e4, 0xffffff] {
+                    // Layer order: base, accent wash, gradient, accent wash.
+                    // The final wash has faded out at the bottom corner.
+                    let base = layer_over(0xedf4f9, alpha(FROST_BASE), backdrop);
+                    let washed = layer_over(accent, alpha(CHROME_WASH_ALPHA), base);
+                    let top = layer_over(
+                        accent,
+                        alpha(FROST_WASH_ALPHA),
+                        layer_over(0xeef7ff, alpha(FROST_GRADIENT_START), washed),
+                    );
+                    let bottom = layer_over(0xeef4fa, alpha(FROST_GRADIENT_END), base);
+                    assert!(contrast(ink, top) >= 4.5, "top {top:06x}");
+                    assert!(contrast(ink, bottom) >= 4.5, "bottom {bottom:06x}");
+                }
+            }
         }
+    }
+
+    #[test]
+    fn frost_falls_back_to_solid_panels() {
+        assert_eq!(solid_hex(frost_fallback(true)), 0xffffffff);
+        assert_eq!(solid_hex(frost_fallback(false)), 0xf6f8fbff);
     }
 
     #[test]
@@ -449,25 +556,17 @@ mod tests {
             }
         }
     }
-    #[test]
-    fn frost_keeps_menu_ink_legible_over_any_backdrop() {
-        const INK: u32 = 0x344351;
-        for backdrop in [0x000000, 0x242424, 0x808080, 0xffffff] {
-            let (top, bottom) = frost_stops(0x3584e4, false, false, (backdrop, backdrop));
-            assert!(contrast(INK, top) >= 4.5, "top {top:06x}");
-            assert!(contrast(INK, bottom) >= 4.5, "bottom {bottom:06x}");
-        }
-    }
 
     #[test]
-    fn frost_falls_back_to_solid_panels() {
-        assert_eq!(
-            frost_stops(0x3584e4, true, false, (0x000000, 0xffffff)),
-            (0xffffff, 0xffffff)
-        );
-        assert_eq!(
-            frost_stops(0x3584e4, false, true, (0x000000, 0xffffff)),
-            (0xf6f8fb, 0xf6f8fb)
-        );
+    fn chrome_ink_stays_legible_for_extreme_accents() {
+        for (ink, paper) in [
+            (0x344351, mix(0xeef8fe, 0, 22)),
+            (0x344351, mix(0xffffff, 0, 15)),
+            (mix(0x172f42, 0xffffff, 25), 0xfffefc),
+            (0x344351, 0xdbe3e9),
+            (0x242424, 0xfaf9f6),
+        ] {
+            assert!(contrast(ink, paper) >= 4.5);
+        }
     }
 }
