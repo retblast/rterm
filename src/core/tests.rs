@@ -330,3 +330,39 @@ fn focus_reports_require_mode_1004() {
     vt.write(b"\x1b[?1004l").unwrap();
     assert!(vt.focus(true).unwrap().is_empty());
 }
+
+#[test]
+fn terminal_control_keys() {
+    let mut vt = terminal();
+    for (key, mods, expected) in [
+        ("tab", 0, &b"\t"[..]),
+        ("tab", 1, b"\x1b[Z"),
+        ("i", 2, b"\t"),
+        ("[", 2, b"\x1b"),
+        ("m", 2, b"\r"),
+        ("@", 2, b"\x00"),
+        ("^", 2, b"\x1e"),
+        ("_", 2, b"\x1f"),
+        ("?", 2, b"\x7f"),
+        ("space", 2, b"\x00"),
+        ("f6", 0, b"\x1b[17~"),
+        ("f10", 0, b"\x1b[21~"),
+    ] {
+        assert_eq!(
+            vt.key(key, "", mods).unwrap(),
+            expected,
+            "{key} modifiers {mods}"
+        );
+    }
+}
+
+#[test]
+fn kitty_keyboard_disambiguates_control_aliases() {
+    let mut vt = terminal();
+    vt.write(b"\x1b[>1u").unwrap();
+    assert_eq!(vt.key("i", "", 2).unwrap(), b"\x1b[105;5u");
+    assert_eq!(vt.key("m", "", 2).unwrap(), b"\x1b[109;5u");
+    assert_eq!(vt.key("[", "", 2).unwrap(), b"\x1b[91;5u");
+    vt.write(b"\x1b[<u").unwrap();
+    assert_eq!(vt.key("i", "", 2).unwrap(), b"\t");
+}

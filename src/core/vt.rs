@@ -204,6 +204,23 @@ impl Vt {
         } else {
             0
         };
+        // Linux GPUI omits the text of control keystrokes. These three keys
+        // are ambiguous in legacy terminals. Let Ghostty encode negotiated
+        // keyboard protocols first, then supply the missing legacy byte.
+        const CTRL: u8 = 1 << 1;
+        let legacy = match (mods, name) {
+            (CTRL, "i") => Some(b'\t'),
+            (CTRL, "m") => Some(b'\r'),
+            (CTRL, "[") => Some(0x1b),
+            _ => None,
+        };
+        let text = if legacy.is_some() {
+            ""
+        } else if text.is_empty() && mods & CTRL != 0 && name.len() == 1 {
+            name
+        } else {
+            text
+        };
         let name = CString::new(name)?;
         let mut out = vec![0; 128 + text.len() * 12];
         let n = unsafe {
@@ -220,6 +237,9 @@ impl Vt {
         };
         check(n <= out.len())?;
         out.truncate(n);
+        if out.is_empty() {
+            out.extend(legacy);
+        }
         Ok(out)
     }
 
