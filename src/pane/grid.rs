@@ -107,13 +107,13 @@ impl Pane {
         );
         let width = physical.0 as f32 / scale;
         let height = physical.1 as f32 / scale;
-        let pad = if b.size.width > px(400.) { 20. } else { 8. };
+        let pad = if b.size.width > px(400.) { 10. } else { 6. };
         let cols = (((f32::from(b.size.width) - 2. * pad) / width) as u16).clamp(2, 1024);
-        let rows = (((f32::from(b.size.height) - 32.) / height) as u16).clamp(1, 512);
+        let rows = (((f32::from(b.size.height) - 16.) / height) as u16).clamp(1, 512);
         let g = &self.geometry;
         let changed = (cols, rows, physical) != (g.cols, g.rows, g.physical);
         self.geometry = Geometry {
-            origin: b.origin + point(px(pad), px(16.)),
+            origin: b.origin + point(px(pad), px(8.)),
             width,
             height,
             cols,

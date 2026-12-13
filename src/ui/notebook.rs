@@ -4,11 +4,11 @@
 use super::{Axis, Command, Popup, Workspace, controls::Icon};
 use gpui_kit::{prelude::*, *};
 
-pub(super) const GUTTER: f32 = 11.;
-pub(super) const HEADER: f32 = 58.;
-pub(super) const STATUS: f32 = 40.;
+pub(super) const GUTTER: f32 = 5.;
+pub(super) const HEADER: f32 = 40.;
+pub(super) const STATUS: f32 = 24.;
 
-const TAB: f32 = 36.;
+const TAB: f32 = 32.;
 const GAP: f32 = 4.;
 const FOOT: f32 = 8.;
 const CORNER: f32 = 10.;
@@ -104,7 +104,7 @@ impl NotebookSurface {
             .min_h_0()
             .min_w_0()
             .overflow_hidden()
-            .rounded(px(14.))
+            .rounded(px(10.))
             .rounded_tl(px(0.))
             .bg(rgb(self.fill()))
             .shadow(vec![
@@ -286,7 +286,7 @@ impl Workspace {
                         self.tool(Command::New, "New terminal", Icon::Plus, cx)
                             .track_focus(&self.toolbar)
                             .ml(px(10.))
-                            .mb(px(3.)),
+                            .mb(px(1.)),
                     ),
                 );
         if layout.arrows {
@@ -299,7 +299,7 @@ impl Workspace {
                         Command::Cycle(backward),
                         self.tool(Command::Cycle(backward), name, icon, cx)
                             .ml(px(2.))
-                            .mb(px(3.)),
+                            .mb(px(1.)),
                     ),
                 );
             }
@@ -322,7 +322,7 @@ impl Workspace {
                         cx,
                     )
                     .when(split.is_some(), |d| d.bg(rgb(0xfffefc)))
-                    .mb(px(14.)),
+                    .mb(px(5.)),
                 ),
             )
             .child(
@@ -331,7 +331,7 @@ impl Workspace {
                     self.tool(Command::Show(Popup::Menu), "Menu", Icon::Menu, cx)
                         .aria_expanded(self.popup.is_some())
                         .ml(px(5.))
-                        .mb(px(14.)),
+                        .mb(px(5.)),
                 ),
             )
     }
