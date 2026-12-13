@@ -442,7 +442,7 @@ pub(super) fn keyboard_focus(control: Stateful<Div>, color: Rgba) -> Stateful<Di
     // A two-pixel ring and three-pixel gap around the one-pixel control edge.
     let outset = px(-6.);
     control
-        .focus_visible(|style| style.text_bg(FOCUS_MARK))
+        .focus(|style| style.text_bg(FOCUS_MARK))
         .child(
             canvas(
                 |_, _, _| (),
