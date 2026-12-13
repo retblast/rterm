@@ -44,6 +44,9 @@ impl Pty {
             .stderr(slave)
             .env("TERM", "xterm-256color")
             .env("COLORTERM", "truecolor")
+            // A non-interactive launcher can disable colour for its own logs.
+            // Let the interactive shell set its own policy for this PTY.
+            .env_remove("NO_COLOR")
             .env_remove("COLUMNS")
             .env_remove("LINES")
             .env_remove("TERM_PROGRAM")

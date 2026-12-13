@@ -114,6 +114,42 @@ fn wait(session: &Session, predicate: impl Fn(&Snapshot) -> bool) -> Arc<Snapsho
 }
 
 #[test]
+fn launcher_colour_policy_does_not_disable_the_interactive_terminal() {
+    let mut command = Command::new("bash");
+    command
+        .env_remove("BASH_ENV")
+        .env("NO_COLOR", "1")
+        .env("TERM", "dumb")
+        .args([
+            "--noprofile",
+            "--norc",
+            "-c",
+            r#"printf '%s/%s/%s' "$TERM" "$COLORTERM" "${NO_COLOR-unset}""#,
+        ]);
+    let session = Session::start(command, 80, 8).unwrap();
+    let frame = wait(&session, |s| s.exited);
+    assert_eq!(text(&frame).trim(), "xterm-256color/truecolor/unset");
+}
+
+#[test]
+fn curses_colours_survive_alternate_screen_and_pair_resets() {
+    let mut vt = terminal();
+    let mut frame = Snapshot::default();
+    vt.write(b"\x1b[?1049h\x1b[H\x1b[30m\x1b[46mA\x1b[7mB\x1b[0m")
+        .unwrap();
+    vt.write(b"\x1b[90mC\x1b[38;5;196;48;5;21mD\x1b[39;49mE")
+        .unwrap();
+    vt.update(&mut frame).unwrap();
+    let cells = &frame.lines[0];
+    assert_ne!(cells[0].fg, cells[0].bg);
+    assert_eq!(cells[0].fg, cells[1].bg);
+    assert_eq!(cells[0].bg, cells[1].fg);
+    assert_ne!(cells[2].fg, cells[0].fg);
+    assert_eq!((cells[3].fg, cells[3].bg), (0xff0000, 0x0000ff));
+    assert_eq!((cells[4].fg, cells[4].bg), (0xe4e4e0, 0x242424));
+}
+
+#[test]
 fn shell_resize_and_independent_sessions() {
     let a = shell(
         "test -t 0 && test -t 1 && test -t 2 && echo ready; read -r name; echo got-$name; stty size",
