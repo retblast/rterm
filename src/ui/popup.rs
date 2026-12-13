@@ -1,9 +1,12 @@
 use super::{
     Axis, Workspace,
-    controls::{Icon, mix, wash},
+    controls::{Icon, frost, frost_light, frost_shadow, mix},
     notebook::GUTTER,
 };
+use crate::core::{Cell, Snapshot};
+use crate::pane::Pane;
 use gpui_kit::{prelude::*, *};
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Target {
@@ -67,6 +70,61 @@ impl Row {
         self.separator = true;
         self
     }
+}
+
+/// Average the terminal colours behind a panel. The popup sits at the top
+/// right of the grid, so the right side of the visible cells feeds the
+/// frosted backdrop. Text contributes a small share, which reads as a blur
+/// instead of a flat sheet. The result never contains sharp glyphs.
+fn backdrop_averages(frame: Option<&Snapshot>) -> (u32, u32) {
+    const PAPER: u32 = 0x242424;
+    let Some(frame) = frame else {
+        return (PAPER, PAPER);
+    };
+    let rows = frame.lines.len();
+    if rows == 0 {
+        return (PAPER, PAPER);
+    }
+    let third = (rows / 3).max(1);
+    let top_end = third.min(rows);
+    let bottom_end = (third * 2).min(rows);
+    let top = average_rows(&frame.lines[..top_end]).unwrap_or(PAPER);
+    let bottom = average_rows(&frame.lines[top_end..bottom_end]).unwrap_or(top);
+    (top, bottom)
+}
+
+/// Average the right side of the given rows. Cells without text use their
+/// background. Text cells blend a little of the ink into the background.
+fn average_rows(rows: &[Arc<Vec<Cell>>]) -> Option<u32> {
+    let mut sums = [0u64; 3];
+    let mut count = 0u64;
+    for row in rows {
+        let cells = row.as_slice();
+        if cells.is_empty() {
+            continue;
+        }
+        // The panel covers the right side of the grid.
+        let start = cells.len() * 3 / 5;
+        for cell in &cells[start..] {
+            let colour = if cell.text.trim().is_empty() {
+                cell.bg
+            } else {
+                mix(cell.bg, cell.fg, 18)
+            };
+            sums[0] += u64::from((colour >> 16) & 255);
+            sums[1] += u64::from((colour >> 8) & 255);
+            sums[2] += u64::from(colour & 255);
+            count += 1;
+        }
+    }
+    if count == 0 {
+        return None;
+    }
+    Some(
+        ((((sums[0] / count) as u32) & 255) << 16)
+            | ((((sums[1] / count) as u32) & 255) << 8)
+            | (((sums[2] / count) as u32) & 255),
+    )
 }
 
 impl Workspace {
@@ -352,10 +410,30 @@ impl Workspace {
         }
     }
 
+    /// The pane that sits under the top right of the grid. A column split puts
+    /// the second pane on the right. A row split keeps the first pane on top.
+    fn backdrop_pane(&self) -> &Entity<Pane> {
+        if let Some(split) = self.splits.iter().find(|s| s.peer(self.active).is_some()) {
+            return if split.axis == Axis::Columns {
+                &self.tabs[split.second].pane
+            } else {
+                &self.tabs[split.first].pane
+            };
+        }
+        &self.tabs[self.active].pane
+    }
+
     pub(super) fn panel(&self, popup: Popup, window: &Window, cx: &Context<Self>) -> Div {
         let accent = cx.global::<super::Theme>().accent;
         let size = window.viewport_size();
         let width = (size.width - px(2. * GUTTER)).min(px(280.));
+        let backdrop = if self.high_contrast || self.reduce_transparency {
+            // Accessibility modes use a solid panel, so no backdrop is needed.
+            (0x242424, 0x242424)
+        } else {
+            let pane = self.backdrop_pane().read(cx);
+            backdrop_averages(pane.frame())
+        };
         let base = div()
             .id("panel")
             .key_context("RtermPopup")
@@ -366,8 +444,13 @@ impl Workspace {
             .max_h(size.height - px(super::HEADER + 6.))
             .p(px(8.))
             .rounded(px(16.))
-            .shadow_lg()
-            .bg(wash(accent, self.high_contrast, false))
+            .shadow(frost_shadow(self.high_contrast))
+            .bg(frost(
+                accent,
+                self.high_contrast,
+                self.reduce_transparency,
+                backdrop,
+            ))
             .track_focus(&self.popup_focus)
             .occlude()
             .role(if popup == Popup::Search {
@@ -382,6 +465,16 @@ impl Workspace {
                 Popup::Menu => "Menu",
             });
         let mut panel = self.pressure(base, Command::Panel, cx);
+        if !self.high_contrast {
+            panel = panel.child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, _| frost_light(window, bounds, 16.),
+                )
+                .absolute()
+                .inset_0(),
+            );
+        }
         if popup == Popup::Search {
             panel = panel.child(
                 super::controls::field(accent, self.high_contrast)
@@ -476,5 +569,80 @@ impl Workspace {
                 }),
             ))
             .child(self.project(Command::Panel, panel))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{backdrop_averages, mix};
+    use crate::core::{Cell, Snapshot};
+
+    use std::sync::Arc;
+
+    fn row(bg: u32, fg: u32, text: &str, count: usize) -> Arc<Vec<Cell>> {
+        Arc::new(
+            (0..count)
+                .map(|_| Cell {
+                    text: text.to_owned(),
+                    fg,
+                    bg,
+                    ..Default::default()
+                })
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn backdrop_average_reads_the_right_side_of_the_grid() {
+        // The left side of the row carries a different colour. The average
+        // must ignore it, because the panel covers the right side only.
+        let mut cells: Vec<Cell> = (0..10)
+            .map(|_| Cell {
+                text: " ".to_owned(),
+                fg: 0x00ff00,
+                bg: 0x00ff00,
+                ..Default::default()
+            })
+            .collect();
+        for cell in cells.iter_mut().skip(6) {
+            cell.bg = 0x202020;
+            cell.fg = 0xffffff;
+            cell.text = "x".to_owned();
+        }
+        let frame = Snapshot {
+            lines: vec![Arc::new(cells)],
+            ..Default::default()
+        };
+        let (top, bottom) = backdrop_averages(Some(&frame));
+        // Text cells keep a small share of the ink.
+        let expected = mix(0x202020, 0xffffff, 18);
+        assert_eq!(top, expected);
+        assert_eq!(bottom, expected);
+    }
+
+    #[test]
+    fn backdrop_average_separates_the_top_from_the_lower_rows() {
+        let frame = Snapshot {
+            lines: vec![
+                row(0x000000, 0x000000, " ", 10),
+                row(0x000000, 0x000000, " ", 10),
+                row(0x000000, 0x000000, " ", 10),
+                row(0x404040, 0x404040, " ", 10),
+                row(0x404040, 0x404040, " ", 10),
+                row(0x404040, 0x404040, " ", 10),
+            ],
+            ..Default::default()
+        };
+        let (top, bottom) = backdrop_averages(Some(&frame));
+        assert_eq!(top, 0x000000);
+        // The middle third contains one dark row and one grey row.
+        assert_eq!(bottom, 0x202020);
+    }
+
+    #[test]
+    fn backdrop_average_falls_back_to_the_terminal_paper() {
+        assert_eq!(backdrop_averages(None), (0x242424, 0x242424));
+        let empty = Snapshot::default();
+        assert_eq!(backdrop_averages(Some(&empty)), (0x242424, 0x242424));
     }
 }

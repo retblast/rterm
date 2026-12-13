@@ -63,16 +63,101 @@ pub(super) fn mix(base: u32, accent: u32, weight: u32) -> u32 {
     })
 }
 
-pub(super) fn wash(accent: u32, high_contrast: bool, blur: bool) -> Background {
+/// Chrome wash stops. The HTML mock layers a 14 percent accent wash over the
+/// frosted base, `#edfafc55`. These stops are that composite, so the native
+/// chrome keeps the same direction and opacity without a second layer.
+fn wash_stops(accent: u32, high_contrast: bool, blur: bool) -> Option<(Rgba, Rgba)> {
     if high_contrast {
-        return rgb(0xffffff).into();
+        return None;
     }
-    let tint = |rgb: u32| rgba((rgb << 8) | if blur { 230 } else { 255 });
+    // Without compositor blur the wash must stay opaque and readable.
+    let (top, bottom) = if blur { (172, 129) } else { (255, 255) };
+    Some((
+        rgba((mix(0xeef8fe, accent, 22) << 8) | top),
+        rgba((0xeef6fb << 8) | bottom),
+    ))
+}
+
+pub(super) fn wash(accent: u32, high_contrast: bool, blur: bool) -> Background {
+    let Some((top, bottom)) = wash_stops(accent, high_contrast, blur) else {
+        return rgb(0xffffff).into();
+    };
     linear_gradient(
         135.,
-        linear_color_stop(tint(mix(0xedf7ff, accent, 14)), 0.),
-        linear_color_stop(tint(mix(0xeaf1f6, accent, 4)), 1.),
+        linear_color_stop(top, 0.),
+        linear_color_stop(bottom, 1.),
     )
+}
+
+/// Approximate the blurred menu backdrop with two tint samples.
+/// Opaque stops keep sharp terminal text out of the panel.
+fn frost_stops(
+    accent: u32,
+    high_contrast: bool,
+    reduce_transparency: bool,
+    backdrop: (u32, u32),
+) -> (u32, u32) {
+    if high_contrast {
+        return (0xffffff, 0xffffff);
+    }
+    if reduce_transparency {
+        return (0xf6f8fb, 0xf6f8fb);
+    }
+    let top = mix(backdrop.0, mix(0xeef7ff, accent, 8), 90);
+    let bottom = mix(backdrop.1, mix(0xeef4fa, accent, 4), 94);
+    (top, bottom)
+}
+
+pub(super) fn frost(
+    accent: u32,
+    high_contrast: bool,
+    reduce_transparency: bool,
+    backdrop: (u32, u32),
+) -> Background {
+    let (top, bottom) = frost_stops(accent, high_contrast, reduce_transparency, backdrop);
+    linear_gradient(
+        180.,
+        linear_color_stop(rgb(top), 0.),
+        linear_color_stop(rgb(bottom), 1.),
+    )
+}
+
+/// Frost depth and rim. Meniscus uses two drop shadows, a white inner rim and
+/// a faint black hairline.
+pub(super) fn frost_shadow(high_contrast: bool) -> Vec<BoxShadow> {
+    let mut rim = BoxShadow::new(px(0.), px(0.), rgba(0xffffff99).into()).blur_radius(px(1.));
+    rim.inset = true;
+    let mut edge = if high_contrast {
+        BoxShadow::new(px(0.), px(0.), rgb(0x2e3436).into()).blur_radius(px(1.))
+    } else {
+        BoxShadow::new(px(0.), px(0.), rgba(0x0000001f).into()).blur_radius(px(1.))
+    };
+    edge.inset = true;
+    vec![
+        BoxShadow::new(px(0.), px(12.), rgba(0x00000033).into()).blur_radius(px(16.)),
+        BoxShadow::new(px(0.), px(2.), rgba(0x00000029).into()).blur_radius(px(3.)),
+        rim,
+        edge,
+    ]
+}
+
+/// Broad top-left light for a frost panel. The HTML mock keeps the wash at
+/// the upper left and fades it toward the lower right.
+pub(super) fn frost_light(window: &mut Window, bounds: Bounds<Pixels>, radius: f32) {
+    meniscus::paint_soft_light(
+        window,
+        bounds,
+        radius,
+        [0.15, 0.],
+        [
+            f32::from(bounds.size.width) * 0.6,
+            f32::from(bounds.size.height) * 0.6,
+        ],
+        Rgba {
+            a: 0.16,
+            ..rgb(0xffffff)
+        },
+    );
 }
 
 #[derive(Default, Clone, Copy)]
@@ -293,30 +378,63 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{Bounds, Light, mix, point, px, size};
+    use super::{Bounds, Light, frost_stops, mix, point, px, rgba, size, wash_stops};
+
+    #[test]
+    fn chrome_wash_matches_the_html_composite() {
+        let accent = 0x3584e4;
+        let (top, bottom) = wash_stops(accent, false, true).unwrap();
+        assert_eq!(top, rgba((mix(0xeef8fe, accent, 22) << 8) | 172));
+        assert_eq!(bottom, rgba((0xeef6fb << 8) | 129));
+    }
+
+    #[test]
+    fn chrome_wash_stays_opaque_without_compositor_blur() {
+        let (top, bottom) = wash_stops(0x3584e4, false, false).unwrap();
+        assert_eq!(top.a, 1.);
+        assert_eq!(bottom.a, 1.);
+        assert!(wash_stops(0x3584e4, true, true).is_none());
+    }
+
+    #[test]
+    fn frost_layers_the_menu_tint_over_the_backdrop_average() {
+        let accent = 0x3584e4;
+        let (top, bottom) = frost_stops(accent, false, false, (0x242424, 0x242424));
+        // The frost dominates the backdrop, so terminal text cannot bleed.
+        assert_eq!(top, mix(0x242424, mix(0xeef7ff, accent, 8), 90));
+        assert_eq!(bottom, mix(0x242424, mix(0xeef4fa, accent, 4), 94));
+        let darker = frost_stops(accent, false, false, (0x000000, 0x000000));
+        assert!((darker.0 >> 16) < (top >> 16));
+    }
+
+    fn luminance(rgb: u32) -> f64 {
+        let channel = |shift: u32| {
+            let c = f64::from((rgb >> shift) & 255) / 255.;
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
+    }
+
+    fn contrast(a: u32, b: u32) -> f64 {
+        let (a, b) = (luminance(a), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
 
     #[test]
     fn chrome_ink_stays_legible_for_extreme_accents() {
-        fn luminance(rgb: u32) -> f64 {
-            let channel = |shift: u32| {
-                let c = f64::from((rgb >> shift) & 255) / 255.;
-                if c <= 0.04045 {
-                    c / 12.92
-                } else {
-                    ((c + 0.055) / 1.055).powf(2.4)
-                }
-            };
-            0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
-        }
         // Black minimises the light wash and white maximises editor ink.
         for (ink, paper) in [
-            (0x344351, mix(mix(0xedf7ff, 0, 14), 0, 10)),
+            (0x344351, mix(0xeef8fe, 0, 22)),
             (0x344351, mix(0xffffff, 0, 15)),
             (mix(0x172f42, 0xffffff, 25), 0xfffefc),
             (0x344351, 0xdbe3e9),
             (0x242424, 0xfaf9f6),
         ] {
-            assert!((luminance(paper) + 0.05) / (luminance(ink) + 0.05) >= 4.5);
+            assert!(contrast(ink, paper) >= 4.5);
         }
     }
 
@@ -330,5 +448,26 @@ mod tests {
                 assert_eq!((light.x, light.y), (x * 0.3, y * 0.3));
             }
         }
+    }
+    #[test]
+    fn frost_keeps_menu_ink_legible_over_any_backdrop() {
+        const INK: u32 = 0x344351;
+        for backdrop in [0x000000, 0x242424, 0x808080, 0xffffff] {
+            let (top, bottom) = frost_stops(0x3584e4, false, false, (backdrop, backdrop));
+            assert!(contrast(INK, top) >= 4.5, "top {top:06x}");
+            assert!(contrast(INK, bottom) >= 4.5, "bottom {bottom:06x}");
+        }
+    }
+
+    #[test]
+    fn frost_falls_back_to_solid_panels() {
+        assert_eq!(
+            frost_stops(0x3584e4, true, false, (0x000000, 0xffffff)),
+            (0xffffff, 0xffffff)
+        );
+        assert_eq!(
+            frost_stops(0x3584e4, false, true, (0x000000, 0xffffff)),
+            (0xf6f8fb, 0xf6f8fb)
+        );
     }
 }

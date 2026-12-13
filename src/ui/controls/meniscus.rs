@@ -198,7 +198,7 @@ fn outline_path(
     path.build()
 }
 /// Paint one soft reflection clipped to the rounded face.
-fn paint_soft_light(
+pub(super) fn paint_soft_light(
     window: &mut Window,
     bounds: Bounds<Pixels>,
     radius: f32,
