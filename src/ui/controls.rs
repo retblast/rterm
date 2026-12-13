@@ -3,6 +3,36 @@ use super::{Command, Workspace};
 use gpui_kit::{prelude::*, *};
 use std::{cell::Cell, rc::Rc, time::Instant};
 
+mod meniscus;
+use meniscus::{DEPTH, Ghost, PANEL, PANEL_STRENGTH, PressVisual, STATE, TRACK, press_position};
+
+// Adapted from rshell's field builder. Search is focused whenever it is visible.
+pub(super) fn field(accent: u32, high_contrast: bool) -> Stateful<Div> {
+    let mut inset = BoxShadow::new(px(0.), px(1.), rgba(0x00000014).into()).blur_radius(px(2.));
+    inset.inset = true;
+    let focus = mix(0x254864, accent, 38);
+    div()
+        .id("search-field")
+        .relative()
+        .flex_shrink_0()
+        .rounded(px(11.))
+        .bg(rgb(if high_contrast { 0xffffff } else { 0xfffefc }))
+        .text_color(rgb(0x242424))
+        .border_1()
+        .border_color(rgb(focus))
+        .when(!high_contrast, |d| {
+            d.shadow(vec![
+                inset,
+                BoxShadow::new(px(0.), px(0.), rgba((accent << 8) | 56).into())
+                    .spread_radius(px(2.)),
+            ])
+        })
+        .on_mouse_down(MouseButton::Left, |_, w, cx| {
+            w.prevent_default();
+            cx.stop_propagation();
+        })
+}
+
 macro_rules! icons {
     ($($name:ident => $file:literal),*) => {
         #[derive(Clone, Copy)]
@@ -54,12 +84,10 @@ struct Light {
 
 impl Light {
     fn contact(bounds: Bounds<Pixels>, point: Point<Pixels>, strength: f32) -> Self {
-        let axis = |pos: Pixels, start: Pixels, length: Pixels| {
-            (2. * ((pos - start) / length.max(px(1.))) - 1.).clamp(-1., 1.)
-        };
+        let [x, y] = press_position(bounds, point);
         Self {
-            x: axis(point.x, bounds.left(), bounds.size.width) * strength,
-            y: axis(point.y, bounds.top(), bounds.size.height) * strength,
+            x: (x * 2. - 1.) * strength,
+            y: (y * 2. - 1.) * strength,
             depth: strength,
         }
     }
@@ -77,7 +105,7 @@ impl Light {
 pub(super) struct Motion {
     pub reduced: bool,
     pressed: Option<Command>,
-    hover: Option<(Command, Light)>,
+    pressed_at: Option<Instant>,
     bounds: Bounds<Pixels>,
     from: Light,
     target: Light,
@@ -86,6 +114,23 @@ pub(super) struct Motion {
 }
 
 impl Motion {
+    fn visual(&self, command: Command) -> PressVisual {
+        let Light { x, y, depth } = self.current;
+        if self.pressed != Some(command) || depth <= 0. {
+            return PressVisual::default();
+        }
+        let position = self.bounds.origin
+            + point(
+                self.bounds.size.width * (0.5 + 0.5 * x / depth),
+                self.bounds.size.height * (0.5 + 0.5 * y / depth),
+            );
+        PressVisual {
+            amount: depth,
+            position,
+            pressed_at: self.pressed_at,
+        }
+    }
+
     fn transition(&mut self, target: Light) {
         self.start = Some(Instant::now());
         self.from = self.current;
@@ -94,7 +139,7 @@ impl Motion {
 
     pub fn tick(&mut self, window: &Window) {
         let Some(start) = self.start else { return };
-        let duration = if self.target.depth > 0. { 0.090 } else { 0.160 };
+        let duration = if self.target.depth > 0. { TRACK } else { STATE }.as_secs_f32();
         let elapsed = if self.reduced {
             1.
         } else {
@@ -141,84 +186,58 @@ impl Workspace {
     ) -> Stateful<Div> {
         let bounds = Rc::new(Cell::new(Bounds::default()));
         let capture = bounds.clone();
-        let hover = bounds.clone();
         let panel = command == Command::Panel;
-        let strength = if panel { 0.3 } else { 1. };
+        let strength = if panel { PANEL_STRENGTH } else { 1. };
         let mut base = base
             .child(
                 canvas(move |b, _, _| capture.set(b), |_, _, _, _| {})
                     .absolute()
                     .inset_0(),
             )
-            .on_mouse_move(cx.listener(move |view, event: &MouseMoveEvent, _, cx| {
-                if event.pressed_button.is_none() && !panel && view.motion.target.depth == 0. {
-                    view.motion.hover =
-                        Some((command, Light::contact(hover.get(), event.position, 1.)));
-                    cx.notify();
-                }
-            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |view, event: &MouseDownEvent, window, cx| {
                     let motion = &mut view.motion;
                     motion.bounds = bounds.get();
+                    if motion.pressed != Some(command) {
+                        motion.current = Light::default();
+                    }
                     motion.pressed = Some(command);
+                    motion.pressed_at = Some(Instant::now());
                     motion.transition(Light::contact(motion.bounds, event.position, strength));
                     window.prevent_default();
                     cx.stop_propagation();
                     cx.notify();
                 }),
             );
-        if let Some((hovered, light)) = self.motion.hover
-            && hovered == command
-        {
-            let angle = 270. + light.y.atan2(light.x).to_degrees();
-            base = base.hover(move |d| {
-                d.bg(linear_gradient(
-                    angle,
-                    linear_color_stop(rgba(0xffffff50), 0.),
-                    linear_color_stop(rgba(0x91aac333), 1.),
-                ))
-            });
+        let press = self.motion.visual(command);
+        if panel {
+            if press.amount > 0. {
+                base = base.child(div().absolute().inset_0().rounded(px(PANEL)).bg(Rgba {
+                    a: 0.02 * press.amount / PANEL_STRENGTH,
+                    ..rgb(0)
+                }));
+            }
+            return base;
         }
-        if self.motion.pressed == Some(command) {
-            let light = self.motion.current;
-            let angle = 90. + light.y.atan2(light.x).to_degrees();
-            let white = rgba(0xffffff00 | (120. * light.depth) as u32);
-            let shade = rgba(0x253b4b00 | (24. * light.depth) as u32);
-            base = base.child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .rounded(px(if panel { 16. } else { 10. }))
-                    .bg(linear_gradient(
-                        angle,
-                        linear_color_stop(white, 0.),
-                        linear_color_stop(shade, 1.),
-                    )),
-            );
+        Ghost {
+            accent: cx.global::<super::Theme>().accent,
+            dark: matches!(command,Command::Select(i)|Command::Close(i) if i == self.active),
+            reduced: self.motion.reduced,
+            high_contrast: self.high_contrast,
+            press,
         }
-        base
+        .ghost_face_projective(base)
     }
 
     pub(super) fn project(&self, command: Command, face: Stateful<Div>) -> AnyElement {
-        let light = self.motion.current;
-        if self.motion.pressed != Some(command)
-            || self.motion.reduced
-            || self.high_contrast
-            || light.depth == 0.
-        {
+        let press = self.motion.visual(command);
+        if self.motion.reduced || self.high_contrast || press.amount == 0. {
             return face.into_any_element();
         }
-        // The sampled axes are normalized to [-1, 1] and include the panel strength.
         super::projection::Projected {
             child: face.into_any_element(),
-            transform: ProjectiveTransform {
-                perspective: px(180.),
-                recession: px(4. * light.depth),
-                rotate_x: Radians((-7. * light.y).to_radians()),
-                rotate_y: Radians((7. * light.x).to_radians()),
-            },
+            transform: press.transform(self.motion.bounds, DEPTH, 1.),
         }
         .into_any_element()
     }
@@ -243,17 +262,12 @@ impl Workspace {
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(10.))
             .role(Role::Button)
             .aria_label(label)
             .focusable()
             .tab_stop(true)
-            .focus_visible(move |style| {
-                style.shadow(vec![
-                    BoxShadow::new(px(0.), px(0.), rgb(ring).into()).spread_radius(px(2.)),
-                ])
-            })
             .on_click(cx.listener(move |view, _, window, cx| view.execute(command, window, cx)));
+        let base = meniscus::keyboard_focus(base, rgb(ring));
         self.pressure(base, command, cx).child(content)
     }
 
@@ -267,10 +281,6 @@ impl Workspace {
         self.button(command, label, icon.draw(16., 0x344351), cx)
             .size(px(30.))
             .flex_none()
-            .bg(rgba(0xffffff66))
-            .shadow(vec![
-                BoxShadow::new(px(0.), px(2.), rgba(0x253b4b1c).into()).blur_radius(px(5.)),
-            ])
     }
 }
 

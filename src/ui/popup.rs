@@ -337,20 +337,12 @@ impl Workspace {
         let mut panel = self.pressure(base, Command::Panel, cx);
         if popup == Popup::Search {
             panel = panel.child(
-                div()
+                super::controls::field(accent, self.high_contrast)
                     .flex()
                     .h(px(36.))
-                    .rounded(px(11.))
-                    .bg(rgb(0xfffefc))
-                    .border_2()
-                    .border_color(rgb(mix(0x254864, accent, 38)))
                     .items_center()
                     .gap(px(8.))
                     .px(px(10.))
-                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                    })
                     .child(Icon::Search.draw(16., 0x344351))
                     .child(div().min_w_0().truncate().text_ellipsis_start().child(
                         if self.query.is_empty() {
