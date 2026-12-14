@@ -45,6 +45,7 @@
             ./Cargo.lock
             ./build.rs
             ./assets
+            ./scripts/shell-integration
             ./src
             ./vendor
             ./docs/design/Lucide-LICENSE.txt
@@ -62,6 +63,8 @@
         runtimeDependencies = map lib.getLib libraries;
         nativeCheckInputs = [
           pkgs.bashInteractive
+          pkgs.fish
+          pkgs.zsh
           pkgs.dbus
           pkgs.coreutils
         ];
@@ -72,6 +75,7 @@
           export FONTCONFIG_FILE=${fonts}
         '';
         postInstall = ''
+          install -Dm644 -t "$out/share/rterm/shell-integration" scripts/shell-integration/rterm.{bash,fish,zsh}
           install -Dm644 docs/design/Lucide-LICENSE.txt "$out/share/licenses/rterm/Lucide-LICENSE.txt"
           install -Dm644 vendor/gpui-pre/LICENSE-APACHE "$out/share/licenses/rterm/GPUI-LICENSE"
           mkdir -p "$out/share/applications"
@@ -86,6 +90,7 @@
           Terminal=false
           EOF
           wrapProgram "$out/bin/rterm" \
+            --set RTERM_SHELL_INTEGRATION_DIR "$out/share/rterm/shell-integration" \
             --run 'if [[ -z "$FONTCONFIG_FILE" && ! -r /etc/fonts/fonts.conf ]]; then export FONTCONFIG_FILE=${fonts}; fi'
         '';
         meta.mainProgram = "rterm";

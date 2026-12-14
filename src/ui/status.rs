@@ -1,6 +1,6 @@
 //! The footer reports only the focused pane. Never read procfs during layout.
 use super::{Workspace, controls::Icon, notebook::STATUS};
-use crate::core::Snapshot;
+use crate::core::{CommandStatus, Snapshot};
 use gpui_kit::{prelude::*, *};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -10,25 +10,27 @@ pub(super) enum Field {
     Process,
     Memory,
     Pid,
+    Exit,
 }
 
 use Field::*;
 
-pub(super) const FIELDS: [(Field, &str, &str); 5] = [
+pub(super) const FIELDS: [(Field, &str, &str); 6] = [
     (Directory, "directory", "Show directory"),
     (Grid, "grid", "Grid dimensions"),
     (Process, "process", "Foreground process"),
     (Memory, "memory", "Process memory"),
     (Pid, "pid", "Process ID"),
+    (Exit, "exit", "Show command exit status"),
 ];
 
-pub(super) struct Status([bool; 5]);
+pub(super) struct Status([bool; 6]);
 
 impl Status {
     pub fn new() -> Self {
         Self::parse(
             &std::env::var("RTERM_STATUS")
-                .unwrap_or_else(|_| "directory,grid,process,memory".into()),
+                .unwrap_or_else(|_| "directory,grid,process,memory,exit".into()),
         )
     }
     fn parse(value: &str) -> Self {
@@ -46,6 +48,19 @@ impl Status {
             && let Some(row) = frame.lines.first()
         {
             info.push((Grid, format!("{} × {}", row.len(), frame.lines.len())));
+        }
+        if self.enabled(Exit) && width >= 375. {
+            let command = frame.command;
+            let text = match command.status {
+                CommandStatus::Running => Some("Running".to_string()),
+                CommandStatus::Success => Some(format!("Exit {}", command.exit_code.unwrap_or(0))),
+                CommandStatus::Failure => Some(format!("Exit {}", command.exit_code.unwrap_or(1))),
+                CommandStatus::Interrupted => Some("Interrupted".to_string()),
+                CommandStatus::Unknown | CommandStatus::Exited => None,
+            };
+            if let Some(text) = text {
+                info.push((Exit, text));
+            }
         }
         if let Some(proc) = &frame.foreground {
             if self.enabled(Process) && width >= 510. {
@@ -117,6 +132,25 @@ impl Workspace {
                             .child(Icon::Memory.draw(16., ink))
                             .child(text),
                     )
+                } else if field == Exit {
+                    let label = match frame.command.status {
+                        CommandStatus::Failure => {
+                            format!(
+                                "Command failed, exit code {}",
+                                frame.command.exit_code.unwrap_or(1)
+                            )
+                        }
+                        CommandStatus::Interrupted => "Command interrupted".into(),
+                        CommandStatus::Running => "Command running".into(),
+                        _ => text.clone(),
+                    };
+                    footer.child(
+                        div()
+                            .id("command-exit")
+                            .aria_label(label)
+                            .flex_none()
+                            .child(text),
+                    )
                 } else {
                     footer.child(div().flex_none().child(text))
                 };
@@ -129,6 +163,7 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::{Field::*, Snapshot, Status};
+    use crate::core::{CommandState, CommandStatus};
     #[test]
     fn memory_follows_the_grid_and_process_until_hidden() {
         let config = Status::parse("memory,grid,pid,process");
@@ -153,6 +188,40 @@ mod tests {
         );
         assert_eq!(config.trailing(&frame, 320.), [(Grid, "80 × 24".into())]);
     }
+    #[test]
+    fn exit_field_reports_the_focused_pane_command() {
+        let config = Status::parse("exit");
+        let shown = |status, exit_code| {
+            let frame = Snapshot {
+                command: CommandState {
+                    status,
+                    exit_code,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            config.trailing(&frame, 800.)
+        };
+        assert_eq!(
+            shown(CommandStatus::Failure, Some(101)),
+            [(Exit, "Exit 101".into())]
+        );
+        assert_eq!(
+            shown(CommandStatus::Success, Some(0)),
+            [(Exit, "Exit 0".into())]
+        );
+        assert_eq!(
+            shown(CommandStatus::Running, None),
+            [(Exit, "Running".into())]
+        );
+        assert_eq!(
+            shown(CommandStatus::Interrupted, Some(130)),
+            [(Exit, "Interrupted".into())]
+        );
+        assert!(shown(CommandStatus::Unknown, None).is_empty());
+        assert!(shown(CommandStatus::Exited, Some(1)).is_empty());
+    }
+
     #[test]
     fn status_overrides_are_independent() {
         let mut config = Status::parse("directory, pid,grid,bad");

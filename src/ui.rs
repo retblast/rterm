@@ -5,12 +5,12 @@ mod popup;
 mod projection;
 mod status;
 
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Instant};
 
 use gpui_kit::{prelude::*, *};
 
-use crate::{pane::Pane, theme::Theme};
-use controls::{Motion, chrome_base, chrome_wash, frost_gradient, frost_wash};
+use crate::{core::CommandStatus, pane::Pane, theme::Theme};
+use controls::{Motion, chrome_base, chrome_wash, error_wash, frost_gradient, frost_wash};
 use notebook::{GUTTER, HEADER, NotebookSurface, STATUS};
 use popup::{Command, Popup};
 
@@ -83,6 +83,10 @@ pub struct Workspace {
     reduce_transparency: bool,
     blurred: bool,
     status: status::Status,
+    error_wash: f32,
+    error_from: f32,
+    error_to: f32,
+    error_since: Option<Instant>,
 }
 
 pub fn workspace(cwd: PathBuf, window: &mut Window, cx: &mut Context<Workspace>) -> Workspace {
@@ -104,6 +108,10 @@ pub fn workspace(cwd: PathBuf, window: &mut Window, cx: &mut Context<Workspace>)
         reduce_transparency: false,
         blurred: false,
         status: status::Status::new(),
+        error_wash: 0.,
+        error_from: 0.,
+        error_to: 0.,
+        error_since: None,
     };
     view.open_tab(window, cx);
     let weak = cx.weak_entity();
@@ -165,6 +173,8 @@ impl Workspace {
                 pane.status(),
                 pane.exited(),
                 pane.frame().and_then(|f| f.foreground.clone()),
+                pane.frame()
+                    .map(|f| (f.command.status, f.command.exit_code, f.command.seq)),
             )
         };
         let mut last = get_metadata(pane.read(cx));
@@ -400,6 +410,34 @@ impl Render for Workspace {
         let width = f32::from(window.viewport_size().width);
         let footer = self.footer(width, cx);
         self.motion.tick(window);
+        // Error chrome follows the focused pane's own result. It derives
+        // from failure only and fades over 160 ms, or at once when motion
+        // is reduced. High contrast keeps the text cue and no wash.
+        let failed = !self.high_contrast
+            && self
+                .current()
+                .read(cx)
+                .frame()
+                .is_some_and(|frame| frame.command.status == CommandStatus::Failure);
+        let target = if failed { 1. } else { 0. };
+        if self.error_to != target {
+            self.error_from = self.error_wash;
+            self.error_to = target;
+            self.error_since = Some(Instant::now());
+        }
+        if let Some(started) = self.error_since {
+            let step = if self.motion.reduced {
+                1.
+            } else {
+                (started.elapsed().as_secs_f32() / 0.16).min(1.)
+            };
+            self.error_wash = self.error_from + (self.error_to - self.error_from) * step;
+            if step < 1. {
+                window.request_animation_frame();
+            } else {
+                self.error_since = None;
+            }
+        }
         div()
             .id("workspace")
             .aria_label("rterm")
@@ -431,6 +469,14 @@ impl Render for Workspace {
                     .absolute()
                     .inset_0()
                     .when(blur, |layer| layer.bg(frost_wash(accent))),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .when(self.error_wash > 0.01, |layer| {
+                        layer.bg(error_wash(self.error_wash))
+                    }),
             )
             .capture_key_down(cx.listener(Self::key))
             .on_modifiers_changed(cx.listener(|view, _, _, cx| {

@@ -368,3 +368,128 @@ fn kitty_keyboard_disambiguates_control_aliases() {
     vt.write(b"\x1b[<u").unwrap();
     assert_eq!(vt.key("i", "", 2).unwrap(), b"\t");
 }
+
+fn integration_path(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("scripts/shell-integration")
+        .join(name)
+}
+
+#[test]
+fn command_markers_publish_independent_per_session_state() {
+    // Split writes force the observer across reads. The silent exit 101
+    // is a failure even though nothing was printed about it.
+    let failed = shell(
+        r"printf '\033]13'; sleep 0.05; printf '3;C\a'; printf '\033]133;D;10'; sleep 0.05; printf '1\a'; sleep 2",
+    );
+    // An error message on stderr means nothing: the reported code is 0.
+    let ok = shell(
+        r"printf '\033]133;C\a'; echo a-problem-on-stderr >&2; printf '\033]133;D;0\a'; sleep 2",
+    );
+    let failed = wait(&failed, |s| s.command.status == CommandStatus::Failure);
+    let ok = wait(&ok, |s| s.command.status == CommandStatus::Success);
+    assert_ne!(failed.command.session, ok.command.session);
+    assert!(failed.command.session > 0 && ok.command.session > 0);
+    assert_eq!(failed.command.exit_code, Some(101));
+    assert_eq!(ok.command.exit_code, Some(0));
+    assert_eq!(failed.command.seq, 1);
+    assert_eq!(ok.command.seq, 1);
+}
+
+#[test]
+fn sourced_bash_hook_publishes_command_results() {
+    let mut command = Command::new("bash");
+    command
+        .args(["--noprofile", "--norc", "-i"])
+        .env_remove("BASH_ENV")
+        .env_remove("PROMPT_COMMAND")
+        .env("INPUTRC", "/dev/null")
+        .env("HISTFILE", "/dev/null")
+        .env("PS1", "ready> ");
+    let session = Session::start(command, 80, 8).unwrap();
+    wait(&session, |s| text(s).contains("ready>"));
+
+    // Without integration a failing command stays Unknown.
+    session.send(b"false\r".to_vec());
+    wait(&session, |s| text(s).matches("ready>").count() == 2);
+    assert_eq!(session.snapshot().command.status, CommandStatus::Unknown);
+
+    session.send(format!("source {}\r", integration_path("rterm.bash").display()).into_bytes());
+    wait(&session, |s| text(s).matches("ready>").count() == 3);
+
+    session.send(b"false\r".to_vec());
+    let failed = wait(&session, |s| s.command.status == CommandStatus::Failure);
+    assert_eq!(failed.command.exit_code, Some(1));
+
+    // A pipeline reports the last command's status.
+    let seq = failed.command.seq;
+    session.send(b"true | false\r".to_vec());
+    let piped = wait(&session, |s| {
+        s.command.seq > seq && s.command.status == CommandStatus::Failure
+    });
+    assert_eq!(piped.command.exit_code, Some(1));
+
+    // Stderr text alone never reads as failure.
+    let seq = piped.command.seq;
+    session.send(b"echo a-problem-on-stderr >&2; true\r".to_vec());
+    let ok = wait(&session, |s| {
+        s.command.seq > seq && s.command.status == CommandStatus::Success
+    });
+    assert_eq!(ok.command.exit_code, Some(0));
+
+    // A confirmed Ctrl+C interrupt differs from a plain exit 130.
+    let seq = ok.command.seq;
+    session.send(b"sleep 30\r".to_vec());
+    wait(&session, |s| {
+        s.command.seq > seq && s.command.status == CommandStatus::Running
+    });
+    session.key("c", None, true, false, false);
+    let interrupted = wait(&session, |s| s.command.status == CommandStatus::Interrupted);
+    assert_eq!(interrupted.command.exit_code, Some(130));
+
+    session.send(b"exit\r".to_vec());
+    let exited = wait(&session, |s| {
+        s.exited && s.command.status == CommandStatus::Exited
+    });
+    assert_eq!(exited.command.status, CommandStatus::Exited);
+}
+
+#[test]
+fn sourced_fish_hook_publishes_command_results() {
+    let mut command = Command::new("fish");
+    command.args(["--interactive", "--no-config"]);
+    let Ok(session) = Session::start(command, 80, 8) else {
+        return;
+    };
+    session.send(format!("source {}\r", integration_path("rterm.fish").display()).into_bytes());
+    session.send(b"false\r".to_vec());
+    let failed = wait(&session, |s| s.command.status == CommandStatus::Failure);
+    assert_eq!(failed.command.exit_code, Some(1));
+    let seq = failed.command.seq;
+    session.send(b"true\r".to_vec());
+    wait(&session, |s| {
+        s.command.seq > seq && s.command.status == CommandStatus::Success
+    });
+    session.send(b"exit\r".to_vec());
+    wait(&session, |s| s.exited);
+}
+
+#[test]
+fn sourced_zsh_hook_publishes_command_results() {
+    let mut command = Command::new("zsh");
+    command.args(["-f", "-i"]);
+    let Ok(session) = Session::start(command, 80, 8) else {
+        return;
+    };
+    session.send(format!("source {}\r", integration_path("rterm.zsh").display()).into_bytes());
+    session.send(b"false\r".to_vec());
+    let failed = wait(&session, |s| s.command.status == CommandStatus::Failure);
+    assert_eq!(failed.command.exit_code, Some(1));
+    let seq = failed.command.seq;
+    session.send(b"true\r".to_vec());
+    wait(&session, |s| {
+        s.command.seq > seq && s.command.status == CommandStatus::Success
+    });
+    session.send(b"exit\r".to_vec());
+    wait(&session, |s| s.exited);
+}

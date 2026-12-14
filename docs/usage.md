@@ -35,10 +35,10 @@ compositors use opaque chrome. The terminal grid stays opaque.
 ## Status strip
 
 Open Preferences to toggle the directory, grid dimensions, foreground
-process, memory and PID for this window. For defaults across launches,
-set `RTERM_STATUS` to a comma-separated list. It defaults to
-`directory,grid,process,memory`. Add `pid` to show the process ID.
-The strip hides less important fields on narrow windows.
+process, memory, PID and command exit status for this window. For
+defaults across launches, set `RTERM_STATUS` to a comma-separated list.
+It defaults to `directory,grid,process,memory,exit`. Add `pid` to show
+the process ID. The strip hides less important fields on narrow windows.
 
 The name, PID and resident memory (RSS) describe the foreground process
 group leader in the focused pane. At the prompt this is usually the
@@ -50,6 +50,35 @@ and after input. Unavailable values stay hidden.
 New shells receive `TERM=xterm-256color` and `COLORTERM=truecolor`.
 rterm clears the launcher's `NO_COLOR` for interactive sessions. Set
 it in your shell startup file if you prefer monochrome output.
+
+## Command status
+
+Each pane can show the last command result when the shell emits OSC 133
+prompt markers. rterm stores only the state, sequence number, duration
+and exit code. It never stores command text. The status strip shows
+`Running`, `Exit 0`, `Exit 101` or `Interrupted`. A known nonzero exit
+also tints the window chrome with a subtle vermilion wash. A Ctrl+C
+interrupt reads `Interrupted` only when the shell reports exit 130 for
+that same command. Screen output, colours and process names never
+create a result by themselves.
+
+Standard shell integrations that already emit OSC 133 also work.
+The Nix package sets `RTERM_SHELL_INTEGRATION_DIR` for its child shells.
+To opt in, source the file for your shell from that directory. For a
+development build, use the checkout's `scripts/shell-integration` directory.
+Use one integration at a time.
+
+```sh
+# Choose the line for the current shell.
+source "$RTERM_SHELL_INTEGRATION_DIR/rterm.bash"
+source "$RTERM_SHELL_INTEGRATION_DIR/rterm.zsh"
+source "$RTERM_SHELL_INTEGRATION_DIR/rterm.fish"
+```
+
+rterm does not edit your dotfiles. Without markers the status stays
+unknown and the chrome stays normal. Remote shells and multiplexers
+are separate cases: the markers must reach rterm unchanged, or the
+status stays unknown.
 
 ## Keyboard and mouse
 

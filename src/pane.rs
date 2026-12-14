@@ -1,7 +1,7 @@
 //! Embeddable terminal. All session work runs outside the GPUI executor.
 mod grid;
 mod ime;
-use crate::core::{Session, Snapshot};
+use crate::core::{CommandStatus, Session, Snapshot};
 use gpui_kit::{prelude::*, *};
 use grid::{Geometry, Position, Selection};
 use std::{path::PathBuf, sync::Arc};
@@ -293,6 +293,19 @@ impl Focusable for Pane {
 impl Render for Pane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let entity = cx.entity();
+        let label = match self.snapshot.as_deref().map(|frame| frame.command) {
+            Some(command) => match command.status {
+                CommandStatus::Failure => match command.exit_code {
+                    Some(code) => format!("Terminal, command failed, exit {code}"),
+                    None => "Terminal, command failed".into(),
+                },
+                CommandStatus::Running => "Terminal, command running".into(),
+                CommandStatus::Interrupted => "Terminal, command interrupted".into(),
+                CommandStatus::Exited => "Terminal, exited".into(),
+                CommandStatus::Unknown | CommandStatus::Success => "Terminal".into(),
+            },
+            None => "Terminal".into(),
+        };
         let mut grid = div()
             .id("terminal-grid")
             .key_context("RtermGrid")
@@ -300,7 +313,7 @@ impl Render for Pane {
             .overflow_hidden()
             .track_focus(&self.focus)
             .role(Role::Terminal)
-            .aria_label("Terminal")
+            .aria_label(label)
             .on_key_down(cx.listener(Self::key))
             .on_mouse_move(cx.listener(Self::motion))
             .on_scroll(cx.listener(Self::scroll));

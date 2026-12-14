@@ -210,13 +210,78 @@ def check_status():
         return min(pixel.split(b"\n", 3)[3]) > 150
 
     wait_for(preferences_visible, "mapped preferences")
-    key("-k", "End", "-k", "Up", "-k", "Return")
+    key("-k", "Home", *(["-k", "Down"] * 9), "-k", "Return")
     wait_for(lambda: 50 < ink(990) < before - 40, "hidden process memory")
     capture("preferences")
     reduced = ink(990)
     assert 50 < reduced < before - 40, "Process memory toggle did not shrink the status"
     key("-k", "Return", "-k", "Escape")
     wait_for(lambda: ink(990) > reduced + 40, "restored process memory")
+
+
+def command_state_session(home, _pid, pointer):
+    """Exercise OSC 133 through a real shell without relying on installed hooks."""
+    def shells(count):
+        wait_for(
+            lambda: (home / "pids").exists()
+            and len((home / "pids").read_text().splitlines()) == count,
+            f"{count} shell sessions",
+        )
+
+    def pixels(region):
+        return run("grim", "-g", region, "-t", "ppm", "-").split(b"\n", 3)[3]
+
+    def warmth():
+        # Clear strip between the tabs and tools, outside the text grid.
+        strip = pixels("500,10 60x6")
+        return statistics.mean(strip[::3]) - statistics.mean(strip[1::3])
+
+    def check_ink():
+        row = pixels(f"30,{GRID_Y} 490x20")
+        assert row.count(bytes([248, 42, 10])) > 8000, "Command state tinted the grid"
+
+    shells(1)
+    pointer.move(200, 180)
+    enter("paint")
+    wait_for(lambda: pixels(f"30,{GRID_Y} 1x1") == bytes([248, 42, 10]), "truecolour")
+    baseline = warmth()
+
+    def normal():
+        return abs(warmth() - baseline) < 2
+
+    def failed():
+        return warmth() > baseline + 5
+
+    enter("failprobe")
+    wait_for(failed, "error tint for exit 101")
+    capture("failed-command")
+    check_ink()
+    key("-d", "30", "echo")
+    assert failed(), "Typing cleared the last command result"
+    key("-M", "ctrl", "-k", "u")
+    shortcut("t")
+    shells(2)
+    wait_for(normal, "fresh tab")
+    key("-M", "ctrl", "-k", "Tab")
+    wait_for(failed, "restored failed tab")
+    check_ink()
+    shortcut("d")
+    shells(3)
+    wait_for(normal, "fresh split")
+    shortcut("j")
+    wait_for(failed, "restored failed pane")
+    capture("failed-pane")
+    enter("runprobe")
+    wait_for((home / "running").is_file, "running marker")
+    wait_for(normal, "cleared error on command start")
+    (home / "finish").touch()
+    wait_for((home / "finished").is_file, "command completion")
+    capture("successful-command")
+    assert normal(), "Success restored a stale error"
+    enter("failprobe")
+    wait_for(failed, "second failure")
+    enter("unknownprobe")
+    wait_for(normal, "missing status")
 
 
 def frost_session(home, _pid, pointer):
@@ -1048,6 +1113,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument(
+        "--command-state", action="store_true", help="check per-pane command status"
+    )
+    modes.add_argument(
         "--frost", action="store_true", help="check native popup blur and capture fallbacks"
     )
     modes.add_argument(
@@ -1078,11 +1146,33 @@ if __name__ == "__main__":
     ):
         if not shutil.which(tool):
             sys.exit(f"Missing {tool}. Use nix develop .#smoke.")
+    check = accept
+    if args.command_state:
+        check = command_state_session
+        BASHRC += r"""
+failprobe() {
+    printf '\e]133;C\a'
+    (exit 101)
+    printf '\e]133;D;%d\a\e]133;A\a' "$?"
+}
+runprobe() {
+    printf '\e]133;C\a'
+    touch "$HOME/running"
+    while [[ ! -e "$HOME/finish" ]]; do sleep .05; done
+    printf '\e]133;D;0\a\e]133;A\a'
+    touch "$HOME/finished"
+}
+unknownprobe() { printf '\e]133;C\a\e]133;D\a\e]133;A\a'; }
+"""
+    elif args.frost:
+        check = frost_session
+    elif args.keys:
+        check = keyboard_session
     with tempfile.TemporaryDirectory(prefix="rterm-") as directory:
         session(
             Path(directory),
             args.command or ["target/debug/rterm"],
             args.fish,
             args.ime,
-            frost_session if args.frost else keyboard_session if args.keys else accept,
+            check,
         )

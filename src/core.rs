@@ -1,8 +1,11 @@
 //! A session has one PTY owner. It publishes immutable snapshots and at
 //! most one pending change notification, independent of UI frame rate.
+mod command;
 mod pty;
 mod search;
 mod vt;
+
+pub use command::{CommandEvent, CommandEventKind, CommandState, CommandStatus};
 
 use pty::Pty;
 use std::{
@@ -11,7 +14,10 @@ use std::{
     io::{self, Read, Write},
     path::PathBuf,
     process::Command,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -51,6 +57,11 @@ pub struct Snapshot {
     pub busy: bool,
     pub foreground: Option<Process>,
     pub error: Option<String>,
+    /// Latest command lifecycle state for this session.
+    pub command: CommandState,
+    /// Recent lifecycle transitions, oldest first. Bounded; never holds
+    /// command text.
+    pub command_events: Arc<[CommandEvent]>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -128,15 +139,23 @@ impl Session {
         let (notify, changed) = async_channel::bounded(1);
         let latest = Shared::default();
         let queue = Arc::new(Mutex::new(Queue::default()));
+        static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
+        let observer = command::Observer::new(NEXT_SESSION.fetch_add(1, Ordering::Relaxed));
+        let frame = Snapshot {
+            command: observer.state(),
+            ..Default::default()
+        };
         let worker = Worker {
             size,
             reader,
             notify,
             latest: latest.clone(),
             queue: queue.clone(),
-            frame: Snapshot::default(),
+            frame,
             pending: VecDeque::new(),
             search: search::Search::default(),
+            observer,
+            command_events: VecDeque::new(),
         };
         thread::Builder::new()
             .name("rterm-pty".into())
@@ -244,9 +263,29 @@ struct Worker {
     frame: Snapshot,
     pending: VecDeque<u8>,
     search: search::Search,
+    observer: command::Observer,
+    command_events: VecDeque<CommandEvent>,
 }
 
 impl Worker {
+    /// Fold observed transitions into the frame. Events stay in a bounded
+    /// ring in the snapshot so coalesced frames cannot drop rapid
+    /// start/finish pairs.
+    fn observe(&mut self, events: Vec<CommandEvent>) {
+        if events.is_empty() {
+            return;
+        }
+        for event in events {
+            self.command_events.push_back(event);
+            while self.command_events.len() > 64 {
+                self.command_events.pop_front();
+            }
+        }
+        self.frame.command = self.observer.state();
+        self.frame.command_events =
+            Arc::from(self.command_events.iter().copied().collect::<Vec<_>>());
+    }
+
     fn publish(&self) {
         let frame = Arc::new(self.frame.clone());
         let old = std::mem::replace(
@@ -265,6 +304,9 @@ impl Worker {
         self.frame.busy = false;
         self.frame.foreground = None;
         self.frame.cursor = None;
+        if let Some(event) = self.observer.mark_exited(Instant::now()) {
+            self.observe(vec![event]);
+        }
         self.publish();
     }
 
@@ -281,6 +323,7 @@ impl Worker {
             };
             queue.bytes -= input.bytes();
             drop(queue);
+            let interrupt = matches!(&input, Input::Key(name, _, mods) if name.eq_ignore_ascii_case("c") && mods & 2 != 0);
             match input {
                 Input::Resize(size) => {
                     if self.size != size {
@@ -317,6 +360,11 @@ impl Worker {
                     if !bytes.is_empty() {
                         self.search.clear();
                         self.pending.extend(bytes);
+                        // Corroboration only. The byte still goes to the
+                        // foreground application unchanged.
+                        if interrupt {
+                            self.observer.note_interrupt();
+                        }
                         vt.scroll(0);
                         dirty = true;
                     }
@@ -432,6 +480,10 @@ impl Worker {
                             break;
                         }
                         Ok(n) => {
+                            // The observer reads the same bytes. The VT
+                            // still receives them unchanged below.
+                            let events = self.observer.feed(&buf[..n], Instant::now());
+                            self.observe(events);
                             self.pending.extend(vt.write(&buf[..n])?);
                             dirty = true;
                             if self.pending.len() >= 9 * 1024 * 1024 {
@@ -448,6 +500,9 @@ impl Worker {
                 }
             }
             if done {
+                if let Some(event) = self.observer.mark_exited(Instant::now()) {
+                    self.observe(vec![event]);
+                }
                 drop(pty);
                 return self.history(vt);
             }

@@ -84,6 +84,18 @@ pub(super) fn chrome_base(high_contrast: bool, blur: bool) -> Background {
     rgb(CHROME_BASE_OPAQUE).into()
 }
 
+/// Vermilion wash for a failed command in the focused pane. The strength
+/// scales the 14 percent start alpha; the wash fades out at 75 percent.
+/// Chrome colours stay immutable: this tints only the window frame layers.
+pub(super) fn error_wash(strength: f32) -> Background {
+    let alpha = (CHROME_WASH_ALPHA as f32 * strength.clamp(0., 1.)).round() as u32;
+    linear_gradient(
+        135.,
+        linear_color_stop(rgba((0xc23b22 << 8) | alpha), 0.),
+        linear_color_stop(rgba(0xc23b22 << 8), 0.75),
+    )
+}
+
 /// Chrome accent wash. The mock mixes the accent at 14 percent and fades it
 /// out at 75 percent of the surface.
 pub(super) fn chrome_wash(accent: u32) -> Background {
@@ -406,8 +418,8 @@ mod tests {
     use super::{
         Bounds, CHROME_BASE_BLUR, CHROME_BASE_OPAQUE, CHROME_WASH_ALPHA, FROST_BASE,
         FROST_GRADIENT_END, FROST_GRADIENT_START, FROST_WASH_ALPHA, Light, chrome_base,
-        chrome_wash, frost_base, frost_fallback, frost_gradient, frost_wash, linear_color_stop,
-        linear_gradient, mix, point, px, rgba, size,
+        chrome_wash, error_wash, frost_base, frost_fallback, frost_gradient, frost_wash,
+        linear_color_stop, linear_gradient, mix, point, px, rgba, size,
     };
 
     fn alpha(colour: u32) -> f32 {
@@ -488,6 +500,26 @@ mod tests {
         assert!(
             (0.50..=0.52).contains(&bottom),
             "bottom stack alpha {bottom}"
+        );
+    }
+
+    #[test]
+    fn command_error_wash_scales_and_fades() {
+        assert_eq!(
+            error_wash(1.),
+            linear_gradient(
+                135.,
+                linear_color_stop(rgba((0xc23b22 << 8) | CHROME_WASH_ALPHA), 0.),
+                linear_color_stop(rgba(0xc23b22 << 8), 0.75),
+            )
+        );
+        assert_eq!(
+            error_wash(0.),
+            linear_gradient(
+                135.,
+                linear_color_stop(rgba(0xc23b22 << 8), 0.),
+                linear_color_stop(rgba(0xc23b22 << 8), 0.75),
+            )
         );
     }
 
