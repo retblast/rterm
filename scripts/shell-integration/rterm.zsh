@@ -7,10 +7,9 @@
 # so existing precmd/preexec functions keep running. Nothing is printed
 # for an empty prompt refresh.
 
-_RTERM_ZSH_RUNNING=0
-
 if (( ! ${+_RTERM_ZSH_LOADED} )); then
     _RTERM_ZSH_LOADED=1
+    _RTERM_ZSH_RUNNING=0
 
     _rterm_zsh_precmd() {
         local rterm_result=$?
