@@ -219,6 +219,36 @@ def check_status():
     wait_for(lambda: ink(990) > reduced + 40, "restored process memory")
 
 
+def profile_session(home, _pid, _pointer):
+    """Check profile arguments and live directory inheritance across sessions."""
+    def records(count):
+        path = home / "launches"
+        def complete():
+            lines = path.read_text().splitlines() if path.exists() else []
+            return lines if len(lines) >= count else None
+
+        lines = wait_for(complete, f"{count} profile launches", 15)
+        assert len(lines) == count
+        assert len({line.split("|")[0] for line in lines}) == count
+        for i, line in enumerate(lines):
+            cwd = home / "work" if i == 0 else home / "live directory"
+            assert line.split("|")[1:] == [
+                str(cwd), "profile value", "3", "", "-x", "two words"
+            ], line
+        # The PTY worker samples /proc periodically while the child is idle.
+        time.sleep(1)
+
+    records(1)
+    shortcut("t")
+    records(2)
+    shortcut("d")
+    records(3)
+    capture("profile-split")
+    shortcut("n")
+    records(4)
+    capture("profile-window")
+
+
 def command_state_session(home, _pid, pointer):
     """Exercise OSC 133 through a real shell without relying on installed hooks."""
     def shells(count):
@@ -1087,6 +1117,29 @@ def session(home, command, fish, ime, check=accept):
     )
     if render_node:
         os.environ["WLR_RENDER_DRM_DEVICE"] = render_node
+    if check is profile_session:
+        (home / "live directory").mkdir()
+        program = home / "profile shell"
+        program.write_text(
+            f"#!{bash}\n"
+            + r"""
+printf '%s|%s|%s|%s|%s|%s|%s\n' "$$" "$PWD" "$PROFILE_VALUE" "$#" "$1" "$2" "$3" >> "$HOME/launches"
+cd "$HOME/live directory" || exit 1
+printf 'Profile ready\n'
+while read -r line; do printf '%s\n' "$line"; done
+"""
+        )
+        program.chmod(0o700)
+        config = home / ".config" / "rterm" / "config.toml"
+        config.parent.mkdir(parents=True)
+        config.write_text(f"""version = 1
+default_profile = "check"
+[profiles.check]
+program = {json.dumps(str(program))}
+args = ["", "-x", "two words"]
+[profiles.check.env]
+PROFILE_VALUE = "profile value"
+""")
     if check is command_state_session:
         helper = home / "fake-notify"
         helper.write_text(
@@ -1186,6 +1239,7 @@ echo focus
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--profile", action="store_true", help="check profile inheritance")
     modes.add_argument(
         "--command-state", action="store_true", help="check per-pane command status"
     )
@@ -1221,7 +1275,9 @@ if __name__ == "__main__":
         if not shutil.which(tool):
             sys.exit(f"Missing {tool}. Use nix develop .#smoke.")
     check = accept
-    if args.command_state:
+    if args.profile:
+        check = profile_session
+    elif args.command_state:
         check = command_state_session
         BASHRC += r"""
 failprobe() {

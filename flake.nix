@@ -47,6 +47,7 @@
             ./assets
             ./scripts/shell-integration
             ./src
+            ./tests
             ./vendor
             ./docs/design/Lucide-LICENSE.txt
           ];
@@ -124,6 +125,11 @@
             ]);
           buildInputs = libraries;
           LD_LIBRARY_PATH = lib.makeLibraryPath libraries;
+          # The stdenv bash is built without interactive prompt decoding.
+          # Shell-integration tests need the real interactive build.
+          shellHook = ''
+            export PATH=${pkgs.bashInteractive}/bin:$PATH
+          '';
         };
         smoke = pkgs.mkShell {
           RTERM_TEST_FONTS = "${pkgs.dejavu_fonts}:${pkgs.cantarell-fonts}";

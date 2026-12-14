@@ -1,10 +1,16 @@
 //! Embeddable terminal. All session work runs outside the GPUI executor.
 mod grid;
 mod ime;
-use crate::core::{CommandStatus, Direction, Session, Snapshot};
+use crate::{
+    core::{CommandStatus, Direction, Session, Snapshot},
+    launch::{LaunchSpec, ResolveContext, ResolvedLaunch},
+};
 use gpui_kit::{prelude::*, *};
 use grid::{Geometry, Position, Selection};
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 // Kit dispatches root actions before key-down listeners. Suppress only those
 // bindings where the pane or a popup owns the keys, including embedded panes.
@@ -17,9 +23,12 @@ pub struct Pane {
     session: Option<Session>,
     snapshot: Option<Arc<Snapshot>>,
     directory: PathBuf,
+    launch: Option<ResolvedLaunch>,
+    spec: LaunchSpec,
     error: Option<String>,
     font: Font,
     font_size: i32,
+    base_font_size: i32,
     geometry: Geometry,
     bounds: Option<Bounds<Pixels>>,
     selection: Option<Selection>,
@@ -30,7 +39,7 @@ pub struct Pane {
 }
 
 impl Pane {
-    pub fn new(cwd: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(spec: LaunchSpec, window: &mut Window, cx: &mut Context<Self>) -> Self {
         if !cx.has_global::<TerminalBindings>() {
             cx.bind_keys([
                 KeyBinding::new("tab", NoAction {}, Some("RtermGrid || RtermPopup")),
@@ -39,19 +48,37 @@ impl Pane {
             ]);
             cx.set_global(TerminalBindings);
         }
-        let directory = cwd.clone();
+        let directory = spec.cwd.clone().unwrap_or_default();
+        let base_font_size = spec
+            .font_size
+            .map(|size| size.round() as i32)
+            .unwrap_or(15)
+            .clamp(8, 42);
+        let font_alias = spec
+            .font_family
+            .clone()
+            .unwrap_or_else(|| crate::fonts::configured().grid.clone());
         let focus = cx.focus_handle();
         cx.on_focus(&focus, window, Self::focus_changed).detach();
         cx.on_blur(&focus, window, Self::focus_changed).detach();
         cx.observe_window_activation(window, Self::focus_changed)
             .detach();
-        let start = cx.background_spawn(async move { Session::spawn(cwd, 80, 24) });
+        let launch_spec = spec.clone();
+        let start = cx.background_spawn(async move {
+            let context = ResolveContext::from_process_env();
+            let launch = launch_spec
+                .resolve(&context)
+                .map_err(|error| error.to_string())?;
+            let session = Session::spawn_command(launch.command(), 80, 24)
+                .map_err(|error| error.to_string())?;
+            Ok::<_, String>((session, launch))
+        });
         cx.spawn(async move |this, cx| {
-            let session = match start.await {
-                Ok(session) => session,
+            let (session, launch) = match start.await {
+                Ok(started) => started,
                 Err(error) => {
                     let _ = this.update(cx, |pane, cx| {
-                        pane.error = Some(error.to_string());
+                        pane.error = Some(error);
                         cx.notify()
                     });
                     return;
@@ -62,6 +89,8 @@ impl Pane {
                 .update(cx, |pane, cx| {
                     pane.geometry.resize(&session);
                     pane.snapshot = Some(session.snapshot());
+                    pane.directory = launch.cwd.clone();
+                    pane.launch = Some(launch);
                     pane.session = Some(session);
                     cx.notify()
                 })
@@ -88,9 +117,12 @@ impl Pane {
             session: None,
             snapshot: None,
             directory,
+            launch: None,
+            spec,
             error: None,
-            font: font(crate::fonts::configured().grid.clone()),
-            font_size: 15,
+            font: font(crate::fonts::resolve(&font_alias)),
+            font_size: base_font_size,
+            base_font_size,
             geometry: Geometry::default(),
             bounds: None,
             selection: None,
@@ -169,11 +201,20 @@ impl Pane {
     }
     pub fn zoom(&mut self, delta: i32, cx: &mut Context<Self>) {
         self.font_size = if delta == 0 {
-            15
+            self.base_font_size
         } else {
             (self.font_size + delta).clamp(8, 42)
         };
         cx.notify()
+    }
+
+    /// Returns the launch specification for a new tab or split next to
+    /// this pane. A live directory replaces the stored launch directory.
+    pub fn new_tab_spec(&self, live_cwd: Option<&Path>) -> LaunchSpec {
+        match &self.launch {
+            Some(launch) => launch.new_tab_spec(live_cwd),
+            None => self.spec.inherit_for_new_tab(live_cwd),
+        }
     }
     pub fn search(&mut self, query: String, cx: &mut Context<Self>) {
         self.selection = None;
@@ -390,7 +431,7 @@ impl Render for Pane {
             return grid
                 .p_4()
                 .text_color(rgb(0xe4e4e0))
-                .child(format!("Could not start the shell. {err}"));
+                .child(format!("Could not start the terminal session. {err}"));
         }
         grid.child(
             canvas(

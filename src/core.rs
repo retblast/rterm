@@ -143,6 +143,13 @@ impl Session {
         Self::start(command, cols, rows)
     }
 
+    /// Start an explicit command in a new PTY. The command owns its
+    /// working directory and environment overrides. Call this on a
+    /// background executor.
+    pub fn spawn_command(command: Command, cols: u16, rows: u16) -> io::Result<Self> {
+        Self::start(command, cols, rows)
+    }
+
     fn start(command: Command, cols: u16, rows: u16) -> io::Result<Self> {
         let size = Size::new(cols, rows, 1, 1);
         let pty = Pty::spawn(command, size)?;

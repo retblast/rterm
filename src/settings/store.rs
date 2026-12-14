@@ -45,6 +45,21 @@ pub struct LoadedSettings {
     pub table: toml::Table,
 }
 
+impl LoadedSettings {
+    /// Defaults for a missing or unreadable config file.
+    ///
+    /// The table holds only `version = 1`. Callers use this when
+    /// the terminal must still start after a config error.
+    pub fn defaults() -> Self {
+        let mut table = toml::Table::new();
+        table.insert("version".to_owned(), toml::Value::Integer(SETTINGS_VERSION));
+        Self {
+            settings: Settings::default(),
+            table,
+        }
+    }
+}
+
 /// Resolves the default config path from the environment.
 ///
 /// Order: `RTERM_CONFIG`, then `$XDG_CONFIG_HOME/rterm/config.toml`
@@ -135,14 +150,7 @@ impl SettingsStore {
     pub fn load_file(&self) -> Result<LoadedSettings, SettingsError> {
         match fs::read_to_string(&self.path) {
             Ok(text) => loaded_from_text(&text, &self.path),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                let mut table = toml::Table::new();
-                table.insert("version".to_owned(), toml::Value::Integer(SETTINGS_VERSION));
-                Ok(LoadedSettings {
-                    settings: Settings::default(),
-                    table,
-                })
-            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(LoadedSettings::defaults()),
             Err(error) => Err(SettingsError::io(&self.path, &error)),
         }
     }

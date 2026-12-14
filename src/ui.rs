@@ -5,12 +5,13 @@ mod popup;
 mod projection;
 mod status;
 
-use std::{path::PathBuf, time::Instant};
+use std::time::Instant;
 
 use gpui_kit::{prelude::*, *};
 
 use crate::{
     core::{CommandEventKind, CommandState, CommandStatus},
+    launch::LaunchSpec,
     notify,
     pane::Pane,
     theme::Theme,
@@ -73,7 +74,7 @@ fn visible_tabs(splits: &[Split], active: usize) -> Vec<usize> {
 }
 
 pub struct Workspace {
-    cwd: PathBuf,
+    root: LaunchSpec,
     tabs: Vec<Tab>,
     active: usize,
     splits: Vec<Split>,
@@ -97,9 +98,9 @@ pub struct Workspace {
     error_since: Option<Instant>,
 }
 
-pub fn workspace(cwd: PathBuf, window: &mut Window, cx: &mut Context<Workspace>) -> Workspace {
+pub fn workspace(root: LaunchSpec, window: &mut Window, cx: &mut Context<Workspace>) -> Workspace {
     let mut view = Workspace {
-        cwd,
+        root,
         tabs: Vec::new(),
         active: 0,
         splits: Vec::new(),
@@ -205,12 +206,16 @@ impl Workspace {
 
     fn open_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.reveal = notebook::Reveal::default();
-        let cwd = self
+        let spec = self
             .tabs
             .get(self.active)
-            .map(|tab| tab.pane.read(cx).cwd())
-            .unwrap_or_else(|| self.cwd.clone());
-        let pane = cx.new(|cx| Pane::new(cwd, window, cx));
+            .map(|tab| {
+                let pane = tab.pane.read(cx);
+                let live = pane.cwd();
+                pane.new_tab_spec(live.is_dir().then_some(live.as_path()))
+            })
+            .unwrap_or_else(|| self.root.clone());
+        let pane = cx.new(|cx| Pane::new(spec, window, cx));
         let id = pane.entity_id();
         let focus = cx.on_focus(&pane.focus_handle(cx), window, move |view, _, cx| {
             if let Some(index) = view.tabs.iter().position(|tab| tab.pane.entity_id() == id)

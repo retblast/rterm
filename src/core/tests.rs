@@ -924,3 +924,28 @@ fn sourced_zsh_hook_publishes_command_results() {
     session.send(b"exit\r".to_vec());
     wait(&session, |s| s.exited);
 }
+
+#[test]
+fn explicit_spawn_keeps_literal_arguments_and_environment() {
+    let mut command = Command::new("/bin/sh");
+    command
+        .args([
+            "-c",
+            "printf '%s\\n' \"$RTERM_TEST_VALUE\" \"$@\"",
+            "sh",
+            "",
+            "-x",
+            "a b",
+            "héllo",
+        ])
+        .env("RTERM_TEST_VALUE", "value with spaces");
+    let session = Session::spawn_command(command, 80, 10).unwrap();
+    wait(&session, |s| text(s).contains("héllo"));
+    let frame = session.snapshot();
+    let output = text(&frame);
+    assert!(output.contains("value with spaces"), "{output}");
+    assert!(output.contains("-x"), "{output}");
+    assert!(output.contains("a b"), "{output}");
+    session.send(b"exit\r".to_vec());
+    wait(&session, |s| s.exited);
+}

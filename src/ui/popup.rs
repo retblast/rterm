@@ -260,7 +260,14 @@ impl Workspace {
         }
         match command {
             New => self.open_tab(window, cx),
-            NewWindow => crate::window::open(self.current().read(cx).cwd(), cx),
+            NewWindow => {
+                let spec = {
+                    let pane = self.current().read(cx);
+                    let live = pane.cwd();
+                    pane.new_tab_spec(live.is_dir().then_some(live.as_path()))
+                };
+                crate::window::open(spec, cx)
+            }
             Select(index) => self.active = index,
             Cycle(reverse) => {
                 self.active =

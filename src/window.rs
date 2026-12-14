@@ -1,8 +1,7 @@
-use crate::ui;
+use crate::{launch::LaunchSpec, ui};
 use gpui_kit::{prelude::*, *};
-use std::path::PathBuf;
 
-pub fn open(cwd: PathBuf, cx: &mut App) {
+pub fn open(spec: LaunchSpec, cx: &mut App) {
     let options = WindowOptions {
         app_id: Some("rterm".into()),
         titlebar: None,
@@ -17,7 +16,7 @@ pub fn open(cwd: PathBuf, cx: &mut App) {
     };
     if let Err(error) = gpui_kit::open_window(options, cx, move |window, cx| {
         window.set_window_title("rterm");
-        cx.new(|cx| ui::workspace(cwd, window, cx))
+        cx.new(|cx| ui::workspace(spec, window, cx))
     }) {
         eprintln!("Could not open terminal window: {error}");
         if cx.windows().is_empty() {
