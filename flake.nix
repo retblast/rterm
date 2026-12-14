@@ -62,6 +62,7 @@
         runtimeDependencies = map lib.getLib libraries;
         nativeCheckInputs = [
           pkgs.bashInteractive
+          pkgs.dbus
           pkgs.coreutils
         ];
         preCheck = ''
@@ -107,6 +108,7 @@
               rustc
               rustfmt
               clippy
+              dbus
               zig_0_16
               git
               fontconfig.bin

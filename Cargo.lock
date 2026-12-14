@@ -4618,7 +4618,9 @@ name = "rterm"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "async-io",
  "cc",
+ "futures-lite",
  "gpui-kit",
  "libc",
  "notify",
@@ -4627,6 +4629,7 @@ dependencies = [
  "toml 0.9.8",
  "wayland-client",
  "wayland-protocols",
+ "zbus 5.19.0",
 ]
 
 [[package]]

@@ -1,4 +1,6 @@
 //! Only chrome reads this provider. The VT owns its independent colour palette.
+mod appearance;
+
 use gpui_kit::{App, Global};
 use notify::{Event, RecursiveMode, Watcher};
 use std::{
@@ -142,9 +144,15 @@ pub fn install(cx: &mut App) {
         }
     })
     .detach();
-    let Some(dir) = directory() else { return };
+    // The bus consumer owns accent precedence: a valid Appearance1 snapshot
+    // wins while its owner is live, and the file watcher below stays live
+    // as the warm fallback whenever no valid snapshot is active.
+    let (fallback_tx, fallback_rx) = async_channel::bounded(1);
     let (tx, rx) = async_channel::bounded(1);
-    thread::spawn(move || watch(dir, tx));
+    appearance::start(fallback_rx, tx);
+    if let Some(dir) = directory() {
+        thread::spawn(move || watch(dir, fallback_tx));
+    }
     cx.spawn(async move |cx| {
         while let Ok(accent) = rx.recv().await {
             cx.update(|cx| {
