@@ -980,7 +980,7 @@ impl LaunchSpec {
                 "program is empty or contains a NUL byte",
             ));
         }
-        let search_entries = search_entries(ctx);
+        let search_entries = search_entries(ctx, &self.env);
         if !program_is_located(&program, &cwd, &search_entries) {
             return Err(LaunchError::MissingBinary { program });
         }
@@ -1082,7 +1082,21 @@ impl ResolveContext {
     }
 }
 
-fn search_entries(ctx: &ResolveContext) -> Vec<PathBuf> {
+/// Builds the search path for program lookup.
+///
+/// A `PATH` value in the launch environment wins over the inherited
+/// path. The inherited path is used only when the launch environment
+/// does not set `PATH`. An empty value still counts as an override:
+/// it leaves the search path empty instead of falling back.
+fn search_entries(ctx: &ResolveContext, env: &BTreeMap<OsString, OsString>) -> Vec<PathBuf> {
+    if let Some(search) = env.get(&OsString::from("PATH")) {
+        return split_search_path(search);
+    }
+    inherited_search_entries(ctx)
+}
+
+/// Builds the search path inherited from the caller process.
+fn inherited_search_entries(ctx: &ResolveContext) -> Vec<PathBuf> {
     if let Some(search) = &ctx.path_search {
         return split_search_path(search);
     }
@@ -1166,8 +1180,12 @@ fn program_is_located(program: &OsStr, cwd: &Path, search_entries: &[PathBuf]) -
     search_entries.iter().any(|entry| {
         let candidate = if entry.as_os_str().is_empty() {
             cwd.join(program)
-        } else {
+        } else if entry.is_absolute() {
             entry.join(program)
+        } else {
+            // A relative search entry belongs to the child working
+            // directory, not to the parent process directory.
+            cwd.join(entry).join(program)
         };
         is_executable_file(&candidate)
     })
@@ -2018,6 +2036,107 @@ mod tests {
             spec.resolve(&context).unwrap_err(),
             LaunchError::MissingBinary {
                 program: os("fake-shell")
+            }
+        );
+    }
+
+    #[test]
+    fn launch_env_path_overrides_the_inherited_search_path() {
+        let dir = TestDir::new("env-path-override");
+        let bin = dir.make_dir("bin");
+        dir.make_executable("bin/profile-shell");
+        let other = dir.make_dir("other");
+        dir.make_executable("other/inherited-shell");
+        let mut context = ctx(dir.path());
+        context.path_search = Some(other.into_os_string());
+        let path = BTreeMap::from([(OsString::from("PATH"), bin.clone().into_os_string())]);
+        let spec = LaunchSpec {
+            program: Some(os("profile-shell")),
+            env: path.clone(),
+            ..Default::default()
+        };
+        let resolved = spec.resolve(&context).unwrap();
+        assert_eq!(resolved.program, os("profile-shell"));
+        assert_eq!(
+            resolved.env.get(&OsString::from("PATH")).cloned(),
+            Some(bin.into_os_string())
+        );
+
+        // The inherited path stays out of the search when the launch
+        // environment sets PATH.
+        let inherited_only = LaunchSpec {
+            program: Some(os("inherited-shell")),
+            env: path,
+            ..Default::default()
+        };
+        assert_eq!(
+            inherited_only.resolve(&context).unwrap_err(),
+            LaunchError::MissingBinary {
+                program: os("inherited-shell")
+            }
+        );
+    }
+
+    #[test]
+    fn empty_launch_path_searches_only_the_child_directory() {
+        let dir = TestDir::new("empty-env-path");
+        let work = dir.make_dir("work");
+        dir.make_executable("work/local-shell");
+        let bin = dir.make_dir("bin");
+        dir.make_executable("bin/inherited-shell");
+        let mut context = ctx(dir.path());
+        context.path_search = Some(bin.into_os_string());
+        let path = BTreeMap::from([(OsString::from("PATH"), OsString::new())]);
+        let spec = LaunchSpec {
+            program: Some(os("local-shell")),
+            cwd: Some(work.clone()),
+            env: path.clone(),
+            ..Default::default()
+        };
+        let resolved = spec.resolve(&context).unwrap();
+        assert_eq!(resolved.cwd, dir.canonical("work"));
+        let inherited = LaunchSpec {
+            program: Some(os("inherited-shell")),
+            cwd: Some(work),
+            env: path,
+            ..Default::default()
+        };
+        assert_eq!(
+            inherited.resolve(&context).unwrap_err(),
+            LaunchError::MissingBinary {
+                program: os("inherited-shell")
+            }
+        );
+    }
+
+    #[test]
+    fn relative_launch_path_entries_use_the_child_directory() {
+        let dir = TestDir::new("relative-env-path");
+        let work = dir.make_dir("work");
+        dir.make_executable("work/tools/child-shell");
+        dir.make_executable("tools/parent-shell");
+        let mut context = ctx(dir.path());
+        context.path_search = Some(os("/nonexistent"));
+        let path = BTreeMap::from([(OsString::from("PATH"), os("tools"))]);
+        let spec = LaunchSpec {
+            program: Some(os("child-shell")),
+            cwd: Some(work.clone()),
+            env: path.clone(),
+            ..Default::default()
+        };
+        assert!(spec.resolve(&context).is_ok());
+        // A program that only exists beside the parent directory stays
+        // missing. The relative entry belongs to the child directory.
+        let parent_only = LaunchSpec {
+            program: Some(os("parent-shell")),
+            cwd: Some(work),
+            env: path,
+            ..Default::default()
+        };
+        assert_eq!(
+            parent_only.resolve(&context).unwrap_err(),
+            LaunchError::MissingBinary {
+                program: os("parent-shell")
             }
         );
     }
