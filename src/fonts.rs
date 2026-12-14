@@ -9,6 +9,7 @@ pub struct Fonts {
 }
 
 static FONTS: OnceLock<Fonts> = OnceLock::new();
+static FALLBACK: OnceLock<Fonts> = OnceLock::new();
 
 fn family(alias: &str) -> Option<String> {
     // A bare hyphen starts the point size in Fontconfig pattern syntax.
@@ -42,17 +43,24 @@ pub fn configure(settings: &FontSettings) {
 }
 
 pub fn configured() -> &'static Fonts {
-    FONTS.get_or_init(|| {
-        let resolve_env = |key, default: &str| {
-            let alias = std::env::var(key)
+    FONTS.get().unwrap_or_else(|| {
+        FALLBACK.get_or_init(|| Fonts {
+            ui: std::env::var("RTERM_UI_FONT")
                 .ok()
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| default.to_owned());
-            resolve(&alias)
-        };
-        Fonts {
-            ui: resolve_env("RTERM_UI_FONT", "system-ui"),
-            grid: resolve_env("RTERM_FONT", "monospace"),
-        }
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or_else(|| "system-ui".into()),
+            grid: std::env::var("RTERM_FONT")
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or_else(|| "monospace".into()),
+        })
     })
+}
+
+/// Returns true when the process resolved its fonts during startup.
+///
+/// A caller on the UI thread can use this to avoid another Fontconfig
+/// lookup. The pane resolver performs that lookup on its worker.
+pub fn is_configured() -> bool {
+    FONTS.get().is_some()
 }

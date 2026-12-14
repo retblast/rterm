@@ -2,8 +2,9 @@
 mod grid;
 mod ime;
 use crate::{
-    core::{CommandStatus, Direction, Session, Snapshot},
+    core::{CommandStatus, Direction, Palette, Session, SessionOptions, Snapshot},
     launch::{LaunchSpec, ResolveContext, ResolvedLaunch},
+    settings::{FONT_SIZE_MAX, FONT_SIZE_MIN},
 };
 use gpui_kit::{prelude::*, *};
 use grid::{Geometry, Position, Selection};
@@ -16,6 +17,43 @@ use std::{
 // bindings where the pane or a popup owns the keys, including embedded panes.
 struct TerminalBindings;
 impl Global for TerminalBindings {}
+
+/// The look of one pane when it starts.
+///
+/// The palette and the scrollback budgets belong to the session. A
+/// later settings change applies to the next session. It never
+/// truncates the history of a running session.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PanePreferences {
+    /// The session colours.
+    pub palette: Palette,
+    /// The maximum number of scrollback lines.
+    pub scrollback_lines: usize,
+    /// The maximum number of scrollback bytes.
+    pub scrollback_bytes: usize,
+    /// The terminal font size in points.
+    pub font_size: f32,
+    /// The global terminal font alias. The pane resolves it off-thread.
+    pub font_family: String,
+    /// Use the default directory when the directory of the pane no
+    /// longer exists. This keeps a new tab usable after the directory
+    /// of the source pane was removed.
+    pub directory_fallback: bool,
+}
+
+impl Default for PanePreferences {
+    fn default() -> Self {
+        let options = SessionOptions::default();
+        Self {
+            palette: options.palette,
+            scrollback_lines: options.scrollback_lines,
+            scrollback_bytes: options.scrollback_bytes,
+            font_size: 15.0,
+            font_family: "monospace".into(),
+            directory_fallback: false,
+        }
+    }
+}
 
 pub struct Pane {
     focus: FocusHandle,
@@ -39,7 +77,22 @@ pub struct Pane {
 }
 
 impl Pane {
+    fn clamp_font_size(size: f32) -> i32 {
+        (size.round() as i32).clamp(FONT_SIZE_MIN.round() as i32, FONT_SIZE_MAX.round() as i32)
+    }
+
+    /// Creates a pane with the built-in session preferences.
     pub fn new(spec: LaunchSpec, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::new_with_preferences(spec, PanePreferences::default(), window, cx)
+    }
+
+    /// Creates a pane with explicit session preferences.
+    pub fn new_with_preferences(
+        spec: LaunchSpec,
+        preferences: PanePreferences,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         if !cx.has_global::<TerminalBindings>() {
             cx.bind_keys([
                 KeyBinding::new("tab", NoAction {}, Some("RtermGrid || RtermPopup")),
@@ -49,32 +102,54 @@ impl Pane {
             cx.set_global(TerminalBindings);
         }
         let directory = spec.cwd.clone().unwrap_or_default();
-        let base_font_size = spec
-            .font_size
-            .map(|size| size.round() as i32)
-            .unwrap_or(15)
-            .clamp(8, 42);
-        let font_alias = spec
-            .font_family
-            .clone()
-            .unwrap_or_else(|| crate::fonts::configured().grid.clone());
+        let base_font_size = Self::clamp_font_size(spec.font_size.unwrap_or(preferences.font_size));
+        // The global font is already resolved. A profile may name a
+        // different family, which needs a Fontconfig lookup. That
+        // lookup runs on the background executor.
+        let font_alias = spec.font_family.clone();
+        let global_font_alias = preferences.font_family.clone();
+        let default_font = crate::fonts::configured().grid.clone();
         let focus = cx.focus_handle();
         cx.on_focus(&focus, window, Self::focus_changed).detach();
         cx.on_blur(&focus, window, Self::focus_changed).detach();
         cx.observe_window_activation(window, Self::focus_changed)
             .detach();
         let launch_spec = spec.clone();
-        let start = cx.background_spawn(async move {
-            let context = ResolveContext::from_process_env();
-            let launch = launch_spec
-                .resolve(&context)
-                .map_err(|error| error.to_string())?;
-            let session = Session::spawn_command(launch.command(), 80, 24)
-                .map_err(|error| error.to_string())?;
-            Ok::<_, String>((session, launch))
+        let options = SessionOptions {
+            palette: preferences.palette,
+            scrollback_lines: preferences.scrollback_lines,
+            scrollback_bytes: preferences.scrollback_bytes,
+        };
+        let directory_fallback = preferences.directory_fallback;
+        let start = cx.background_spawn({
+            let default_font = default_font.clone();
+            async move {
+                let context = ResolveContext::from_process_env();
+                let launch = match launch_spec.resolve(&context) {
+                    Ok(launch) => launch,
+                    Err(error) => {
+                        // The directory of a live pane may be gone. The
+                        // fallback starts in the default directory.
+                        let mut fallback = launch_spec.clone();
+                        fallback.cwd = None;
+                        match fallback.resolve(&context) {
+                            Ok(launch) if directory_fallback => launch,
+                            _ => return Err(error.to_string()),
+                        }
+                    }
+                };
+                let family = match &font_alias {
+                    Some(alias) => crate::fonts::resolve(alias),
+                    None if crate::fonts::is_configured() => default_font,
+                    None => crate::fonts::resolve(&global_font_alias),
+                };
+                let session = Session::spawn_command_with(launch.command(), 80, 24, &options)
+                    .map_err(|error| error.to_string())?;
+                Ok::<_, String>((session, launch, family))
+            }
         });
         cx.spawn(async move |this, cx| {
-            let (session, launch) = match start.await {
+            let (session, launch, family) = match start.await {
                 Ok(started) => started,
                 Err(error) => {
                     let _ = this.update(cx, |pane, cx| {
@@ -92,6 +167,7 @@ impl Pane {
                     pane.directory = launch.cwd.clone();
                     pane.launch = Some(launch);
                     pane.session = Some(session);
+                    pane.font = font(family);
                     cx.notify()
                 })
                 .is_err()
@@ -120,7 +196,7 @@ impl Pane {
             launch: None,
             spec,
             error: None,
-            font: font(crate::fonts::resolve(&font_alias)),
+            font: font(default_font.clone()),
             font_size: base_font_size,
             base_font_size,
             geometry: Geometry::default(),
@@ -203,8 +279,31 @@ impl Pane {
         self.font_size = if delta == 0 {
             self.base_font_size
         } else {
-            (self.font_size + delta).clamp(8, 42)
+            (self.font_size + delta)
+                .clamp(FONT_SIZE_MIN.round() as i32, FONT_SIZE_MAX.round() as i32)
         };
+        cx.notify()
+    }
+
+    /// Applies a stored font size to a running pane.
+    ///
+    /// The zoom offset stays. The zoom reset returns to this size.
+    pub fn set_font_size(&mut self, size: f32, cx: &mut Context<Self>) {
+        // A profile or launch override has a higher precedence than the
+        // global font size. It keeps its value when the global setting
+        // changes.
+        let overridden = self
+            .spec
+            .font_size
+            .or_else(|| self.launch.as_ref().and_then(|launch| launch.font_size));
+        if overridden.is_some() {
+            return;
+        }
+        let base = Self::clamp_font_size(size);
+        let offset = self.font_size - self.base_font_size;
+        self.base_font_size = base;
+        self.font_size =
+            (base + offset).clamp(FONT_SIZE_MIN.round() as i32, FONT_SIZE_MAX.round() as i32);
         cx.notify()
     }
 
@@ -447,5 +546,17 @@ impl Render for Pane {
             )
             .size_full(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Pane;
+
+    #[test]
+    fn pane_font_sizes_use_the_settings_limits() {
+        assert_eq!(Pane::clamp_font_size(5.9), 6);
+        assert_eq!(Pane::clamp_font_size(72.1), 72);
+        assert_eq!(Pane::clamp_font_size(15.4), 15);
     }
 }

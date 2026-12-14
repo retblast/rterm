@@ -27,15 +27,26 @@ pub(super) const FIELDS: [(Field, &str, &str); 6] = [
 pub(super) struct Status([bool; 6]);
 
 impl Status {
-    pub fn new() -> Self {
-        Self::parse(
-            &std::env::var("RTERM_STATUS")
-                .unwrap_or_else(|_| "directory,grid,process,memory,exit".into()),
-        )
+    /// Builds the status fields from the stored names.
+    ///
+    /// Unknown names are ignored. The order of the stored names does
+    /// not change the display order.
+    pub fn from_fields(fields: &[String]) -> Self {
+        Self(FIELDS.map(|(_, key, _)| fields.iter().any(|item| item.trim() == key)))
     }
+    /// Returns the enabled field names in display order.
+    pub fn fields(&self) -> Vec<String> {
+        FIELDS
+            .iter()
+            .filter(|(field, _, _)| self.enabled(*field))
+            .map(|(_, key, _)| (*key).to_owned())
+            .collect()
+    }
+    #[cfg(test)]
     fn parse(value: &str) -> Self {
         Self(FIELDS.map(|(_, key, _)| value.split(',').any(|item| item.trim() == key)))
     }
+    #[cfg(test)]
     pub fn toggle(&mut self, field: Field) {
         self.0[field as usize] ^= true;
     }
@@ -253,5 +264,18 @@ mod tests {
         config.toggle(Grid);
         assert!(config.enabled(Directory) && config.enabled(Pid) && config.enabled(Memory));
         assert!(!config.enabled(Grid) && !config.enabled(Process));
+    }
+
+    #[test]
+    fn the_stored_names_round_trip() {
+        let fields = vec!["grid".to_owned(), "memory".to_owned()];
+        let config = Status::from_fields(&fields);
+        assert!(config.enabled(Grid) && config.enabled(Memory));
+        assert!(!config.enabled(Directory));
+        // The display order comes from the field table.
+        assert_eq!(
+            config.fields(),
+            vec!["grid".to_owned(), "memory".to_owned()]
+        );
     }
 }

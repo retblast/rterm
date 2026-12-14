@@ -1,6 +1,6 @@
 //! This adapter never crosses the worker thread boundary. Each C call
 //! borrows its arguments synchronously. No Ghostty pointer enters a snapshot.
-use super::{Cell, Size, Snapshot};
+use super::{Cell, SessionOptions, Size, Snapshot, rgb_bytes};
 use std::{
     ffi::{CString, c_void},
     io,
@@ -35,6 +35,9 @@ struct Frame {
     x: u16,
     y: u16,
     style: u8,
+    foreground: u32,
+    background: u32,
+    cursor: u32,
     visible: bool,
     mouse: bool,
     full: bool,
@@ -56,6 +59,15 @@ struct RawCell {
 unsafe extern "C" {
     fn rt_new(cols: u16, rows: u16) -> Handle;
     fn rt_free(vt: Handle);
+    fn rt_configure(
+        vt: Handle,
+        foreground: *const u8,
+        background: *const u8,
+        cursor: *const u8,
+        palette: *const u8,
+        lines: usize,
+        bytes: usize,
+    ) -> bool;
     fn rt_resize(vt: Handle, cols: u16, rows: u16, width: u16, height: u16) -> bool;
     fn rt_scroll(vt: Handle, delta: i32);
     fn rt_scroll_to(vt: Handle, row: usize);
@@ -124,15 +136,50 @@ fn check(ok: bool) -> io::Result<()> {
 }
 
 impl Vt {
+    #[cfg(test)]
     pub fn new(size: Size) -> io::Result<Self> {
+        Self::with_options(size, &SessionOptions::default())
+    }
+
+    pub fn with_options(size: Size, options: &SessionOptions) -> io::Result<Self> {
         let handle = NonNull::new(unsafe { rt_new(size.cols, size.rows) })
             .ok_or_else(|| io::Error::other("could not allocate terminal"))?;
-        Ok(Self {
+        let terminal = Self {
             handle,
             size,
             replies: vec![0; 256 * 1024],
             tracked: Vec::new(),
             free: Vec::new(),
+        };
+        // The colours and the scrollback budgets belong to the session.
+        // They are set before any terminal output arrives.
+        if let Err(error) = terminal.configure(options) {
+            unsafe { rt_free(terminal.handle.as_ptr()) };
+            return Err(error);
+        }
+        Ok(terminal)
+    }
+
+    /// Applies the session colours and scrollback budgets.
+    fn configure(&self, options: &SessionOptions) -> io::Result<()> {
+        let palette = options.palette.to_256();
+        let mut foreground = [0u8; 3];
+        let mut background = [0u8; 3];
+        let mut cursor = [0u8; 3];
+        foreground.copy_from_slice(&rgb_bytes(options.palette.foreground));
+        background.copy_from_slice(&rgb_bytes(options.palette.background));
+        cursor.copy_from_slice(&rgb_bytes(options.palette.cursor));
+        let flat: Vec<u8> = palette.iter().flatten().copied().collect();
+        check(unsafe {
+            rt_configure(
+                self.handle.as_ptr(),
+                foreground.as_ptr(),
+                background.as_ptr(),
+                cursor.as_ptr(),
+                flat.as_ptr(),
+                options.scrollback_lines,
+                options.scrollback_bytes,
+            )
         })
     }
 
@@ -392,6 +439,9 @@ impl Vt {
         snapshot.mouse_tracking = frame.mouse;
         snapshot.alternate = frame.alternate;
         snapshot.cursor_style = frame.style;
+        snapshot.theme_foreground = frame.foreground;
+        snapshot.theme_background = frame.background;
+        snapshot.theme_cursor = frame.cursor;
         snapshot.cursor = frame
             .visible
             .then_some((frame.x as usize, frame.y as usize));

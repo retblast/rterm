@@ -51,6 +51,12 @@ pub struct Snapshot {
     pub lines: Vec<Arc<Vec<Cell>>>,
     pub cursor: Option<(usize, usize)>,
     pub cursor_style: u8,
+    /// Default text colour for this session.
+    pub theme_foreground: u32,
+    /// Default paper colour for this session.
+    pub theme_background: u32,
+    /// Cursor colour for this session.
+    pub theme_cursor: u32,
     pub mouse_tracking: bool,
     pub alternate: bool,
     pub title: String,
@@ -74,6 +80,97 @@ struct Size {
     rows: u16,
     width: u16,
     height: u16,
+}
+
+/// The colours of one terminal session.
+///
+/// The foreground, background and cursor colours set the default
+/// appearance. The 16 ANSI colours fill the first entries of the
+/// 256 colour table. The remaining entries keep the standard xterm
+/// cube and grey ramp.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Palette {
+    /// Default text colour as `0xRRGGBB`.
+    pub foreground: u32,
+    /// Default background colour as `0xRRGGBB`.
+    pub background: u32,
+    /// Default cursor colour as `0xRRGGBB`.
+    pub cursor: u32,
+    /// The 16 ANSI colours as `0xRRGGBB`.
+    pub ansi: [u32; 16],
+}
+
+impl Palette {
+    /// Returns the full 256 colour table as RGB triples.
+    pub fn to_256(&self) -> [[u8; 3]; 256] {
+        let mut table = [[0u8; 3]; 256];
+        for (slot, colour) in table.iter_mut().zip(self.ansi.iter()) {
+            *slot = rgb_bytes(*colour);
+        }
+        const LEVELS: [u8; 6] = [0, 95, 135, 175, 215, 255];
+        for index in 0..216usize {
+            let value = index as u8;
+            table[16 + index] = [
+                LEVELS[usize::from(value / 36)],
+                LEVELS[usize::from((value / 6) % 6)],
+                LEVELS[usize::from(value % 6)],
+            ];
+        }
+        for index in 0..24usize {
+            let level = 8 + 10 * index as u8;
+            table[232 + index] = [level, level, level];
+        }
+        table
+    }
+}
+
+/// Splits a `0xRRGGBB` colour into its three bytes.
+fn rgb_bytes(colour: u32) -> [u8; 3] {
+    [
+        ((colour >> 16) & 0xff) as u8,
+        ((colour >> 8) & 0xff) as u8,
+        (colour & 0xff) as u8,
+    ]
+}
+
+impl Default for Palette {
+    /// The dark palette that rterm used before the settings existed.
+    fn default() -> Self {
+        Self {
+            foreground: 0xe4e4e0,
+            background: 0x242424,
+            cursor: 0xe4e4e0,
+            ansi: [
+                0x3b4048, 0xe06c75, 0x98c379, 0xe5c07b, 0x61afef, 0xc678dd, 0x56b6c2, 0xabb2bf,
+                0x5c6370, 0xe06c75, 0x98c379, 0xe5c07b, 0x61afef, 0xc678dd, 0x56b6c2, 0xdfe3ea,
+            ],
+        }
+    }
+}
+
+/// The look of one terminal session.
+///
+/// The palette and the scrollback budgets are fixed when the session
+/// starts. A later settings change applies to the next session. It
+/// never truncates the history of a running session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SessionOptions {
+    /// The session colours.
+    pub palette: Palette,
+    /// The maximum number of scrollback lines.
+    pub scrollback_lines: usize,
+    /// The maximum number of scrollback bytes.
+    pub scrollback_bytes: usize,
+}
+
+impl Default for SessionOptions {
+    fn default() -> Self {
+        Self {
+            palette: Palette::default(),
+            scrollback_lines: 10_000,
+            scrollback_bytes: 32 * 1024 * 1024,
+        }
+    }
 }
 
 impl Size {
@@ -135,22 +232,57 @@ pub struct Session {
 impl Session {
     /// Start an interactive shell. Call this on a background executor.
     pub fn spawn(cwd: PathBuf, cols: u16, rows: u16) -> io::Result<Self> {
+        Self::spawn_with(cwd, cols, rows, &SessionOptions::default())
+    }
+
+    /// Start an interactive shell with explicit session options.
+    ///
+    /// The options fix the colours and the scrollback budgets for the
+    /// new session. Call this on a background executor.
+    pub fn spawn_with(
+        cwd: PathBuf,
+        cols: u16,
+        rows: u16,
+        options: &SessionOptions,
+    ) -> io::Result<Self> {
         let shell = env::var_os("SHELL")
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "/bin/sh".into());
         let mut command = Command::new(shell);
         command.current_dir(cwd);
-        Self::start(command, cols, rows)
+        Self::start_with(command, cols, rows, options)
     }
 
     /// Start an explicit command in a new PTY. The command owns its
     /// working directory and environment overrides. Call this on a
     /// background executor.
     pub fn spawn_command(command: Command, cols: u16, rows: u16) -> io::Result<Self> {
-        Self::start(command, cols, rows)
+        Self::spawn_command_with(command, cols, rows, &SessionOptions::default())
     }
 
+    /// Start an explicit command with explicit session options.
+    ///
+    /// Call this on a background executor.
+    pub fn spawn_command_with(
+        command: Command,
+        cols: u16,
+        rows: u16,
+        options: &SessionOptions,
+    ) -> io::Result<Self> {
+        Self::start_with(command, cols, rows, options)
+    }
+
+    #[cfg(test)]
     fn start(command: Command, cols: u16, rows: u16) -> io::Result<Self> {
+        Self::start_with(command, cols, rows, &SessionOptions::default())
+    }
+
+    fn start_with(
+        command: Command,
+        cols: u16,
+        rows: u16,
+        options: &SessionOptions,
+    ) -> io::Result<Self> {
         let size = Size::new(cols, rows, 1, 1);
         let pty = Pty::spawn(command, size)?;
         let (reader, wake) = pty::wake_pipe()?;
@@ -161,6 +293,9 @@ impl Session {
         let observer = command::Observer::new(NEXT_SESSION.fetch_add(1, Ordering::Relaxed));
         let frame = Snapshot {
             command: observer.state(),
+            theme_foreground: options.palette.foreground,
+            theme_background: options.palette.background,
+            theme_cursor: options.palette.cursor,
             ..Default::default()
         };
         let worker = Worker {
@@ -175,6 +310,7 @@ impl Session {
             observer,
             command_events: VecDeque::new(),
             history: history::History::default(),
+            options: *options,
         };
         thread::Builder::new()
             .name("rterm-pty".into())
@@ -307,6 +443,7 @@ struct Worker {
     observer: command::Observer,
     command_events: VecDeque<CommandEvent>,
     history: history::History,
+    options: SessionOptions,
 }
 
 impl Worker {
@@ -461,7 +598,7 @@ impl Worker {
     }
 
     fn drive(&mut self, mut pty: Pty) -> io::Result<()> {
-        let mut vt = Vt::new(self.size)?;
+        let mut vt = Vt::with_options(self.size, &self.options)?;
         self.frame.cwd = pty.cwd();
         let mut dirty = true;
         let mut next_frame = Instant::now();

@@ -1,9 +1,6 @@
 use super::*;
 use crate::core::Cell;
 
-const PAPER: u32 = 0x242424;
-const INK: u32 = 0xe4e4e0;
-
 #[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Position {
     pub row: usize,
@@ -167,6 +164,9 @@ impl Pane {
             })
         });
         let focused = self.focus.is_focused(w);
+        let foreground = frame.theme_foreground;
+        let background = frame.theme_background;
+        let cursor_color = frame.theme_cursor;
         w.with_content_mask(Some(ContentMask { bounds: b }), |w| {
             for (y, row) in frame.lines.iter().take(rows as usize).enumerate() {
                 let strip = self.geometry.bounds(0, y);
@@ -180,7 +180,7 @@ impl Pane {
                     let selected =
                         selection.is_some_and(|s| s.contains(Position { row: y, col: x }));
                     let (fg, bg) = if caret && focused && frame.cursor_style == 1 {
-                        (PAPER, INK)
+                        (background, cursor_color)
                     } else if selected {
                         (0xffffff, 0x435774)
                     } else {
@@ -203,22 +203,22 @@ impl Pane {
                         x = end;
                         continue;
                     }
-                    if bg != PAPER {
-                        w.paint_quad(fill(area, rgb(bg)));
-                    }
+                    w.paint_quad(fill(area, rgb(bg)));
                     if caret {
                         let mut shape = bounds;
                         match if focused { frame.cursor_style } else { 3 } {
                             0 => {
                                 shape.size.width = px(2.);
-                                w.paint_quad(fill(shape, rgb(INK)))
+                                w.paint_quad(fill(shape, rgb(cursor_color)))
                             }
                             2 => {
                                 shape.origin.y += px(height - 2.);
                                 shape.size.height = px(2.);
-                                w.paint_quad(fill(shape, rgb(INK)))
+                                w.paint_quad(fill(shape, rgb(cursor_color)))
                             }
-                            3 => w.paint_quad(outline(shape, rgb(INK), BorderStyle::Solid)),
+                            3 => {
+                                w.paint_quad(outline(shape, rgb(cursor_color), BorderStyle::Solid))
+                            }
                             _ => (),
                         }
                     }
@@ -272,7 +272,7 @@ impl Pane {
                     let run = TextRun {
                         len: self.preedit.len(),
                         font: self.font.clone(),
-                        color: rgb(INK).into(),
+                        color: rgb(foreground).into(),
                         background_color: None,
                         underline: Some(UnderlineStyle {
                             thickness: px(1.),
@@ -289,7 +289,7 @@ impl Pane {
                     let mut area = self.geometry.bounds(x, y);
                     area.size.width = line.width;
                     area.origin.x = area.origin.x.min(b.right() - line.width).max(b.left());
-                    w.paint_quad(fill(area, rgb(PAPER)));
+                    w.paint_quad(fill(area, rgb(background)));
                     let _ = line.paint(area.origin, px(height), TextAlign::Left, None, w, cx);
                 }
             }

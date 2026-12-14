@@ -218,6 +218,14 @@ pub(super) struct Motion {
 }
 
 impl Motion {
+    /// Builds the motion state with the stored motion preference.
+    pub fn with_reduced(reduced: bool) -> Self {
+        Self {
+            reduced,
+            ..Default::default()
+        }
+    }
+
     fn visual(&self, command: Command) -> PressVisual {
         let Light { x, y, depth } = self.current;
         if self.pressed != Some(command) || depth <= 0. {

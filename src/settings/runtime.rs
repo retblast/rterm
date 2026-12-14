@@ -26,7 +26,11 @@ use std::{
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, RwLock, mpsc},
+    sync::{
+        Arc, RwLock,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread::{self, JoinHandle},
     time::{Duration, Instant, SystemTime},
 };
@@ -45,13 +49,21 @@ const TICK: Duration = Duration::from_millis(50);
 pub enum SettingsChange {
     /// New effective settings. Environment overrides are applied.
     Updated(Settings),
-    /// A reload or write failed. Last good settings stay in force.
+    /// A file reload failed. Last good settings stay in force.
     Rejected(SettingsError),
 }
 
 struct Command {
     update: SettingsUpdate,
     reply: async_channel::Sender<Result<Settings, SettingsError>>,
+}
+
+/// State shared by the settings handle and its worker.
+#[derive(Clone)]
+struct SharedState {
+    current: Arc<RwLock<Settings>>,
+    last_error: Arc<RwLock<Option<SettingsError>>>,
+    stopped: Arc<AtomicBool>,
 }
 
 /// Handle to the settings worker.
@@ -65,8 +77,7 @@ pub struct SettingsHandle {
     // ends the worker loop.
     commands: Option<async_channel::Sender<Command>>,
     changes: Option<async_channel::Receiver<SettingsChange>>,
-    current: Arc<RwLock<Settings>>,
-    last_error: Arc<RwLock<Option<SettingsError>>>,
+    shared: SharedState,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -93,35 +104,29 @@ impl SettingsHandle {
 
     pub(crate) fn start_inner(store: SettingsStore, env: HashMap<String, String>) -> Self {
         let initial = Settings::default().with_env_overrides(&|name| env.get(name).cloned());
-        let current = Arc::new(RwLock::new(initial.clone()));
-        let last_error = Arc::new(RwLock::new(None));
+        let shared = SharedState {
+            current: Arc::new(RwLock::new(initial.clone())),
+            last_error: Arc::new(RwLock::new(None)),
+            stopped: Arc::new(AtomicBool::new(false)),
+        };
         let (commands, command_rx) = async_channel::bounded(64);
         let (changes, change_rx) = async_channel::bounded(128);
-        let worker_current = Arc::clone(&current);
-        let worker_error = Arc::clone(&last_error);
+        let worker_shared = shared.clone();
         let worker = thread::spawn(move || {
-            worker_loop(
-                store,
-                env,
-                initial,
-                command_rx,
-                changes,
-                worker_current,
-                worker_error,
-            );
+            worker_loop(store, env, initial, command_rx, changes, worker_shared);
         });
         Self {
             commands: Some(commands),
             changes: Some(change_rx),
-            current,
-            last_error,
+            shared,
             worker: Some(worker),
         }
     }
 
     /// Returns the last good effective settings.
     pub fn current(&self) -> Settings {
-        self.current
+        self.shared
+            .current
             .read()
             .unwrap_or_else(|p| p.into_inner())
             .clone()
@@ -129,10 +134,20 @@ impl SettingsHandle {
 
     /// Returns the last load or write error, if it is still unfixed.
     pub fn last_error(&self) -> Option<SettingsError> {
-        self.last_error
+        self.shared
+            .last_error
             .read()
             .unwrap_or_else(|p| p.into_inner())
             .clone()
+    }
+
+    /// Stops the worker without waiting for it.
+    ///
+    /// The change channel closes after the worker exits. This lets an
+    /// owner release a window without keeping the worker alive through
+    /// a pending change read.
+    pub fn stop(&self) {
+        self.shared.stopped.store(true, Ordering::Release);
     }
 
     /// Waits for the next change. Returns `None` when the worker stops.
@@ -151,8 +166,8 @@ impl SettingsHandle {
     /// Sends one update and waits for the worker reply.
     ///
     /// The reply is the effective settings after the write, with
-    /// environment overrides applied. A failed write replies
-    /// with the error and sends [`SettingsChange::Rejected`].
+    /// environment overrides applied. A failed write replies with the
+    /// error. The last good settings stay in force.
     pub async fn update(&self, update: SettingsUpdate) -> Result<Settings, SettingsError> {
         let (reply_tx, reply_rx) = async_channel::bounded(1);
         self.commands
@@ -192,6 +207,7 @@ impl SettingsHandle {
 
 impl Drop for SettingsHandle {
     fn drop(&mut self) {
+        self.stop();
         // Close both channel ends first. The worker then sees
         // the closed command channel on its next tick and
         // returns. A full change queue cannot block the join.
@@ -282,17 +298,27 @@ impl WorkerState {
         true
     }
 
+    /// Records an error and returns true when it is new.
+    fn record_error(
+        &mut self,
+        error: SettingsError,
+        last_error: &Arc<RwLock<Option<SettingsError>>>,
+    ) -> bool {
+        let is_new = self.reported_error.as_ref() != Some(&error);
+        *last_error.write().unwrap_or_else(|p| p.into_inner()) = Some(error.clone());
+        self.reported_error = Some(error);
+        is_new
+    }
+
     fn reject(
         &mut self,
         error: SettingsError,
         last_error: &Arc<RwLock<Option<SettingsError>>>,
         changes: &async_channel::Sender<SettingsChange>,
     ) -> bool {
-        *last_error.write().unwrap_or_else(|p| p.into_inner()) = Some(error.clone());
-        if self.reported_error.as_ref() == Some(&error) {
+        if !self.record_error(error.clone(), last_error) {
             return true;
         }
-        self.reported_error = Some(error.clone());
         changes.force_send(SettingsChange::Rejected(error)).is_ok()
     }
 }
@@ -303,9 +329,11 @@ fn worker_loop(
     initial: Settings,
     commands: async_channel::Receiver<Command>,
     changes: async_channel::Sender<SettingsChange>,
-    current: Arc<RwLock<Settings>>,
-    last_error: Arc<RwLock<Option<SettingsError>>>,
+    shared: SharedState,
 ) {
+    let current = shared.current;
+    let last_error = shared.last_error;
+    let stopped = shared.stopped;
     let env_lookup = move |name: &str| env.get(name).cloned();
     let (wake_tx, wake_rx) = mpsc::sync_channel::<()>(1);
     // Keep one sender alive so the wake channel never disconnects.
@@ -335,6 +363,9 @@ fn worker_loop(
     let mut reload_at: Option<Instant> = None;
 
     loop {
+        if stopped.load(Ordering::Acquire) {
+            return;
+        }
         // Commands first. A write updates the stamp below, so the
         // watcher reload after our own rename sees no change.
         let mut closed = false;
@@ -349,7 +380,12 @@ fn worker_loop(
                         }
                         Err(error) => {
                             let _ = command.reply.send_blocking(Err(error.clone()));
-                            state.reject(error.clone(), &last_error, &changes)
+                            // The caller receives the write error in the
+                            // update reply. Do not also report it as a
+                            // file reload failure.
+                            *last_error.write().unwrap_or_else(|p| p.into_inner()) =
+                                Some(error.clone());
+                            true
                         }
                     };
                     if !alive {

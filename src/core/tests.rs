@@ -117,6 +117,97 @@ fn wait(session: &Session, predicate: impl Fn(&Snapshot) -> bool) -> Arc<Snapsho
 }
 
 #[test]
+fn session_palette_sets_the_default_and_ansi_colours() {
+    let palette = Palette {
+        foreground: 0x112233,
+        background: 0x445566,
+        cursor: 0x778899,
+        ansi: [0xaabbcc; 16],
+    };
+    let options = SessionOptions {
+        palette,
+        scrollback_lines: 100,
+        scrollback_bytes: 4096,
+    };
+    let table = palette.to_256();
+    assert_eq!(table[16], [0, 0, 0]);
+    assert_eq!(table[231], [255, 255, 255]);
+    assert_eq!(table[232], [8, 8, 8]);
+    assert_eq!(table[255], [238, 238, 238]);
+    let mut vt = Vt::with_options(Size::new(24, 4, 1, 1), &options).unwrap();
+    let mut frame = Snapshot::default();
+    vt.write(b"\x1b[31mred\x1b[0m plain").unwrap();
+    vt.update(&mut frame).unwrap();
+    assert_eq!(frame.theme_foreground, 0x112233);
+    assert_eq!(frame.theme_background, 0x445566);
+    assert_eq!(frame.theme_cursor, 0x778899);
+    let row = &frame.lines[0];
+    // The ANSI red entry comes from the session palette.
+    assert_eq!(row[0].fg, 0xaabbcc);
+    // Plain text uses the default foreground and background.
+    assert_eq!(row[4].fg, 0x112233);
+    assert_eq!(row[4].bg, 0x445566);
+}
+
+#[test]
+fn scrollback_limits_follow_the_session_options() {
+    let small = SessionOptions {
+        scrollback_lines: 300,
+        scrollback_bytes: 32 * 1024 * 1024,
+        ..Default::default()
+    };
+    let large = SessionOptions {
+        scrollback_lines: 10_000,
+        scrollback_bytes: 32 * 1024 * 1024,
+        ..Default::default()
+    };
+    let mut limited = Vt::with_options(Size::new(24, 4, 1, 1), &small).unwrap();
+    let mut roomy = Vt::with_options(Size::new(24, 4, 1, 1), &large).unwrap();
+    for index in 0..2000 {
+        let line = format!("line{index}\r\n");
+        limited.write(line.as_bytes()).unwrap();
+        roomy.write(line.as_bytes()).unwrap();
+    }
+    let (limited_total, _) = limited.position().unwrap();
+    let (roomy_total, _) = roomy.position().unwrap();
+    assert!(
+        limited_total < roomy_total,
+        "{limited_total} vs {roomy_total}"
+    );
+    // The limit keeps a bounded history. Ghostty keeps whole pages, so
+    // the exact count stays below the limit plus one page.
+    assert!(limited_total < 1000, "{limited_total}");
+    assert!(roomy_total > 2000, "{roomy_total}");
+}
+
+#[test]
+fn scrollback_byte_limits_prune_the_history() {
+    let small = SessionOptions {
+        scrollback_lines: 10_000,
+        scrollback_bytes: 64 * 1024,
+        ..Default::default()
+    };
+    let large = SessionOptions {
+        scrollback_lines: 10_000,
+        scrollback_bytes: 32 * 1024 * 1024,
+        ..Default::default()
+    };
+    let mut limited = Vt::with_options(Size::new(24, 4, 1, 1), &small).unwrap();
+    let mut roomy = Vt::with_options(Size::new(24, 4, 1, 1), &large).unwrap();
+    for index in 0..2000 {
+        let line = format!("line{index}{}\r\n", "x".repeat(200));
+        limited.write(line.as_bytes()).unwrap();
+        roomy.write(line.as_bytes()).unwrap();
+    }
+    let (limited_total, _) = limited.position().unwrap();
+    let (roomy_total, _) = roomy.position().unwrap();
+    assert!(
+        limited_total < roomy_total,
+        "{limited_total} vs {roomy_total}"
+    );
+}
+
+#[test]
 fn launcher_colour_policy_does_not_disable_the_interactive_terminal() {
     let mut command = Command::new("bash");
     command

@@ -5,9 +5,16 @@ use super::{
         frost_wash, mix,
     },
     notebook::{GUTTER, HEADER, SHEET_RADIUS, STATUS},
-    visible_tabs,
+    shortcut_label, visible_tabs,
 };
-use crate::{core::Direction, pane::Pane};
+use crate::{
+    core::Direction,
+    pane::Pane,
+    settings::{
+        KeyBindingAction, NotifyPolicy, PaletteChoice, ResetTarget, SettingsUpdate,
+        validate_keystroke,
+    },
+};
 use gpui_kit::{prelude::*, *};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -23,6 +30,7 @@ pub(super) enum Popup {
     Preferences,
     Search,
     Confirm(Target),
+    Shortcut(KeyBindingAction),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -49,6 +57,10 @@ pub(super) enum Command {
     ReduceMotion,
     Toggle(super::status::Field),
     ReduceTransparency,
+    Palette(PaletteChoice),
+    Notice(NotifyPolicy),
+    EditShortcut(KeyBindingAction),
+    ResetShortcuts,
     Panel,
     MenuItem(usize),
     Toolbar,
@@ -57,13 +69,13 @@ pub(super) enum Command {
 struct Row {
     action: Command,
     label: &'static str,
-    shortcut: &'static str,
+    shortcut: String,
     icon: Icon,
     separator: bool,
 }
 
 impl Row {
-    fn new(action: Command, label: &'static str, shortcut: &'static str, icon: Icon) -> Self {
+    fn new(action: Command, label: &'static str, shortcut: String, icon: Icon) -> Self {
         Self {
             action,
             label,
@@ -75,6 +87,28 @@ impl Row {
     fn group(mut self) -> Self {
         self.separator = true;
         self
+    }
+}
+
+/// Returns the visible name of one key binding action.
+fn binding_label(action: KeyBindingAction) -> &'static str {
+    match action {
+        KeyBindingAction::NewTab => "New terminal shortcut",
+        KeyBindingAction::NewWindow => "New window shortcut",
+        KeyBindingAction::CloseTab => "Close terminal shortcut",
+        KeyBindingAction::Copy => "Copy shortcut",
+        KeyBindingAction::Paste => "Paste shortcut",
+        KeyBindingAction::Search => "Find shortcut",
+        KeyBindingAction::SplitColumns => "Split vertically shortcut",
+        KeyBindingAction::SplitRows => "Split horizontally shortcut",
+        KeyBindingAction::FocusPeer => "Focus other pane shortcut",
+        KeyBindingAction::NextTab => "Next tab shortcut",
+        KeyBindingAction::PreviousTab => "Previous tab shortcut",
+        KeyBindingAction::ZoomIn => "Larger text shortcut",
+        KeyBindingAction::ZoomOut => "Smaller text shortcut",
+        KeyBindingAction::ZoomReset => "Default text size shortcut",
+        KeyBindingAction::Menu => "Menu shortcut",
+        KeyBindingAction::Toolbar => "Toolbar shortcut",
     }
 }
 
@@ -215,6 +249,7 @@ impl Workspace {
             self.clear_query(cx);
         }
         self.popup = Some(popup);
+        self.settings_error = None;
         self.choice = 0;
         self.scroll = ScrollHandle::new();
         self.popup_focus.focus(window, cx);
@@ -225,6 +260,54 @@ impl Workspace {
         self.query.clear();
         self.current()
             .update(cx, |pane, cx| pane.search(String::new(), cx));
+    }
+
+    /// Stores one edited shortcut.
+    ///
+    /// The settings worker validates the binding against the other
+    /// actions. A conflict keeps the capture panel open and shows the
+    /// error. A successful write returns to the preferences list.
+    fn update_shortcut(
+        &mut self,
+        action: KeyBindingAction,
+        mut keystroke: Keystroke,
+        cx: &mut Context<Self>,
+    ) {
+        keystroke.key_char = None;
+        if let Err(error) = validate_keystroke(&keystroke) {
+            self.settings_error = Some(error.to_string());
+            cx.notify();
+            return;
+        }
+        let Some(handle) = self.settings_handle.clone() else {
+            self.settings_error = Some("The settings service is unavailable.".into());
+            cx.notify();
+            return;
+        };
+        let update = SettingsUpdate::SetKeyBinding(action, keystroke);
+        self.settings_error = None;
+        cx.spawn(async move |view, cx| {
+            let result = handle.update(update).await;
+            let _ = view.update(cx, |view, cx| {
+                match result {
+                    Ok(settings) => {
+                        view.apply_settings(settings, cx);
+                        if view.popup == Some(Popup::Shortcut(action)) {
+                            view.popup = Some(Popup::Preferences);
+                            view.choice = 0;
+                            view.scroll = super::ScrollHandle::new();
+                        }
+                    }
+                    Err(error) => {
+                        if view.popup == Some(Popup::Shortcut(action)) {
+                            view.settings_error = Some(error.to_string());
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(super) fn execute(
@@ -247,13 +330,25 @@ impl Workspace {
             self.show(kind, window, cx);
             return;
         }
+        if let EditShortcut(action) = command {
+            self.settings_error = None;
+            self.show(Popup::Shortcut(action), window, cx);
+            return;
+        }
         if popup == Some(Popup::Search) {
             self.clear_query(cx);
         }
         if popup != Some(Popup::Preferences)
             || !matches!(
                 command,
-                Toggle(_) | Zoom(_) | Contrast | ReduceMotion | ReduceTransparency
+                Toggle(_)
+                    | Zoom(_)
+                    | Contrast
+                    | ReduceMotion
+                    | ReduceTransparency
+                    | Palette(_)
+                    | Notice(_)
+                    | ResetShortcuts
             )
         {
             self.popup = None;
@@ -263,10 +358,12 @@ impl Workspace {
             NewWindow => {
                 let spec = {
                     let pane = self.current().read(cx);
+                    // The directory comes from the session state. The
+                    // check for a usable directory runs on the worker.
                     let live = pane.cwd();
-                    pane.new_tab_spec(live.is_dir().then_some(live.as_path()))
+                    pane.new_tab_spec(Some(live.as_path()))
                 };
-                crate::window::open(spec, cx)
+                crate::window::open_with_settings(spec, self.settings.clone(), true, cx)
             }
             Select(index) => self.active = index,
             Cycle(reverse) => {
@@ -312,15 +409,48 @@ impl Workspace {
                 .update(cx, |pane, cx| pane.jump_prompt(direction, cx)),
             Notify => self.notify_now(window, cx),
             Zoom(delta) => self.current().update(cx, |pane, cx| pane.zoom(delta, cx)),
-            Toggle(field) => self.status.toggle(field),
-            Contrast => self.high_contrast = !self.high_contrast,
-            ReduceTransparency => self.reduce_transparency = !self.reduce_transparency,
-            ReduceMotion => self.motion.reduced = !self.motion.reduced,
+            Toggle(field) => {
+                let mut fields = self.status.fields();
+                let enabled = self.status.enabled(field);
+                let key = super::status::FIELDS
+                    .iter()
+                    .find(|(candidate, _, _)| *candidate == field)
+                    .map(|(_, key, _)| (*key).to_owned());
+                if let Some(key) = key {
+                    if enabled {
+                        fields.retain(|item| item != &key);
+                    } else {
+                        fields.push(key);
+                    }
+                    self.update_setting(SettingsUpdate::SetStatusFields(fields), cx);
+                }
+            }
+            Contrast => {
+                let value = !self.settings.high_contrast;
+                self.update_setting(SettingsUpdate::SetHighContrast(value), cx);
+            }
+            ReduceTransparency => {
+                let value = !self.settings.reduce_transparency;
+                self.update_setting(SettingsUpdate::SetReduceTransparency(value), cx);
+            }
+            ReduceMotion => {
+                let value = !self.settings.reduce_motion;
+                self.update_setting(SettingsUpdate::SetReduceMotion(value), cx);
+            }
+            Palette(choice) => self.update_setting(SettingsUpdate::SetPalette(choice), cx),
+            Notice(policy) => {
+                self.update_setting(SettingsUpdate::SetNotifyPolicy(policy), cx);
+            }
+            ResetShortcuts => {
+                self.update_setting(SettingsUpdate::Reset(ResetTarget::KeyBindings), cx);
+            }
+            EditShortcut(_) => (),
             Toolbar => {
                 self.toolbar.focus(window, cx);
                 return;
             }
-            Cancel | Panel | MenuItem(_) | Show(_) => (),
+            Cancel => self.settings_error = None,
+            Panel | MenuItem(_) | Show(_) => (),
         }
         if self.popup.is_none() {
             self.focus_grid(window, cx);
@@ -331,6 +461,8 @@ impl Workspace {
     fn rows(&self, popup: Popup) -> Vec<Row> {
         use Command::*;
         let row = Row::new;
+        let bindings = &self.settings.keybindings;
+        let shortcut = |keystroke: &Keystroke| shortcut_label(keystroke);
         match popup {
             Popup::Menu => {
                 let split = self.splits.iter().find(|s| s.peer(self.active).is_some());
@@ -342,25 +474,30 @@ impl Workspace {
                     }
                 };
                 let mut rows = vec![
-                    row(New, "New terminal", "Ctrl Shift T", Icon::Plus),
-                    row(NewWindow, "New window", "Ctrl Shift N", Icon::Terminal),
+                    row(New, "New terminal", shortcut(&bindings.new_tab), Icon::Plus),
+                    row(
+                        NewWindow,
+                        "New window",
+                        shortcut(&bindings.new_window),
+                        Icon::Terminal,
+                    ),
                     row(
                         Close(self.active),
                         "Close terminal",
-                        "Ctrl Shift W",
+                        shortcut(&bindings.close_tab),
                         Icon::Close,
                     ),
                     row(
                         Split(Axis::Columns),
                         label(Axis::Columns, "Split vertically"),
-                        "Ctrl Shift D",
+                        shortcut(&bindings.split_columns),
                         Icon::Columns,
                     )
                     .group(),
                     row(
                         Split(Axis::Rows),
                         label(Axis::Rows, "Split horizontally"),
-                        "Ctrl Shift E",
+                        shortcut(&bindings.split_rows),
                         Icon::Rows,
                     ),
                 ];
@@ -368,30 +505,50 @@ impl Workspace {
                     rows.push(row(
                         Peer,
                         "Focus other pane",
-                        "Ctrl Shift J",
+                        shortcut(&bindings.focus_peer),
                         Icon::Terminal,
                     ));
                 }
                 rows.extend([
-                    row(Cycle(false), "Next tab", "Ctrl Tab", Icon::Right),
-                    row(Copy, "Copy", "Ctrl Shift C", Icon::Copy).group(),
-                    row(Paste, "Paste", "Ctrl Shift V", Icon::Paste),
-                    row(CopyOutput, "Copy last output", "", Icon::Copy),
-                    row(SelectOutput, "Select last output", "", Icon::Check),
+                    row(
+                        Cycle(false),
+                        "Next tab",
+                        shortcut(&bindings.next_tab),
+                        Icon::Right,
+                    ),
+                    row(Copy, "Copy", shortcut(&bindings.copy), Icon::Copy).group(),
+                    row(Paste, "Paste", shortcut(&bindings.paste), Icon::Paste),
+                    row(CopyOutput, "Copy last output", String::new(), Icon::Copy),
+                    row(
+                        SelectOutput,
+                        "Select last output",
+                        String::new(),
+                        Icon::Check,
+                    ),
                     row(
                         Prompt(Direction::Previous),
                         "Previous prompt",
-                        "",
+                        String::new(),
                         Icon::Left,
                     )
                     .group(),
-                    row(Prompt(Direction::Next), "Next prompt", "", Icon::Right),
-                    row(Notify, "Notify command result", "", Icon::Bell),
-                    row(Show(Popup::Search), "Find", "Ctrl Shift F", Icon::Search),
+                    row(
+                        Prompt(Direction::Next),
+                        "Next prompt",
+                        String::new(),
+                        Icon::Right,
+                    ),
+                    row(Notify, "Notify command result", String::new(), Icon::Bell),
+                    row(
+                        Show(Popup::Search),
+                        "Find",
+                        shortcut(&bindings.search),
+                        Icon::Search,
+                    ),
                     row(
                         Show(Popup::Preferences),
                         "Preferences",
-                        "",
+                        String::new(),
                         Icon::Preferences,
                     )
                     .group(),
@@ -399,42 +556,129 @@ impl Workspace {
                 rows
             }
             Popup::Preferences => {
+                let on = |value: bool| {
+                    if value {
+                        "On".to_owned()
+                    } else {
+                        "Off".to_owned()
+                    }
+                };
+                let palette = self.settings.palette;
+                let notify_policy = match self.notifications.policy {
+                    crate::notify::Policy::Off => NotifyPolicy::Off,
+                    crate::notify::Policy::Unfocused => NotifyPolicy::Unfocused,
+                    crate::notify::Policy::Always => NotifyPolicy::Always,
+                };
                 let mut rows = vec![
-                    row(Zoom(1), "Larger text", "Ctrl +", Icon::Plus),
-                    row(Zoom(-1), "Smaller text", "Ctrl -", Icon::Minus),
-                    row(Zoom(0), "Reset text size", "Ctrl 0", Icon::Terminal),
+                    row(
+                        Zoom(1),
+                        "Larger text",
+                        shortcut(&bindings.zoom_in),
+                        Icon::Plus,
+                    ),
+                    row(
+                        Zoom(-1),
+                        "Smaller text",
+                        shortcut(&bindings.zoom_out),
+                        Icon::Minus,
+                    ),
+                    row(
+                        Zoom(0),
+                        "Reset text size",
+                        shortcut(&bindings.zoom_reset),
+                        Icon::Terminal,
+                    ),
+                    row(
+                        Palette(PaletteChoice::Dark),
+                        "Dark palette",
+                        if palette == PaletteChoice::Dark {
+                            "On".to_owned()
+                        } else {
+                            String::new()
+                        },
+                        Icon::Contrast,
+                    )
+                    .group(),
+                    row(
+                        Palette(PaletteChoice::Light),
+                        "Light palette",
+                        if palette == PaletteChoice::Light {
+                            "On".to_owned()
+                        } else {
+                            String::new()
+                        },
+                        Icon::Contrast,
+                    ),
+                    row(
+                        Palette(PaletteChoice::Custom),
+                        "Custom palette",
+                        if palette == PaletteChoice::Custom {
+                            "On".to_owned()
+                        } else {
+                            String::new()
+                        },
+                        Icon::Contrast,
+                    ),
                     row(
                         Contrast,
                         "High contrast",
-                        if self.high_contrast { "On" } else { "Off" },
+                        on(self.settings.high_contrast),
                         Icon::Contrast,
                     )
                     .group(),
                     row(
                         ReduceTransparency,
                         "Reduce transparency",
-                        if self.reduce_transparency {
-                            "On"
-                        } else {
-                            "Off"
-                        },
+                        on(self.settings.reduce_transparency),
                         Icon::Contrast,
                     ),
                     row(
                         ReduceMotion,
                         "Reduce motion",
-                        if self.motion.reduced { "On" } else { "Off" },
+                        on(self.settings.reduce_motion),
                         Icon::Motion,
                     ),
+                    row(
+                        Notice(NotifyPolicy::Off),
+                        "Notifications off",
+                        if notify_policy == NotifyPolicy::Off {
+                            "On".to_owned()
+                        } else {
+                            String::new()
+                        },
+                        Icon::Bell,
+                    )
+                    .group(),
+                    row(
+                        Notice(NotifyPolicy::Unfocused),
+                        "Notify when unfocused",
+                        if notify_policy == NotifyPolicy::Unfocused {
+                            "On".to_owned()
+                        } else {
+                            String::new()
+                        },
+                        Icon::Bell,
+                    ),
+                    row(
+                        Notice(NotifyPolicy::Always),
+                        "Always notify",
+                        if notify_policy == NotifyPolicy::Always {
+                            "On".to_owned()
+                        } else {
+                            String::new()
+                        },
+                        Icon::Bell,
+                    )
+                    .group(),
                 ];
                 for (field, _, label) in super::status::FIELDS {
                     let item = row(
                         Toggle(field),
                         label,
                         if self.status.enabled(field) {
-                            "On"
+                            "On".to_owned()
                         } else {
-                            "Off"
+                            "Off".to_owned()
                         },
                         Icon::Check,
                     );
@@ -444,10 +688,29 @@ impl Workspace {
                         item
                     });
                 }
+                for (index, (action, binding)) in bindings.entries().into_iter().enumerate() {
+                    let item = row(
+                        EditShortcut(action),
+                        binding_label(action),
+                        shortcut(binding),
+                        Icon::Preferences,
+                    );
+                    rows.push(if index == 0 { item.group() } else { item });
+                }
+                rows.push(
+                    row(
+                        ResetShortcuts,
+                        "Reset shortcuts",
+                        String::new(),
+                        Icon::Preferences,
+                    )
+                    .group(),
+                );
                 rows
             }
+            Popup::Shortcut(_) => Vec::new(),
             Popup::Confirm(target) => vec![
-                row(Cancel, "Cancel", "Esc", Icon::Close),
+                row(Cancel, "Cancel", "Esc".to_owned(), Icon::Close),
                 row(
                     Confirm(target),
                     match target {
@@ -455,7 +718,7 @@ impl Workspace {
                         Target::Pair(..) => "Close both panes",
                         Target::Window => "Close all terminals",
                     },
-                    "",
+                    String::new(),
                     Icon::Check,
                 ),
             ],
@@ -471,6 +734,14 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let name = key.key.as_str();
+        if let Popup::Shortcut(action) = popup {
+            if name == "escape" {
+                self.execute(Command::Cancel, window, cx);
+            } else {
+                self.update_shortcut(action, key.clone(), cx);
+            }
+            return;
+        }
         if matches!(name, "escape" | "f10") {
             self.execute(Command::Cancel, window, cx);
         } else if popup == Popup::Search {
@@ -550,6 +821,7 @@ impl Workspace {
                 Popup::Search => "Find in terminal",
                 Popup::Preferences => "Preferences",
                 Popup::Confirm(_) => "A program is running",
+                Popup::Shortcut(_) => "Edit keyboard shortcut",
                 Popup::Menu => "Menu",
             });
         let mut panel = self.pressure_face(base, Command::Panel, cx);
@@ -594,7 +866,46 @@ impl Workspace {
         if let Some(shade) = self.panel_shade(Command::Panel) {
             panel = panel.child(shade);
         }
-        if popup == Popup::Search {
+        if let Some(error) = self
+            .settings_error
+            .as_ref()
+            .or(self.settings_load_error.as_ref())
+        {
+            panel = panel.child(
+                div()
+                    .px(px(8.))
+                    .py(px(5.))
+                    .text_size(px(11.))
+                    .text_color(rgb(0x8b1e2d))
+                    .child(error.clone()),
+            );
+        }
+        if let Popup::Shortcut(action) = popup {
+            let current = shortcut_label(self.settings.keybindings.get(action));
+            panel = panel.child(
+                div()
+                    .px(px(10.))
+                    .py(px(12.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(binding_label(action)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .child(format!("Current: {current}")),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .child("Press the new key combination. Escape cancels."),
+                    ),
+            );
+        } else if popup == Popup::Search {
             panel = panel.child(
                 super::controls::field(accent, self.high_contrast)
                     .flex()
@@ -630,6 +941,7 @@ impl Workspace {
                 .max_h(size.height - px(if confirm { 114. } else { 81. }));
             for (index, row) in self.rows(popup).into_iter().enumerate() {
                 let selected = self.choice == index;
+                let state = row.shortcut.clone();
                 let content = div()
                     .flex()
                     .w_full()
@@ -637,12 +949,12 @@ impl Workspace {
                     .gap(px(11.))
                     .px(px(10.))
                     .child(div().size(px(16.)).when(
-                        !matches!(row.action, Command::Toggle(_)) || row.shortcut == "On",
+                        !matches!(row.action, Command::Toggle(_)) || state == "On",
                         |d| d.child(row.icon.draw(16., 0x374b5c)),
                     ))
                     .child(div().flex_1().min_w_0().truncate().child(row.label))
                     .when(width >= px(255.), |d| {
-                        d.child(div().text_size(px(12.)).child(row.shortcut))
+                        d.child(div().text_size(px(12.)).child(state.clone()))
                     });
                 let button = self
                     .button(Command::MenuItem(index), row.label, content, cx)
@@ -650,11 +962,11 @@ impl Workspace {
                     .w_full()
                     .h(px(34.))
                     .tab_stop(false)
-                    .when(!matches!(row.shortcut, "On" | "Off"), |d| {
-                        d.aria_keyshortcuts(row.shortcut)
+                    .when(!matches!(state.as_str(), "On" | "Off"), |d| {
+                        d.aria_keyshortcuts(state.clone())
                     })
-                    .when(matches!(row.shortcut, "On" | "Off"), |d| {
-                        d.aria_label(format!("{} {}", row.label, row.shortcut))
+                    .when(matches!(state.as_str(), "On" | "Off"), |d| {
+                        d.aria_label(format!("{} {}", row.label, state))
                     })
                     .when(selected, |d| {
                         d.aria_active_descendant()

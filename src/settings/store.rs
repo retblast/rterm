@@ -761,6 +761,27 @@ fn remove_from(table: &mut toml::Table, section: &str, key: &str) {
     }
 }
 
+/// Removes the known colours from one palette table.
+///
+/// Unknown palette keys stay in the file. An empty table is removed only
+/// when it has no unknown keys left.
+fn reset_palette(table: &mut toml::Table, name: &str) {
+    let Some(toml::Value::Table(palettes)) = table.get_mut("palettes") else {
+        return;
+    };
+    let remove_table = if let Some(toml::Value::Table(palette)) = palettes.get_mut(name) {
+        for colour in AnsiPalette::COLOR_NAMES {
+            palette.remove(colour);
+        }
+        palette.is_empty()
+    } else {
+        false
+    };
+    if remove_table {
+        palettes.remove(name);
+    }
+}
+
 fn apply_reset(table: &mut toml::Table, target: ResetTarget) {
     match target {
         ResetTarget::All => {
@@ -786,10 +807,8 @@ fn apply_reset(table: &mut toml::Table, target: ResetTarget) {
             for action in KeyBindingAction::ALL {
                 remove_from(table, "keybindings", action.name());
             }
-            if let Some(toml::Value::Table(palettes)) = table.get_mut("palettes") {
-                for name in ["dark", "light", "custom"] {
-                    palettes.remove(name);
-                }
+            for name in ["dark", "light", "custom"] {
+                reset_palette(table, name);
             }
         }
         ResetTarget::FontUi => remove_from(table, "font", "ui"),
@@ -827,21 +846,9 @@ fn apply_reset(table: &mut toml::Table, target: ResetTarget) {
         ResetTarget::Palette => {
             table.remove("palette");
         }
-        ResetTarget::DarkPalette => {
-            if let Some(toml::Value::Table(palettes)) = table.get_mut("palettes") {
-                palettes.remove("dark");
-            }
-        }
-        ResetTarget::LightPalette => {
-            if let Some(toml::Value::Table(palettes)) = table.get_mut("palettes") {
-                palettes.remove("light");
-            }
-        }
-        ResetTarget::CustomPalette => {
-            if let Some(toml::Value::Table(palettes)) = table.get_mut("palettes") {
-                palettes.remove("custom");
-            }
-        }
+        ResetTarget::DarkPalette => reset_palette(table, "dark"),
+        ResetTarget::LightPalette => reset_palette(table, "light"),
+        ResetTarget::CustomPalette => reset_palette(table, "custom"),
         ResetTarget::DefaultProfile => {
             table.remove("default_profile");
         }

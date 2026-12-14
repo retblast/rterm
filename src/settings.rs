@@ -12,7 +12,7 @@
 //! error_tint = true
 //! notify_policy = "off"
 //! notify_threshold_seconds = 10
-//! status_fields = ["directory", "grid", "process", "memory"]
+//! status_fields = ["directory", "grid", "process", "memory", "exit"]
 //! palette = "dark"
 //!
 //! [font]
@@ -33,11 +33,14 @@
 //! background = "#242424"
 //! ```
 //!
-//! Precedence, highest first: environment overrides (`RTERM_FONT`,
-//! `RTERM_UI_FONT`, `RTERM_STATUS`), file values, defaults. A host
-//! may add CLI and per-profile layers later. This module does not
-//! merge profiles. It keeps `[profiles]` intact and checks that
-//! `default_profile` names a defined profile.
+//! Launch settings and global preferences use separate precedence
+//! chains. A launch uses the command line first, then the selected
+//! profile, then the built-in launch defaults. A global preference
+//! uses its environment override first, then the file value, then the
+//! built-in default. A profile can override the global font family,
+//! font size and palette for its own sessions. It does not rewrite
+//! the global preferences. See `docs/preferences.md` for the full
+//! table and for the live and next-session rules.
 //!
 //! Unknown keys stay in the file on every save. Comments and key
 //! order do not survive a save. The `toml` crate keeps values only.

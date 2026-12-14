@@ -5,15 +5,22 @@ mod popup;
 mod projection;
 mod status;
 
-use std::time::Instant;
+use std::{
+    sync::{Arc, OnceLock},
+    time::Instant,
+};
 
 use gpui_kit::{prelude::*, *};
 
 use crate::{
-    core::{CommandEventKind, CommandState, CommandStatus},
+    core::{CommandEventKind, CommandState, CommandStatus, Palette},
     launch::LaunchSpec,
     notify,
-    pane::Pane,
+    pane::{Pane, PanePreferences},
+    settings::{
+        KeyBindingAction, KeyBindings, PaletteChoice, Settings, SettingsChange, SettingsHandle,
+        SettingsUpdate, keystrokes_match,
+    },
     theme::Theme,
 };
 use controls::{Motion, chrome_base, chrome_wash, error_wash, frost_gradient, frost_wash};
@@ -75,6 +82,7 @@ fn visible_tabs(splits: &[Split], active: usize) -> Vec<usize> {
 
 pub struct Workspace {
     root: LaunchSpec,
+    root_directory_fallback: bool,
     tabs: Vec<Tab>,
     active: usize,
     splits: Vec<Split>,
@@ -89,18 +97,47 @@ pub struct Workspace {
     motion: Motion,
     high_contrast: bool,
     reduce_transparency: bool,
+    error_tint: bool,
     blurred: bool,
     status: status::Status,
     notifications: notify::Settings,
+    settings: Settings,
+    font_family: String,
+    settings_handle: Option<Arc<SettingsHandle>>,
+    settings_error: Option<String>,
+    settings_load_error: Option<String>,
     error_wash: f32,
     error_from: f32,
     error_to: f32,
     error_since: Option<Instant>,
 }
 
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        if let Some(handle) = self.settings_handle.as_ref() {
+            handle.stop();
+        }
+    }
+}
+
+/// Creates a workspace with the built-in startup preferences.
 pub fn workspace(root: LaunchSpec, window: &mut Window, cx: &mut Context<Workspace>) -> Workspace {
+    workspace_with_settings(root, false, Settings::default(), None, window, cx)
+}
+
+/// Creates a workspace with explicit startup preferences.
+pub fn workspace_with_settings(
+    root: LaunchSpec,
+    root_directory_fallback: bool,
+    settings: Settings,
+    settings_handle: Option<Arc<SettingsHandle>>,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Workspace {
+    let font_family = settings.font.grid.clone();
     let mut view = Workspace {
         root,
+        root_directory_fallback,
         tabs: Vec::new(),
         active: 0,
         splits: Vec::new(),
@@ -112,18 +149,55 @@ pub fn workspace(root: LaunchSpec, window: &mut Window, cx: &mut Context<Workspa
         choice: 0,
         scroll: ScrollHandle::new(),
         query: String::new(),
-        motion: Motion::default(),
-        high_contrast: false,
-        reduce_transparency: false,
+        motion: Motion::with_reduced(settings.reduce_motion),
+        high_contrast: settings.high_contrast,
+        reduce_transparency: settings.reduce_transparency,
+        error_tint: settings.error_tint,
         blurred: false,
-        status: status::Status::new(),
-        notifications: notify::Settings::from_env(),
+        status: status::Status::from_fields(&settings.status_fields),
+        notifications: notify::Settings::from_preferences(&settings),
+        settings,
+        font_family,
+        settings_handle,
+        settings_error: None,
+        settings_load_error: None,
         error_wash: 0.,
         error_from: 0.,
         error_to: 0.,
         error_since: None,
     };
     view.open_tab(window, cx);
+    // The settings worker owns the file. This task only applies the
+    // values that reach the interface.
+    if let Some(handle) = view.settings_handle.clone() {
+        cx.spawn(async move |this, cx| {
+            while let Some(change) = handle.next_change().await {
+                match change {
+                    SettingsChange::Updated(settings) => {
+                        if this
+                            .update(cx, |view, cx| view.apply_settings(settings, cx))
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    // A rejected file keeps the last good values.
+                    SettingsChange::Rejected(error) => {
+                        if this
+                            .update(cx, |view, cx| {
+                                view.settings_load_error = Some(error.to_string());
+                                cx.notify();
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                }
+            }
+        })
+        .detach();
+    }
     let weak = cx.weak_entity();
     window.on_window_should_close(cx, move |window, cx| {
         weak.update(cx, |view, cx| {
@@ -142,6 +216,79 @@ pub fn workspace(root: LaunchSpec, window: &mut Window, cx: &mut Context<Workspa
 impl Workspace {
     fn current(&self) -> &Entity<Pane> {
         &self.tabs[self.active].pane
+    }
+
+    /// Applies new settings to the running window.
+    ///
+    /// The palette and the scrollback budgets belong to a session. They
+    /// apply to the next session. The font size, the chrome options,
+    /// the status fields, the notification policy and the key bindings
+    /// apply now.
+    fn apply_settings(&mut self, settings: Settings, cx: &mut Context<Self>) {
+        let font_size = settings.font.size;
+        self.settings = settings;
+        self.settings_error = None;
+        self.settings_load_error = None;
+        self.high_contrast = self.settings.high_contrast;
+        self.reduce_transparency = self.settings.reduce_transparency;
+        self.error_tint = self.settings.error_tint;
+        self.motion.reduced = self.settings.reduce_motion;
+        self.status = status::Status::from_fields(&self.settings.status_fields);
+        self.notifications = notify::Settings::from_preferences(&self.settings);
+        for tab in &self.tabs {
+            tab.pane
+                .update(cx, |pane, cx| pane.set_font_size(font_size, cx));
+        }
+        cx.notify();
+    }
+
+    /// Sends one settings change to the settings worker.
+    ///
+    /// The worker writes the file and publishes the new values. The
+    /// window applies them when the change arrives. A failed write
+    /// keeps the last good values.
+    fn update_setting(&mut self, update: SettingsUpdate, cx: &mut Context<Self>) {
+        let Some(handle) = self.settings_handle.clone() else {
+            self.settings_error = Some("The settings service is unavailable.".into());
+            cx.notify();
+            return;
+        };
+        cx.spawn(async move |view, cx| {
+            let result = handle.update(update).await;
+            let _ = view.update(cx, |view, cx| {
+                match result {
+                    Ok(settings) => view.apply_settings(settings, cx),
+                    Err(error) => view.settings_error = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Builds the session options for a new pane.
+    ///
+    /// A launch profile may name its own palette. The profile wins
+    /// over the global palette.
+    fn preferences_for(&self, spec: &LaunchSpec, directory_fallback: bool) -> PanePreferences {
+        let palette = match spec.palette.unwrap_or(self.settings.palette) {
+            PaletteChoice::Dark => &self.settings.dark_palette,
+            PaletteChoice::Light => &self.settings.light_palette,
+            PaletteChoice::Custom => &self.settings.custom_palette,
+        };
+        PanePreferences {
+            palette: Palette {
+                foreground: palette.foreground,
+                background: palette.background,
+                cursor: palette.cursor,
+                ansi: palette.ansi_colors(),
+            },
+            scrollback_lines: self.settings.history.max_lines.min(usize::MAX as u64) as usize,
+            scrollback_bytes: self.settings.history.max_bytes.min(usize::MAX as u64) as usize,
+            font_size: self.settings.font.size,
+            font_family: self.font_family.clone(),
+            directory_fallback,
+        }
     }
 
     fn remember_pane(&mut self) {
@@ -206,16 +353,20 @@ impl Workspace {
 
     fn open_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.reveal = notebook::Reveal::default();
+        let inherited = self.tabs.get(self.active).is_some();
         let spec = self
             .tabs
             .get(self.active)
             .map(|tab| {
                 let pane = tab.pane.read(cx);
+                // The directory comes from the session state. The
+                // check for a usable directory runs on the worker.
                 let live = pane.cwd();
-                pane.new_tab_spec(live.is_dir().then_some(live.as_path()))
+                pane.new_tab_spec(Some(live.as_path()))
             })
             .unwrap_or_else(|| self.root.clone());
-        let pane = cx.new(|cx| Pane::new(spec, window, cx));
+        let preferences = self.preferences_for(&spec, inherited || self.root_directory_fallback);
+        let pane = cx.new(|cx| Pane::new_with_preferences(spec, preferences, window, cx));
         let id = pane.entity_id();
         let focus = cx.on_focus(&pane.focus_handle(cx), window, move |view, _, cx| {
             if let Some(index) = view.tabs.iter().position(|tab| tab.pane.entity_id() == id)
@@ -238,7 +389,6 @@ impl Workspace {
         };
         let mut last = get_metadata(pane.read(cx));
         let handle = window.window_handle();
-        let settings = self.notifications.clone();
         // A single redraw can contain several completed commands.
         // Evaluate each once, even if focus changes before the next redraw.
         let mut evaluated = 0u64;
@@ -254,6 +404,9 @@ impl Workspace {
             if frame.command.seq <= evaluated {
                 return;
             }
+            // Read the current policy for each event. A durable change
+            // must also affect panes that were already running.
+            let settings = view.notifications.clone();
             let Some(tab) = view.tabs.iter_mut().find(|tab| tab.pane.entity_id() == id) else {
                 return;
             };
@@ -451,7 +604,9 @@ impl Workspace {
         let alternate = focused && self.current().read(cx).frame().is_some_and(|f| f.alternate);
         if let Some(popup) = self.popup {
             self.popup_key(popup, key, window, cx);
-        } else if let Some(command) = shortcut(key, self.active, alternate) {
+        } else if let Some(command) =
+            shortcut(&self.settings.keybindings, key, self.active, alternate)
+        {
             self.execute(command, window, cx);
         } else if !focused {
             match key.key.as_str() {
@@ -468,34 +623,104 @@ impl Workspace {
     }
 }
 
-fn shortcut(key: &Keystroke, active: usize, alternate: bool) -> Option<Command> {
+static DEFAULT_BINDINGS: OnceLock<KeyBindings> = OnceLock::new();
+
+/// Returns true when one action still uses its built-in binding.
+fn binding_is_default(bindings: &KeyBindings, action: KeyBindingAction) -> bool {
+    let defaults = DEFAULT_BINDINGS.get_or_init(KeyBindings::default);
+    keystrokes_match(bindings.get(action), defaults.get(action))
+}
+
+/// Returns the command for one key press.
+///
+/// The stored key bindings decide the answer. The comparison ignores
+/// the typed character, so an input method event still matches. The
+/// plain function keys stay available when no alternate screen program
+/// owns the keyboard. Compatibility aliases disappear after the user
+/// edits the related action.
+fn shortcut(
+    bindings: &KeyBindings,
+    key: &Keystroke,
+    active: usize,
+    alternate: bool,
+) -> Option<Command> {
     use Command::*;
+    let action = bindings.action_for(key).or_else(|| {
+        // The old zoom shortcut accepted both the plus and equal key.
+        // Keep that behaviour for the built-in binding. A custom zoom
+        // binding uses the exact stored keystroke.
+        if binding_is_default(bindings, KeyBindingAction::ZoomIn)
+            && key.modifiers.control
+            && !key.modifiers.alt
+            && !key.modifiers.platform
+            && matches!(key.key.to_ascii_lowercase().as_str(), "+" | "=")
+        {
+            Some(KeyBindingAction::ZoomIn)
+        } else {
+            None
+        }
+    });
+    if let Some(action) = action {
+        return match action {
+            KeyBindingAction::NewTab => Some(New),
+            KeyBindingAction::NewWindow => Some(NewWindow),
+            KeyBindingAction::CloseTab => Some(Close(active)),
+            KeyBindingAction::Copy => Some(Copy),
+            KeyBindingAction::Paste => Some(Paste),
+            KeyBindingAction::Search => Some(Show(Popup::Search)),
+            KeyBindingAction::SplitColumns => Some(Split(Axis::Columns)),
+            KeyBindingAction::SplitRows => Some(Split(Axis::Rows)),
+            KeyBindingAction::FocusPeer => Some(Peer),
+            KeyBindingAction::NextTab => Some(Cycle(false)),
+            KeyBindingAction::PreviousTab => Some(Cycle(true)),
+            KeyBindingAction::ZoomIn => Some(Zoom(1)),
+            KeyBindingAction::ZoomOut => Some(Zoom(-1)),
+            KeyBindingAction::ZoomReset => Some(Zoom(0)),
+            KeyBindingAction::Menu => Some(Show(Popup::Menu)),
+            KeyBindingAction::Toolbar => Some(Toolbar),
+        };
+    }
+    // A key without a stored binding keeps its old meaning. The
+    // terminal owns the keys that carry Alt or the platform modifier.
     let m = key.modifiers;
     if m.alt || m.platform {
         return None;
     }
-    Some(
-        match (m.control, m.shift, key.key.to_ascii_lowercase().as_str()) {
-            (true, true, "t") => New,
-            (true, true, "n") => NewWindow,
-            (true, true, "w") => Close(active),
-            (true, true, "c") => Copy,
-            (true, true, "v") => Paste,
-            (true, true, "f") => Show(Popup::Search),
-            (true, true, "d") => Split(Axis::Columns),
-            (true, true, "e") => Split(Axis::Rows),
-            (true, true, "j") => Peer,
-            (true, shift, "tab") => Cycle(shift),
-            (true, _, "+" | "=") => Zoom(1),
-            (true, _, "-") => Zoom(-1),
-            (true, false, "0") => Zoom(0),
-            (true, true, "f10") => Show(Popup::Menu),
-            (true, true, "f6") => Toolbar,
-            (false, false, "f10") if !alternate => Show(Popup::Menu),
-            (false, false, "f6") if !alternate => Toolbar,
-            _ => return None,
-        },
-    )
+    match (m.control, m.shift, key.key.to_ascii_lowercase().as_str()) {
+        (false, false, "f10")
+            if !alternate && binding_is_default(bindings, KeyBindingAction::Menu) =>
+        {
+            Some(Show(Popup::Menu))
+        }
+        (false, false, "f6")
+            if !alternate && binding_is_default(bindings, KeyBindingAction::Toolbar) =>
+        {
+            Some(Toolbar)
+        }
+        _ => None,
+    }
+}
+
+/// Formats a key binding for the menu.
+fn shortcut_label(keystroke: &Keystroke) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if keystroke.modifiers.control {
+        parts.push("Ctrl".to_owned());
+    }
+    if keystroke.modifiers.alt {
+        parts.push("Alt".to_owned());
+    }
+    if keystroke.modifiers.shift {
+        parts.push("Shift".to_owned());
+    }
+    if keystroke.modifiers.function {
+        parts.push("Fn".to_owned());
+    }
+    if keystroke.modifiers.platform {
+        parts.push("Super".to_owned());
+    }
+    parts.push(keystroke.key.clone());
+    parts.join(" ")
 }
 
 impl Render for Workspace {
@@ -517,6 +742,7 @@ impl Render for Workspace {
         // from failure only and fades over 160 ms, or at once when motion
         // is reduced. High contrast keeps the text cue and no wash.
         let failed = !self.high_contrast
+            && self.error_tint
             && self
                 .current()
                 .read(cx)
@@ -642,20 +868,115 @@ fn raise_notice(
 #[cfg(test)]
 mod tests {
     use super::{Axis, Command, Keystroke, Split, shortcut, visible_tabs};
+    use crate::settings::KeyBindings;
+
+    fn default() -> KeyBindings {
+        KeyBindings::default()
+    }
 
     #[test]
     fn shortcuts_leave_interrupt_and_shell_keys_to_the_pty() {
         assert_eq!(
-            shortcut(&Keystroke::parse("ctrl-shift-n").unwrap(), 1, false),
+            shortcut(
+                &default(),
+                &Keystroke::parse("ctrl-shift-n").unwrap(),
+                1,
+                false
+            ),
             Some(Command::NewWindow)
         );
         for key in ["ctrl-c", "ctrl-w", "ctrl-t", "ctrl-v", "ctrl-f", "tab"] {
-            assert_eq!(shortcut(&Keystroke::parse(key).unwrap(), 2, false), None);
+            assert_eq!(
+                shortcut(&default(), &Keystroke::parse(key).unwrap(), 2, false),
+                None
+            );
         }
         assert_eq!(
-            shortcut(&Keystroke::parse("ctrl-shift-w").unwrap(), 2, false),
+            shortcut(
+                &default(),
+                &Keystroke::parse("ctrl-shift-w").unwrap(),
+                2,
+                false
+            ),
             Some(Command::Close(2))
         );
+    }
+
+    #[test]
+    fn stored_bindings_replace_the_built_in_shortcuts() {
+        let mut bindings = default();
+        bindings.set(
+            crate::settings::KeyBindingAction::NewTab,
+            Keystroke::parse("ctrl-alt-n").unwrap(),
+        );
+        assert_eq!(
+            shortcut(
+                &bindings,
+                &Keystroke::parse("ctrl-alt-n").unwrap(),
+                0,
+                false
+            ),
+            Some(Command::New)
+        );
+        assert_eq!(
+            shortcut(
+                &bindings,
+                &Keystroke::parse("ctrl-shift-t").unwrap(),
+                0,
+                false
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn editing_an_action_removes_its_compatibility_aliases() {
+        use crate::settings::KeyBindingAction;
+
+        let mut bindings = default();
+        for source in ["ctrl-=", "ctrl-shift-=", "ctrl-+", "ctrl-shift-+"] {
+            assert_eq!(
+                shortcut(&bindings, &Keystroke::parse(source).unwrap(), 0, false),
+                Some(Command::Zoom(1)),
+                "{source}"
+            );
+        }
+        bindings.set(
+            KeyBindingAction::ZoomIn,
+            Keystroke::parse("ctrl-alt-i").unwrap(),
+        );
+        for source in ["ctrl-=", "ctrl-shift-=", "ctrl-+", "ctrl-shift-+"] {
+            assert_eq!(
+                shortcut(&bindings, &Keystroke::parse(source).unwrap(), 0, false),
+                None,
+                "{source}"
+            );
+        }
+
+        bindings.set(
+            KeyBindingAction::Menu,
+            Keystroke::parse("ctrl-alt-m").unwrap(),
+        );
+        assert_eq!(
+            shortcut(&bindings, &Keystroke::parse("f10").unwrap(), 0, false),
+            None
+        );
+        assert_eq!(
+            shortcut(
+                &bindings,
+                &Keystroke::parse("ctrl-shift-f10").unwrap(),
+                0,
+                false
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn input_method_events_still_match_a_binding() {
+        let mut event = Keystroke::parse("ctrl-shift-t").unwrap();
+        event.key_char = Some("т".into());
+        assert_eq!(shortcut(&default(), &event, 0, false), Some(Command::New));
     }
 
     #[test]
@@ -665,10 +986,10 @@ mod tests {
             ("f10", "ctrl-shift-f10", Command::Show(super::Popup::Menu)),
         ] {
             let plain = Keystroke::parse(key).unwrap();
-            assert_eq!(shortcut(&plain, 0, false), Some(command));
-            assert_eq!(shortcut(&plain, 0, true), None);
+            assert_eq!(shortcut(&default(), &plain, 0, false), Some(command));
+            assert_eq!(shortcut(&default(), &plain, 0, true), None);
             let explicit = Keystroke::parse(explicit).unwrap();
-            assert_eq!(shortcut(&explicit, 0, true), Some(command));
+            assert_eq!(shortcut(&default(), &explicit, 0, true), Some(command));
         }
     }
 
@@ -702,5 +1023,41 @@ mod tests {
         assert_eq!(split.after_close(2).unwrap().peer(3), Some(1));
         assert!(split.after_close(1).is_none());
         assert!(split.after_close(4).is_none());
+    }
+
+    #[test]
+    fn the_dark_palette_matches_the_terminal_default() {
+        use crate::settings::AnsiPalette;
+        let palette = AnsiPalette::DARK;
+        let terminal = crate::core::Palette::default();
+        assert_eq!(palette.foreground, terminal.foreground);
+        assert_eq!(palette.background, terminal.background);
+        assert_eq!(palette.cursor, terminal.cursor);
+        assert_eq!(palette.ansi_colors(), terminal.ansi);
+    }
+
+    #[test]
+    fn the_light_palette_has_readable_contrast() {
+        use crate::settings::AnsiPalette;
+        let palette = AnsiPalette::LIGHT;
+        let foreground = luminance(palette.foreground);
+        let background = luminance(palette.background);
+        assert!(
+            (foreground - background).abs() > 0.5,
+            "foreground {foreground} background {background}"
+        );
+    }
+
+    /// The relative luminance of a colour as a value from 0 to 1.
+    fn luminance(colour: u32) -> f32 {
+        let channel = |shift: u32| {
+            let value = ((colour >> shift) & 0xff) as f32 / 255.;
+            if value <= 0.03928 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
     }
 }

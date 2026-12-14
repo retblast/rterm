@@ -32,13 +32,24 @@ fonts for machines without a system configuration.
 The frame requests Wayland background blur when available. Other
 compositors use opaque chrome. The terminal grid stays opaque.
 
+## Preferences
+
+Open the menu and select Preferences to change the palette, chrome
+options, notification policy, status fields and keyboard shortcuts.
+rterm stores the changes in `config.toml` under the XDG config directory.
+It keeps unknown file keys and uses an atomic write. See
+[preferences](preferences.md) for the file format, precedence rules and
+the settings that apply only to the next session.
+
 ## Status strip
 
 Open Preferences to toggle the directory, grid dimensions, foreground
-process, memory, PID and command exit status for this window. For
-defaults across launches, set `RTERM_STATUS` to a comma-separated list.
-It defaults to `directory,grid,process,memory,exit`. Add `pid` to show
-the process ID. The strip hides less important fields on narrow windows.
+process, memory, PID and command exit status. The change is stored in the
+settings file and applies to the running windows and later launches. Set
+`RTERM_STATUS` to a comma-separated list to override the file for one
+process. It defaults to `directory,grid,process,memory,exit`. Add `pid`
+to show the process ID. The strip hides less important fields on narrow
+windows.
 
 The name, PID and resident memory (RSS) describe the foreground process
 group leader in the focused pane. At the prompt this is usually the
@@ -99,11 +110,14 @@ resizes or the history moves.
 The status strip shows the duration of the last command next to its exit
 code, for example `Exit 0 · 1.2s`.
 
-Completion notifications are off by default. Set `RTERM_NOTIFICATIONS` to
-`unfocused` to notify only for panes that do not hold the focus, or to
+Completion notifications are off by default. The settings file stores the
+policy and threshold. The Preferences panel changes the policy. Set
+`RTERM_NOTIFICATIONS`
+to `unfocused` to notify only for panes that do not hold the focus, or to
 `always` to notify for every finished command. Set
 `RTERM_NOTIFICATION_THRESHOLD` to a number of seconds to ignore short
-commands. The menu command `Notify command result` raises one notice for
+commands. These environment values override the file for that process.
+The menu command `Notify command result` raises one notice for
 the running command when it finishes, or for the latest result if idle.
 It bypasses the policy and threshold. Each result can raise one notice. The notice carries the
 exit code and the duration only. It never carries output or command text.
@@ -132,6 +146,9 @@ response at once. Additional notices are skipped while all four are busy.
 | Navigate the menu | Tab, Shift+Tab, arrow keys and Enter |
 | Close the panel and return to the grid | Escape |
 
+The Preferences panel can edit these bindings. A conflicting binding is
+rejected and the old value stays active.
+
 With the grid focused, Tab and Shift+Tab go to the active session.
 Use F6 to move focus to the toolbar and Escape to return to the grid.
 Programs that use the alternate screen receive F6, F10, Shift+Page Up
@@ -153,8 +170,9 @@ and restores the last focused pane. Ctrl+Shift+J changes panes.
 
 Drag the divider to resize the panes. Repeat the split command to return
 to two independent tabs. Use the other split command to rotate the
-divider. Use the menu to change text size, high contrast, reduced
-transparency and reduced motion for this window.
+divider. Use the menu to change text size for the focused pane. The
+Preferences panel stores high contrast, reduced transparency, reduced
+motion and the other global options in the settings file.
 
 The terminal asks for confirmation if it sees another foreground process
 group. This check cannot identify every shell builtin or background job.

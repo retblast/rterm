@@ -194,7 +194,7 @@ def check_monitor(home):
         assert count > 3000, f"Missing htop {band} ({count} coloured pixels)"
 
 
-def check_status():
+def check_status(home):
     def ink(x):
         y = 928 - STATUS // 2 - 9
         strip = run("grim", "-g", f"{x},{y} 360x18", "-t", "ppm", "-")
@@ -210,13 +210,63 @@ def check_status():
         return min(pixel.split(b"\n", 3)[3]) > 150
 
     wait_for(preferences_visible, "mapped preferences")
-    key("-k", "Home", *(["-k", "Down"] * 9), "-k", "Return")
+    # The Preferences panel lists the palettes, the chrome options, the
+    # notification policy and then the status fields. The memory field
+    # sits below those rows.
+    key("-k", "Home", *(["-k", "Down"] * 15), "-k", "Return")
     wait_for(lambda: 50 < ink(990) < before - 40, "hidden process memory")
     capture("preferences")
     reduced = ink(990)
     assert 50 < reduced < before - 40, "Process memory toggle did not shrink the status"
     key("-k", "Return", "-k", "Escape")
     wait_for(lambda: ink(990) > reduced + 40, "restored process memory")
+
+    # Edit one shortcut through the native preferences panel. A conflict
+    # must leave the old value in place. A valid edit must reach the file
+    # and the running key router.
+    config = home / ".config" / "rterm" / "config.toml"
+
+    def config_text():
+        return config.read_text() if config.exists() else ""
+
+    def live_shells():
+        path = home / "pids"
+        if not path.exists():
+            return 0
+        pids = [line.strip() for line in path.read_text().splitlines()]
+        return sum(Path("/proc", pid).exists() for pid in pids if pid.isdigit())
+
+    def open_preferences():
+        key("-k", "F10", "-k", "End", "-k", "Return")
+        wait_for(preferences_visible, "mapped preferences")
+
+    open_preferences()
+    key("-k", "Home", *(["-k", "Down"] * 18), "-k", "Return")
+    time.sleep(0.25)
+    key("-M", "ctrl", "-M", "shift", "-k", "n")
+    time.sleep(0.6)
+    assert "new_tab =" not in config_text(), "conflicting shortcut was stored"
+    key("-M", "ctrl", "-M", "alt", "-k", "n")
+    wait_for(
+        lambda: 'new_tab = "ctrl-alt-n"' in config_text(),
+        "edited shortcut",
+    )
+    time.sleep(0.25)
+    key("-k", "Escape")
+    key("-M", "ctrl", "-M", "alt", "-k", "n")
+    wait_for(lambda: live_shells() == 2, "edited shortcut opened a tab")
+    shortcut("w")
+    wait_for(lambda: live_shells() == 1, "edited shortcut tab closed")
+    open_preferences()
+    key("-k", "Home", *(["-k", "Down"] * 34), "-k", "Return")
+    wait_for(lambda: "new_tab =" not in config_text(), "reset shortcut")
+    time.sleep(0.25)
+    key("-k", "Escape")
+    shortcut("t")
+    wait_for(lambda: live_shells() == 2, "reset shortcut opened a tab")
+    shortcut("w")
+    wait_for(lambda: live_shells() == 1, "reset shortcut tab closed")
+    capture("shortcut-edit")
 
 
 def profile_session(home, _pid, _pointer):
@@ -408,7 +458,8 @@ def frost_session(home, _pid, pointer):
         capture(f"glass-{n}", 1)
     key("-k", "End", "-k", "Return")
     capture("preferences")
-    key("-k", "Home", *(["-k", "Down"] * 4), "-k", "Return")
+    # The transparency row sits below the palette rows.
+    key("-k", "Home", *(["-k", "Down"] * 7), "-k", "Return")
     capture("reduced-transparency")
     check_solid(bytes.fromhex("f6f8fb"))
     key("-k", "Return", "-k", "Up", "-k", "Return")
@@ -599,7 +650,7 @@ def accept(home, pid, pointer):
         f"Idle CPU over 3 s (% of one core) {100 * cpu / (time.monotonic() - start):.2f}"
     )
 
-    check_status()
+    check_status(home)
     check_monitor(home)
     timings = []
     for _ in range(7):

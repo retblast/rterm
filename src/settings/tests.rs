@@ -115,7 +115,7 @@ fn defaults_match_behaviour_before_settings() {
     assert!(!settings.reduce_transparency);
     assert_eq!(
         settings.status_fields,
-        ["directory", "grid", "process", "memory"]
+        ["directory", "grid", "process", "memory", "exit"]
     );
     assert!(settings.error_tint);
     assert_eq!(settings.notify_policy, NotifyPolicy::Off);
@@ -484,6 +484,34 @@ fn resets_remove_only_the_named_keys() {
         loaded.table.get("version"),
         Some(&toml::Value::Integer(SETTINGS_VERSION))
     );
+}
+
+#[test]
+fn palette_resets_keep_unknown_subkeys() {
+    let dir = TestDir::new("palette-reset");
+    let store = store_at(&dir);
+    write_config(
+        &dir,
+        concat!(
+            "version = 1\n",
+            "[palettes.dark]\n",
+            "foreground = \"#112233\"\n",
+            "future_palette_key = \"keep\"\n",
+        ),
+    );
+    store
+        .apply_update(&SettingsUpdate::Reset(ResetTarget::DarkPalette))
+        .unwrap();
+    let loaded = store.load_file().unwrap();
+    let palettes = loaded.table.get("palettes").and_then(toml::Value::as_table);
+    let dark = palettes
+        .and_then(|table| table.get("dark"))
+        .and_then(toml::Value::as_table);
+    assert_eq!(
+        dark.and_then(|table| table.get("future_palette_key")),
+        Some(&toml::Value::String("keep".into()))
+    );
+    assert!(!dark.is_some_and(|table| table.contains_key("foreground")));
 }
 
 #[test]

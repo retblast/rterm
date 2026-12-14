@@ -16,6 +16,9 @@ typedef struct {
 	GhosttySizeReportSize size;
 	GhosttyBuffer text;
 	GhosttyBuffer replies;
+	GhosttyColorRgb foreground;
+	GhosttyColorRgb background;
+	GhosttyColorRgb cursor;
 	bool overflow;
 } Vt;
 
@@ -94,15 +97,35 @@ Vt *rt_new(uint16_t cols, uint16_t rows) {
 	    ghostty_terminal_set(vt->term, GHOSTTY_TERMINAL_OPT_SIZE, report_size) ||
 	    ghostty_terminal_set(vt->term, GHOSTTY_TERMINAL_OPT_DEVICE_ATTRIBUTES, attributes) ||
 	    ghostty_terminal_set(vt->term, GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_STORAGE_LIMIT, NULL) ||
-	    ghostty_terminal_set(vt->term, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES, &(size_t){32 * 1024 * 1024}) ||
-	    ghostty_terminal_set(vt->term, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_LINES, &(size_t){10000}) ||
-	    ghostty_terminal_set(vt->term, GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND, &(GhosttyColorRgb){36,36,36}) ||
-	    ghostty_terminal_set(vt->term, GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND, &(GhosttyColorRgb){228,228,224}) ||
 	    !rt_resize(vt, cols, rows, 1, 1)) {
 		rt_free(vt);
 		return NULL;
 	}
 	return vt;
+}
+
+bool rt_configure(
+		Vt *vt,
+		const uint8_t *foreground,
+		const uint8_t *background,
+		const uint8_t *cursor,
+		const uint8_t *palette,
+		size_t lines,
+		size_t bytes) {
+	GhosttyColorRgb fg = {foreground[0], foreground[1], foreground[2]};
+	GhosttyColorRgb bg = {background[0], background[1], background[2]};
+	GhosttyColorRgb cr = {cursor[0], cursor[1], cursor[2]};
+	GhosttyColorRgb colors[256];
+	for (size_t i = 0; i < 256; i++) {
+		colors[i] = (GhosttyColorRgb){palette[i * 3], palette[i * 3 + 1], palette[i * 3 + 2]};
+	}
+	if (ghostty_terminal_set(vt->term, GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND, &fg)) return false;
+	if (ghostty_terminal_set(vt->term, GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND, &bg)) return false;
+	if (ghostty_terminal_set(vt->term, GHOSTTY_TERMINAL_OPT_COLOR_CURSOR, &cr)) return false;
+	if (ghostty_terminal_set(vt->term, GHOSTTY_TERMINAL_OPT_COLOR_PALETTE, colors)) return false;
+	if (ghostty_terminal_set(vt->term, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_LINES, &lines)) return false;
+	if (ghostty_terminal_set(vt->term, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES, &bytes)) return false;
+	return true;
 }
 
 size_t rt_write(Vt *vt, const uint8_t *bytes, size_t len, uint8_t *out, size_t cap) {
@@ -120,10 +143,15 @@ void rt_scroll(Vt *vt, int32_t delta) {
 	});
 }
 
+static uint32_t rgb(GhosttyColorRgb color) {
+	return (color.r << 16) | (color.g << 8) | color.b;
+}
+
 typedef struct {
 	GhosttyString title;
 	uint16_t x, y;
 	uint8_t style;
+	uint32_t foreground, background, cursor;
 	bool visible, mouse, full, alternate;
 } Frame;
 
@@ -132,6 +160,14 @@ typedef struct {
 
 bool rt_update(Vt *vt, Frame *frame) {
 	CHECK(ghostty_render_state_update(vt->render, vt->term));
+	// The render state carries the session theme. Cells without an
+	// explicit colour use these values.
+	GET(COLOR_FOREGROUND, &vt->foreground);
+	GET(COLOR_BACKGROUND, &vt->background);
+	GET(COLOR_CURSOR, &vt->cursor);
+	frame->foreground = rgb(vt->foreground);
+	frame->background = rgb(vt->background);
+	frame->cursor = rgb(vt->cursor);
 	CHECK(ghostty_terminal_get(vt->term, GHOSTTY_TERMINAL_DATA_TITLE, &frame->title));
 	CHECK(ghostty_terminal_get(vt->term, GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING, &frame->mouse));
 	GhosttyTerminalScreen screen;
@@ -171,10 +207,6 @@ typedef struct {
 	bool bold, italic, underline, strike;
 } Cell;
 
-static uint32_t rgb(GhosttyColorRgb color) {
-	return (color.r << 16) | (color.g << 8) | color.b;
-}
-
 #define CELL(key, out) ghostty_render_state_row_cells_get(vt->cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_##key, out)
 
 // Returned text is borrowed until the next cell. Empty strings mark the
@@ -184,8 +216,9 @@ bool rt_cell(Vt *vt, Cell *out) {
 	GhosttyStyle style = GHOSTTY_INIT_SIZED(GhosttyStyle);
 	CHECK(CELL(STYLE, &style));
 	GhosttyColorRgb fg, bg;
-	if (CELL(FG_COLOR, &fg)) fg = (GhosttyColorRgb){228,228,224};
-	if (CELL(BG_COLOR, &bg)) bg = (GhosttyColorRgb){36,36,36};
+	// A cell without an explicit colour uses the session theme.
+	if (CELL(FG_COLOR, &fg)) fg = vt->foreground;
+	if (CELL(BG_COLOR, &bg)) bg = vt->background;
 	out->fg = rgb(style.inverse ? bg : fg);
 	out->bg = rgb(style.inverse ? fg : bg);
 	out->bold = style.bold;

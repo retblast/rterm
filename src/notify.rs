@@ -1,8 +1,9 @@
 //! Completion notifications.
 //!
 //! The notification service is optional. A missing service must never
-//! stop the terminal, so every failure here is ignored. The settings come
-//! from the environment until durable preferences land.
+//! stop the terminal, so every failure here is ignored. Durable file
+//! preferences provide the defaults. Valid environment values override
+//! the matching file values.
 
 use std::{
     env,
@@ -105,6 +106,45 @@ impl Settings {
         }
         duration.unwrap_or_default() >= self.threshold
     }
+
+    /// Builds the notification settings from the stored preferences.
+    ///
+    /// Valid environment values override the policy and threshold from
+    /// the settings file. The helper program keeps its environment
+    /// value.
+    pub fn from_preferences(preferences: &crate::settings::Settings) -> Self {
+        Self::from_preferences_with_env(preferences, &|name| env::var(name).ok())
+    }
+
+    fn from_preferences_with_env(
+        preferences: &crate::settings::Settings,
+        env: &dyn Fn(&str) -> Option<String>,
+    ) -> Self {
+        let mut settings = Settings::default();
+        let file_policy = match preferences.notify_policy {
+            crate::settings::NotifyPolicy::Off => Policy::Off,
+            crate::settings::NotifyPolicy::Unfocused => Policy::Unfocused,
+            crate::settings::NotifyPolicy::Always => Policy::Always,
+        };
+        settings.policy = env("RTERM_NOTIFICATIONS")
+            .and_then(|value| match value.trim().to_ascii_lowercase().as_str() {
+                "off" => Some(Policy::Off),
+                "unfocused" => Some(Policy::Unfocused),
+                "always" => Some(Policy::Always),
+                _ => None,
+            })
+            .unwrap_or(file_policy);
+        settings.threshold = env("RTERM_NOTIFICATION_THRESHOLD")
+            .and_then(|value| value.trim().parse::<f64>().ok())
+            .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
+            .unwrap_or_else(|| Duration::from_secs(preferences.notify_threshold_seconds));
+        if let Some(program) = env("RTERM_NOTIFY_COMMAND")
+            && !program.trim().is_empty()
+        {
+            settings.program = program.trim().to_owned();
+        }
+        settings
+    }
 }
 
 /// A notice to show. The text never carries command text or output.
@@ -186,6 +226,55 @@ mod tests {
         let settings = Settings::default();
         assert_eq!(settings.policy, Policy::Off);
         assert!(!settings.allows(false, Some(Duration::from_secs(10))));
+    }
+
+    #[test]
+    fn the_stored_policy_and_threshold_reach_the_service() {
+        let preferences = crate::settings::Settings {
+            notify_policy: crate::settings::NotifyPolicy::Unfocused,
+            notify_threshold_seconds: 5,
+            ..Default::default()
+        };
+        let settings = Settings::from_preferences_with_env(&preferences, &|_| None);
+        assert_eq!(settings.policy, Policy::Unfocused);
+        assert_eq!(settings.threshold, Duration::from_secs(5));
+        assert!(!settings.allows(true, Some(Duration::from_secs(9))));
+        assert!(settings.allows(false, Some(Duration::from_secs(9))));
+        assert!(!settings.allows(false, Some(Duration::from_secs(1))));
+    }
+
+    #[test]
+    fn environment_notification_values_override_the_file() {
+        let preferences = crate::settings::Settings {
+            notify_policy: crate::settings::NotifyPolicy::Off,
+            notify_threshold_seconds: 10,
+            ..Default::default()
+        };
+        let env = |name: &str| match name {
+            "RTERM_NOTIFICATIONS" => Some("always".to_owned()),
+            "RTERM_NOTIFICATION_THRESHOLD" => Some("2.5".to_owned()),
+            _ => None,
+        };
+        let settings = Settings::from_preferences_with_env(&preferences, &env);
+        assert_eq!(settings.policy, Policy::Always);
+        assert_eq!(settings.threshold, Duration::from_millis(2500));
+    }
+
+    #[test]
+    fn an_invalid_environment_notification_value_keeps_the_file() {
+        let preferences = crate::settings::Settings {
+            notify_policy: crate::settings::NotifyPolicy::Unfocused,
+            notify_threshold_seconds: 7,
+            ..Default::default()
+        };
+        let env = |name: &str| match name {
+            "RTERM_NOTIFICATIONS" => Some("invalid".to_owned()),
+            "RTERM_NOTIFICATION_THRESHOLD" => Some("invalid".to_owned()),
+            _ => None,
+        };
+        let settings = Settings::from_preferences_with_env(&preferences, &env);
+        assert_eq!(settings.policy, Policy::Unfocused);
+        assert_eq!(settings.threshold, Duration::from_secs(7));
     }
 
     #[test]

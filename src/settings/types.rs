@@ -38,10 +38,11 @@ pub const FONT_SIZE_MIN: f32 = 6.0;
 pub const FONT_SIZE_MAX: f32 = 72.0;
 
 /// The default status fields, in display order.
-pub const DEFAULT_STATUS_FIELDS: [&str; 4] = ["directory", "grid", "process", "memory"];
+pub const DEFAULT_STATUS_FIELDS: [&str; 5] = ["directory", "grid", "process", "memory", "exit"];
 
 /// Every status field name this version understands.
-pub const KNOWN_STATUS_FIELDS: [&str; 5] = ["directory", "grid", "process", "memory", "pid"];
+pub const KNOWN_STATUS_FIELDS: [&str; 6] =
+    ["directory", "grid", "process", "memory", "pid", "exit"];
 
 /// An error from loading, validating, or writing settings.
 ///
@@ -383,6 +384,32 @@ impl AnsiPalette {
         bright_white: 0xFFFFFF,
     };
 
+    /// Returns the 16 ANSI colours in palette order.
+    ///
+    /// The order matches the terminal colour table: black, red,
+    /// green, yellow, blue, magenta, cyan, white, then the bright
+    /// variants.
+    pub fn ansi_colors(&self) -> [u32; 16] {
+        [
+            self.black,
+            self.red,
+            self.green,
+            self.yellow,
+            self.blue,
+            self.magenta,
+            self.cyan,
+            self.white,
+            self.bright_black,
+            self.bright_red,
+            self.bright_green,
+            self.bright_yellow,
+            self.bright_blue,
+            self.bright_magenta,
+            self.bright_cyan,
+            self.bright_white,
+        ]
+    }
+
     /// Returns every colour with its TOML name, in field order.
     pub fn entries(&self) -> [(&'static str, u32); 19] {
         [
@@ -711,7 +738,7 @@ impl Default for KeyBindings {
 ///
 /// The default value matches the behaviour before this module existed:
 /// `system-ui` and `monospace` fonts at size 15, no high contrast,
-/// the directory/grid/process/memory status fields, error tint on,
+/// the directory/grid/process/memory/exit status fields, error tint on,
 /// notifications off, 10,000 lines and 32 MiB of history, the dark
 /// palette, and the current keyboard shortcuts.
 ///
@@ -892,7 +919,9 @@ impl Settings {
                     fields.push(token.to_owned());
                 }
             }
-            self.status_fields = fields;
+            if !fields.is_empty() {
+                self.status_fields = fields;
+            }
         }
     }
 }

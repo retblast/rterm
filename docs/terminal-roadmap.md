@@ -53,8 +53,8 @@ The batch numbers identify work, not a requirement to serialize all tasks.
 | B01 | Planned | `src/core.rs`, `src/core/{vt.c,vt.rs,pty.rs,tests.rs}`, `src/ui.rs`, `src/ui/status.rs` | Per-pane command state and error chrome in three shells |
 | B02 | Planned | `src/core/search.rs`, `src/pane.rs`, `src/ui/popup.rs` | Prompt navigation, output actions, duration and notifications |
 | B03 | Producer available, client planned | `src/theme.rs`, `src/ui/controls.rs`, `docs/interop/` | Bus races, fallback and context precedence |
-| B04 | Planned | `src/main.rs`, `src/ui.rs`, `src/ui/{popup,status}.rs`, `src/fonts.rs` | Durable settings, editable shortcuts, palettes and history limits |
-| B05 | Planned | `src/main.rs`, `src/window.rs`, `src/core.rs`, `src/core/pty.rs` | Profile launches and literal argument tests |
+| B04 | Implemented | `src/main.rs`, `src/ui.rs`, `src/ui/{popup,status}.rs`, `src/fonts.rs` | Durable settings, editable shortcuts, palettes and history limits |
+| B05 | Implemented | `src/main.rs`, `src/window.rs`, `src/core.rs`, `src/core/pty.rs` | Profile launches and literal argument tests |
 | B06 | Planned | Launch path from B05, `src/ui/popup.rs` | Local, container and remote identities |
 | B07 | Planned | `src/ui.rs`, `src/ui/notebook.rs`, `src/ui/popup.rs` | Nested splits, focus, resizing and pane zoom |
 | B08 | Planned | `src/ui/notebook.rs`, `src/window.rs` | Overview, rename, reorder and live transfer |

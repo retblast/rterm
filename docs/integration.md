@@ -6,13 +6,21 @@ separate shell. The host owns the surrounding sheet and shortcut policy.
 
 ```rust
 use gpui_kit::{App, AppContext, Entity, Window};
-use rterm::pane::Pane;
+use rterm::{launch::LaunchSpec, pane::Pane};
 use std::path::PathBuf;
 
 fn terminal(cwd: PathBuf, window: &mut Window, cx: &mut App) -> Entity<Pane> {
-    cx.new(|cx| Pane::new(cwd, window, cx))
+    let spec = LaunchSpec {
+        cwd: Some(cwd),
+        ..LaunchSpec::local()
+    };
+    cx.new(|cx| Pane::new(spec, window, cx))
 }
 ```
+
+`Pane::new` uses the built-in session preferences. A host that owns
+durable settings can call `Pane::new_with_preferences` and pass the
+palette, scrollback budgets, font settings and directory fallback.
 
 Place the entity in a flex container that fills the available space.
 Set its background to `#242424`. Give the parent a minimum height and

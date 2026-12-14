@@ -58,7 +58,7 @@ fn main() -> ExitCode {
             }
         })
         .detach();
-        window::open(resolved.to_spec(), cx);
+        window::open_with_settings(resolved.to_spec(), effective, false, cx);
     });
     ExitCode::SUCCESS
 }
