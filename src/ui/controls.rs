@@ -52,7 +52,8 @@ icons! {
     Memory => "memory-stick", Terminal => "term", Close => "close", Plus => "plus", Menu => "menu",
     Columns => "split", Rows => "rows-2", Search => "search", Preferences => "prefs",
     Left => "left", Right => "right", Copy => "copy", Paste => "clipboard",
-    Minus => "minus", Check => "check", Contrast => "contrast", Motion => "move-horizontal"
+    Minus => "minus", Check => "check", Contrast => "contrast", Motion => "move-horizontal",
+    Bell => "bell"
 }
 
 pub(super) fn mix(base: u32, accent: u32, weight: u32) -> u32 {

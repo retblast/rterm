@@ -1,7 +1,7 @@
 //! Embeddable terminal. All session work runs outside the GPUI executor.
 mod grid;
 mod ime;
-use crate::core::{CommandStatus, Session, Snapshot};
+use crate::core::{CommandStatus, Direction, Session, Snapshot};
 use gpui_kit::{prelude::*, *};
 use grid::{Geometry, Position, Selection};
 use std::{path::PathBuf, sync::Arc};
@@ -181,6 +181,69 @@ impl Pane {
             session.search(query)
         }
         cx.notify()
+    }
+    /// Copy the output of the last command. The worker owns the terminal
+    /// and answers with the text. None means the history is gone.
+    pub fn copy_output(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = &self.session else { return };
+        let receiver = session.copy_output();
+        cx.spawn(async move |this, cx| {
+            if let Ok(Some(text)) = receiver.recv().await
+                && !text.is_empty()
+            {
+                let _ = this.update(cx, |_pane, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                });
+            }
+        })
+        .detach();
+    }
+    /// Select the output of the last command. The worker moves the viewport
+    /// to the output and answers with the selected rows.
+    pub fn select_output(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = &self.session else { return };
+        let receiver = session.select_output();
+        cx.spawn(async move |this, cx| {
+            if let Ok(Some((first, col, last, end_col))) = receiver.recv().await {
+                let _ = this.update(cx, |pane, cx| {
+                    let cols = pane
+                        .snapshot
+                        .as_ref()
+                        .and_then(|frame| frame.lines.first())
+                        .map_or(0, |line| line.len());
+                    let rows = pane.snapshot.as_ref().map_or(0, |frame| frame.lines.len());
+                    let end_col = if last >= rows { cols } else { end_col };
+                    let last = last.min(rows.saturating_sub(1));
+                    pane.selection = Some(Selection::new(
+                        Position {
+                            row: first,
+                            col: col.min(cols.saturating_sub(1)),
+                        },
+                        Position {
+                            row: last,
+                            col: end_col.min(cols.saturating_sub(1)),
+                        },
+                    ));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+    /// Move the viewport to the previous or next prompt.
+    pub fn jump_prompt(&mut self, direction: Direction, cx: &mut Context<Self>) {
+        if let Some(session) = &self.session {
+            session.jump_prompt(direction);
+        }
+        cx.notify()
+    }
+    /// True when this pane holds the focus of an active window.
+    pub fn is_focused(&self) -> bool {
+        self.focused
+    }
+    /// Stable identity of the session behind this pane.
+    pub fn session_id(&self) -> Option<u64> {
+        self.snapshot.as_ref().map(|frame| frame.command.session)
     }
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &event.keystroke;

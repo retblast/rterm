@@ -7,7 +7,7 @@ use super::{
     notebook::{GUTTER, HEADER, SHEET_RADIUS, STATUS},
     visible_tabs,
 };
-use crate::pane::Pane;
+use crate::{core::Direction, pane::Pane};
 use gpui_kit::{prelude::*, *};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -37,6 +37,10 @@ pub(super) enum Command {
     Peer,
     Copy,
     Paste,
+    CopyOutput,
+    SelectOutput,
+    Prompt(Direction),
+    Notify,
     Zoom(i32),
     Show(Popup),
     Cancel,
@@ -294,6 +298,12 @@ impl Workspace {
             }
             Copy => self.current().update(cx, |pane, cx| pane.copy(cx)),
             Paste => self.current().update(cx, |pane, cx| pane.paste(cx)),
+            CopyOutput => self.current().update(cx, |pane, cx| pane.copy_output(cx)),
+            SelectOutput => self.current().update(cx, |pane, cx| pane.select_output(cx)),
+            Prompt(direction) => self
+                .current()
+                .update(cx, |pane, cx| pane.jump_prompt(direction, cx)),
+            Notify => self.notify_now(window, cx),
             Zoom(delta) => self.current().update(cx, |pane, cx| pane.zoom(delta, cx)),
             Toggle(field) => self.status.toggle(field),
             Contrast => self.high_contrast = !self.high_contrast,
@@ -359,6 +369,17 @@ impl Workspace {
                     row(Cycle(false), "Next tab", "Ctrl Tab", Icon::Right),
                     row(Copy, "Copy", "Ctrl Shift C", Icon::Copy).group(),
                     row(Paste, "Paste", "Ctrl Shift V", Icon::Paste),
+                    row(CopyOutput, "Copy last output", "", Icon::Copy),
+                    row(SelectOutput, "Select last output", "", Icon::Check),
+                    row(
+                        Prompt(Direction::Previous),
+                        "Previous prompt",
+                        "",
+                        Icon::Left,
+                    )
+                    .group(),
+                    row(Prompt(Direction::Next), "Next prompt", "", Icon::Right),
+                    row(Notify, "Notify command result", "", Icon::Bell),
                     row(Show(Popup::Search), "Find", "Ctrl Shift F", Icon::Search),
                     row(
                         Show(Popup::Preferences),

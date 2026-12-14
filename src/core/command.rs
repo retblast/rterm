@@ -55,13 +55,32 @@ pub struct CommandEvent {
     pub duration: Option<Duration>,
 }
 
-#[derive(Debug, Clone, Copy)]
-enum Marker {
+/// Format a duration for the status strip and for notifications.
+pub fn duration_text(duration: Duration) -> String {
+    let seconds = duration.as_secs_f32();
+    if seconds < 10. {
+        format!("{seconds:.1}s")
+    } else {
+        format!("{}s", seconds.round() as u64)
+    }
+}
+
+/// A prompt or command marker reported by the shell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum MarkerKind {
     PromptStart,
     PromptEnd,
     CommandStart,
     /// The exit code is present only when the shell reported a valid one.
     CommandFinish(Option<i32>),
+}
+
+/// One marker with its position in the fed chunk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct MarkerHit {
+    pub kind: MarkerKind,
+    /// Byte offset just after the marker terminator.
+    pub offset: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -89,6 +108,7 @@ pub(super) struct Observer {
     phase: Phase,
     payload: Vec<u8>,
     oversized: bool,
+    hits: Vec<MarkerHit>,
 }
 
 impl Observer {
@@ -104,7 +124,13 @@ impl Observer {
             phase: Phase::Ground,
             payload: Vec::new(),
             oversized: false,
+            hits: Vec::new(),
         }
+    }
+
+    /// Markers found in the last chunk, with their byte offsets.
+    pub(super) fn take_hits(&mut self) -> Vec<MarkerHit> {
+        std::mem::take(&mut self.hits)
     }
 
     pub(super) fn state(&self) -> CommandState {
@@ -142,7 +168,7 @@ impl Observer {
     /// sequences split across writes keep their parser state.
     pub(super) fn feed(&mut self, bytes: &[u8], now: Instant) -> Vec<CommandEvent> {
         let mut events = Vec::new();
-        for &byte in bytes {
+        for (index, &byte) in bytes.iter().enumerate() {
             match self.phase {
                 Phase::Ground => {
                     if byte == ESC {
@@ -168,7 +194,7 @@ impl Observer {
                 },
                 Phase::Osc => match byte {
                     0x07 | 0x9c => {
-                        self.finish(now, &mut events);
+                        self.finish(index + 1, now, &mut events);
                         self.phase = Phase::Ground;
                     }
                     ESC => self.phase = Phase::OscEscape,
@@ -187,7 +213,7 @@ impl Observer {
                 },
                 Phase::OscEscape => match byte {
                     b'\\' | 0x07 | 0x9c => {
-                        self.finish(now, &mut events);
+                        self.finish(index + 1, now, &mut events);
                         self.phase = Phase::Ground;
                     }
                     ESC => {}
@@ -212,7 +238,7 @@ impl Observer {
         events
     }
 
-    fn finish(&mut self, now: Instant, events: &mut Vec<CommandEvent>) {
+    fn finish(&mut self, offset: usize, now: Instant, events: &mut Vec<CommandEvent>) {
         let payload = std::mem::take(&mut self.payload);
         let oversized = self.oversized;
         self.oversized = false;
@@ -220,6 +246,10 @@ impl Observer {
             return;
         }
         if let Some(marker) = parse(&payload) {
+            self.hits.push(MarkerHit {
+                kind: marker,
+                offset,
+            });
             self.apply(marker, now, events);
         }
     }
@@ -247,15 +277,15 @@ impl Observer {
         events.push(self.event(CommandEventKind::Reset));
     }
 
-    fn apply(&mut self, marker: Marker, now: Instant, events: &mut Vec<CommandEvent>) {
+    fn apply(&mut self, marker: MarkerKind, now: Instant, events: &mut Vec<CommandEvent>) {
         match marker {
-            Marker::PromptStart | Marker::PromptEnd => {
+            MarkerKind::PromptStart | MarkerKind::PromptEnd => {
                 // A prompt marker while a command is still running means
                 // its finish marker was lost.
                 self.lose_sync(events);
                 self.finished = false;
             }
-            Marker::CommandStart => {
+            MarkerKind::CommandStart => {
                 // Duplicate starts (a pipeline can trigger several hooks)
                 // belong to the same command.
                 if self.awaiting {
@@ -271,7 +301,7 @@ impl Observer {
                 self.awaiting = true;
                 events.push(self.event(CommandEventKind::Started));
             }
-            Marker::CommandFinish(code) => {
+            MarkerKind::CommandFinish(code) => {
                 if !self.awaiting {
                     if self.finished {
                         // A duplicate finish for the same command.
@@ -304,15 +334,17 @@ impl Observer {
     }
 }
 
-fn parse(payload: &[u8]) -> Option<Marker> {
+fn parse(payload: &[u8]) -> Option<MarkerKind> {
     let text = std::str::from_utf8(payload).ok()?;
     let rest = text.strip_prefix("133;")?;
     let mut fields = rest.split(';');
     match fields.next()? {
-        "A" => Some(Marker::PromptStart),
-        "B" => Some(Marker::PromptEnd),
-        "C" => Some(Marker::CommandStart),
-        "D" => Some(Marker::CommandFinish(fields.next().and_then(parse_exit))),
+        "A" => Some(MarkerKind::PromptStart),
+        "B" => Some(MarkerKind::PromptEnd),
+        "C" => Some(MarkerKind::CommandStart),
+        "D" => Some(MarkerKind::CommandFinish(
+            fields.next().and_then(parse_exit),
+        )),
         _ => None,
     }
 }
@@ -338,6 +370,15 @@ mod tests {
             events.extend(observer.feed(chunk, now));
         }
         events
+    }
+
+    #[test]
+    fn durations_are_short_and_stable() {
+        assert_eq!(duration_text(Duration::from_millis(0)), "0.0s");
+        assert_eq!(duration_text(Duration::from_millis(1234)), "1.2s");
+        assert_eq!(duration_text(Duration::from_millis(9876)), "9.9s");
+        assert_eq!(duration_text(Duration::from_millis(10_200)), "10s");
+        assert_eq!(duration_text(Duration::from_secs(65)), "65s");
     }
 
     #[test]

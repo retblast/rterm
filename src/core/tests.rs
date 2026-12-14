@@ -109,7 +109,8 @@ fn wait(session: &Session, predicate: impl Fn(&Snapshot) -> bool) -> Arc<Snapsho
         }
         assert!(
             start.elapsed() < Duration::from_secs(5),
-            "terminal did not reach expected state"
+            "terminal did not reach expected state: {:?}",
+            text(&frame).trim()
         );
         thread::sleep(Duration::from_millis(5));
     }
@@ -470,6 +471,434 @@ fn sourced_fish_hook_publishes_command_results() {
     wait(&session, |s| {
         s.command.seq > seq && s.command.status == CommandStatus::Success
     });
+    session.send(b"exit\r".to_vec());
+    wait(&session, |s| s.exited);
+}
+
+#[test]
+fn last_output_copies_text_without_prompt_or_echo() {
+    let mut command = Command::new("bash");
+    command
+        .args(["--noprofile", "--norc", "-i"])
+        .env_remove("BASH_ENV")
+        .env_remove("PROMPT_COMMAND")
+        .env("INPUTRC", "/dev/null")
+        .env("HISTFILE", "/dev/null")
+        .env("PS1", "prompt> ");
+    let session = Session::start(command, 80, 8).unwrap();
+    wait(&session, |s| text(s).contains("prompt>"));
+
+    // Without shell integration there is no command range at all.
+    assert_eq!(session.copy_output().recv_blocking().unwrap(), None);
+
+    session.send(format!("source {}\r", integration_path("rterm.bash").display()).into_bytes());
+    wait(&session, |s| text(s).matches("prompt>").count() >= 2);
+
+    let seq = session.snapshot().command.seq;
+    session.send(b"echo first-line\r".to_vec());
+    wait(&session, |s| {
+        s.command.seq > seq && s.command.status == CommandStatus::Success
+    });
+    let output = session.copy_output().recv_blocking().unwrap();
+    let output = output.expect("output range");
+    assert!(output.contains("first-line"), "{output:?}");
+    assert!(!output.contains("echo first-line"), "{output:?}");
+    assert!(!output.contains("prompt>"), "{output:?}");
+
+    // An empty command keeps an empty range, not a missing one.
+    let seq = session.snapshot().command.seq;
+    session.send(b"true\r".to_vec());
+    wait(&session, |s| {
+        s.command.seq > seq && s.command.status == CommandStatus::Success
+    });
+    let output = session.copy_output().recv_blocking().unwrap();
+    assert_eq!(output.as_deref(), Some(""));
+
+    // Repeated commands replace the range instead of appending to it.
+    let seq = session.snapshot().command.seq;
+    session.send(b"echo second-line\r".to_vec());
+    wait(&session, |s| {
+        s.command.seq > seq && s.command.status == CommandStatus::Success
+    });
+    let output = session.copy_output().recv_blocking().unwrap().unwrap();
+    assert!(output.contains("second-line"), "{output:?}");
+    assert!(!output.contains("first-line"), "{output:?}");
+
+    session.send(b"exit\r".to_vec());
+    wait(&session, |s| s.exited);
+}
+
+#[test]
+fn prompt_navigation_moves_between_prompts() {
+    let mut command = Command::new("bash");
+    command
+        .args(["--noprofile", "--norc", "-i"])
+        .env_remove("BASH_ENV")
+        .env_remove("PROMPT_COMMAND")
+        .env("INPUTRC", "/dev/null")
+        .env("HISTFILE", "/dev/null")
+        .env("PS1", "prompt> ");
+    // A short viewport keeps scrollback, so the jump has room to move.
+    let session = Session::start(command, 80, 4).unwrap();
+    wait(&session, |s| text(s).contains("prompt>"));
+    session.send(format!("source {}\r", integration_path("rterm.bash").display()).into_bytes());
+    wait(&session, |s| text(s).matches("prompt>").count() >= 2);
+
+    for index in 0..4 {
+        let seq = session.snapshot().command.seq;
+        session.send(format!("echo row-{index}\r").into_bytes());
+        wait(&session, |s| {
+            s.command.seq > seq && text(s).contains(&format!("row-{index}"))
+        });
+    }
+    // Wait until the viewport rests at the bottom prompt.
+    wait(&session, |s| {
+        s.lines.last().is_some_and(|line| {
+            line.iter()
+                .map(|c| c.text.as_str())
+                .collect::<String>()
+                .contains("prompt>")
+        })
+    });
+    let before = session.snapshot();
+    let top = before.lines[0]
+        .iter()
+        .map(|c| c.text.as_str())
+        .collect::<String>();
+    // The viewport is at the bottom, so the previous prompt is above it.
+    session.jump_prompt(Direction::Previous);
+    let jumped = wait(&session, |s| {
+        s.lines
+            .first()
+            .is_some_and(|line| line.iter().map(|c| c.text.as_str()).collect::<String>() != top)
+    });
+    let moved = jumped.lines[0]
+        .iter()
+        .map(|c| c.text.as_str())
+        .collect::<String>();
+    assert!(moved.contains("prompt>"), "{moved:?}");
+    // Moving forward reaches the next prompt below.
+    session.jump_prompt(Direction::Next);
+    let forward = wait(&session, |s| {
+        s.lines
+            .first()
+            .is_some_and(|line| line.iter().map(|c| c.text.as_str()).collect::<String>() != moved)
+    });
+    assert!(
+        text(&forward).contains("prompt> echo row-3"),
+        "{}",
+        text(&forward)
+    );
+
+    session.send(b"exit\r".to_vec());
+    wait(&session, |s| s.exited);
+}
+
+#[test]
+fn tracked_ranges_follow_the_cursor_and_read_text() {
+    let mut vt = terminal();
+    let mut history = super::history::History::default();
+    // The prompt and the echoed input sit on their own row. The command
+    // starts on the next row, which is where the output lands.
+    vt.write(b"prompt> echo first-line\r\n").unwrap();
+    history.on_marker(
+        super::command::MarkerKind::CommandStart,
+        vt.cursor().ok(),
+        &mut vt,
+    );
+    vt.write(b"first-line\r\n").unwrap();
+    history.on_marker(
+        super::command::MarkerKind::CommandFinish(Some(0)),
+        vt.cursor().ok(),
+        &mut vt,
+    );
+    let output = history.last_output(&mut vt).unwrap().unwrap();
+    assert_eq!(output, "first-line");
+}
+
+#[test]
+fn output_without_a_trailing_newline_keeps_its_last_row() {
+    let mut vt = terminal();
+    let mut history = super::history::History::default();
+    vt.write(b"prompt> printf x\r\n").unwrap();
+    history.on_marker(
+        super::command::MarkerKind::CommandStart,
+        vt.cursor().ok(),
+        &mut vt,
+    );
+    vt.write(b"x").unwrap();
+    history.on_marker(
+        super::command::MarkerKind::CommandFinish(Some(0)),
+        vt.cursor().ok(),
+        &mut vt,
+    );
+    let output = history.last_output(&mut vt).unwrap().unwrap();
+    assert_eq!(output, "x");
+}
+
+#[test]
+fn output_starts_after_input_echo_on_a_shared_row() {
+    let mut vt = terminal();
+    let mut history = super::history::History::default();
+    // The command-start marker lands after the echoed text on the same
+    // row. The first output row is the next one.
+    vt.write(b"prompt> echo first").unwrap();
+    history.on_marker(
+        super::command::MarkerKind::CommandStart,
+        vt.cursor().ok(),
+        &mut vt,
+    );
+    vt.write(b"\r\nfirst\r\n").unwrap();
+    history.on_marker(
+        super::command::MarkerKind::CommandFinish(Some(0)),
+        vt.cursor().ok(),
+        &mut vt,
+    );
+    let output = history.last_output(&mut vt).unwrap().unwrap();
+    assert_eq!(output, "first");
+}
+
+#[test]
+fn output_on_the_command_row_keeps_its_first_column() {
+    let mut vt = terminal();
+    let mut history = super::history::History::default();
+    // A marker can share a row with the echoed command. The output must
+    // start at the marker column, not at the row start.
+    vt.write(b"prompt> printf x").unwrap();
+    history.on_marker(
+        super::command::MarkerKind::CommandStart,
+        vt.cursor().ok(),
+        &mut vt,
+    );
+    vt.write(b"x").unwrap();
+    history.on_marker(
+        super::command::MarkerKind::CommandFinish(Some(0)),
+        vt.cursor().ok(),
+        &mut vt,
+    );
+    let output = history.last_output(&mut vt).unwrap().unwrap();
+    assert_eq!(output, "x");
+}
+
+#[test]
+fn ranges_survive_reflow() {
+    let mut vt = terminal();
+    let mut history = super::history::History::default();
+    vt.write(b"prompt> echo text\r\n").unwrap();
+    history.on_marker(
+        super::command::MarkerKind::CommandStart,
+        vt.cursor().ok(),
+        &mut vt,
+    );
+    let text = "alpha beta gamma delta";
+    vt.write(format!("{text}\r\n").as_bytes()).unwrap();
+    history.on_marker(
+        super::command::MarkerKind::CommandFinish(Some(0)),
+        vt.cursor().ok(),
+        &mut vt,
+    );
+    assert_eq!(history.last_output(&mut vt).unwrap().as_deref(), Some(text));
+    // Narrower columns reflow the row. The tracked range still covers it.
+    vt.resize(Size::new(10, 4, 1, 1)).unwrap();
+    let output = history.last_output(&mut vt).unwrap().unwrap();
+    assert!(output.contains("alpha"), "{output:?}");
+    assert!(output.contains("gamma"), "{output:?}");
+    assert!(!output.contains("echo text"), "{output:?}");
+}
+
+#[test]
+fn a_pruned_range_is_missing_rather_than_empty() {
+    let mut vt = terminal();
+    let mut history = super::history::History::default();
+    vt.write(b"prompt> echo first\r\n").unwrap();
+    history.on_marker(
+        super::command::MarkerKind::CommandStart,
+        vt.cursor().ok(),
+        &mut vt,
+    );
+    vt.write(b"first\r\n").unwrap();
+    history.on_marker(
+        super::command::MarkerKind::CommandFinish(Some(0)),
+        vt.cursor().ok(),
+        &mut vt,
+    );
+    assert_eq!(
+        history.last_output(&mut vt).unwrap().as_deref(),
+        Some("first")
+    );
+    // Push the range out of the retained history.
+    let line = "x\r\n".repeat(1024);
+    for _ in 0..16 {
+        vt.write(line.as_bytes()).unwrap();
+    }
+    assert_eq!(history.last_output(&mut vt).unwrap(), None);
+}
+
+#[test]
+fn multiline_prompts_keep_the_output_range_clean() {
+    let mut command = Command::new("bash");
+    command
+        .args(["--noprofile", "--norc", "-i"])
+        .env_remove("BASH_ENV")
+        .env_remove("PROMPT_COMMAND")
+        .env("INPUTRC", "/dev/null")
+        .env("HISTFILE", "/dev/null")
+        .env("PS1", "first-line\nsecond-line> ");
+    let session = Session::start(command, 80, 8).unwrap();
+    wait(&session, |s| text(s).contains("second-line>"));
+    session.send(format!("source {}\r", integration_path("rterm.bash").display()).into_bytes());
+    wait(&session, |s| text(s).matches("second-line>").count() >= 2);
+
+    let seq = session.snapshot().command.seq;
+    session.send(b"echo payload\r".to_vec());
+    wait(&session, |s| {
+        s.command.seq > seq && s.command.status == CommandStatus::Success
+    });
+    let output = session.copy_output().recv_blocking().unwrap().unwrap();
+    assert!(output.contains("payload"), "{output:?}");
+    assert!(!output.contains("first-line"), "{output:?}");
+    assert!(!output.contains("second-line"), "{output:?}");
+    assert!(!output.contains("echo payload"), "{output:?}");
+
+    session.send(b"exit\r".to_vec());
+    wait(&session, |s| s.exited);
+}
+
+#[test]
+fn an_adjacent_prompt_does_not_enter_the_output() {
+    let mut vt = terminal();
+    let mut history = super::history::History::default();
+    vt.write(b"prompt> printf x\r\n").unwrap();
+    history.on_marker(
+        super::command::MarkerKind::CommandStart,
+        vt.cursor().ok(),
+        &mut vt,
+    );
+    vt.write(b"x").unwrap();
+    history.on_marker(
+        super::command::MarkerKind::CommandFinish(Some(0)),
+        vt.cursor().ok(),
+        &mut vt,
+    );
+    // The shell prints the next prompt on the same row after the finish
+    // marker. It must never join the copied output.
+    vt.write(b"prompt> ").unwrap();
+    let output = history.last_output(&mut vt).unwrap().unwrap();
+    assert_eq!(output, "x");
+}
+
+#[test]
+fn an_adjacent_prompt_stays_out_after_reflow() {
+    let mut vt = terminal();
+    let mut history = super::history::History::default();
+    vt.write(b"prompt> printf x\r\n").unwrap();
+    history.on_marker(
+        super::command::MarkerKind::CommandStart,
+        vt.cursor().ok(),
+        &mut vt,
+    );
+    vt.write(b"x").unwrap();
+    history.on_marker(
+        super::command::MarkerKind::CommandFinish(Some(0)),
+        vt.cursor().ok(),
+        &mut vt,
+    );
+    vt.write(b"prompt> ").unwrap();
+    assert_eq!(history.last_output(&mut vt).unwrap().as_deref(), Some("x"));
+    // The finish cell follows the text through reflow even when the next
+    // prompt wraps onto the same logical line.
+    vt.resize(Size::new(4, 4, 1, 1)).unwrap();
+    assert_eq!(history.last_output(&mut vt).unwrap().as_deref(), Some("x"));
+}
+
+#[test]
+fn a_multiline_output_stops_before_the_adjacent_prompt() {
+    let mut vt = terminal();
+    let mut history = super::history::History::default();
+    vt.write(b"prompt> printf 'a\\nb'\r\n").unwrap();
+    history.on_marker(
+        super::command::MarkerKind::CommandStart,
+        vt.cursor().ok(),
+        &mut vt,
+    );
+    vt.write(b"a\r\nb").unwrap();
+    history.on_marker(
+        super::command::MarkerKind::CommandFinish(Some(0)),
+        vt.cursor().ok(),
+        &mut vt,
+    );
+    vt.write(b"prompt> ").unwrap();
+    let output = history.last_output(&mut vt).unwrap().unwrap();
+    assert_eq!(output, "a\nb");
+}
+
+#[test]
+fn copy_output_stops_before_the_next_prompt() {
+    // A marker stream with no newline after the output leaves the next
+    // prompt on the same row, the case a real prompt cannot produce
+    // reliably. The script stands in for a shell and keeps the PTY open.
+    let script = "printf '\\033]133;C\\007'; printf x; \
+                  printf '\\033]133;D;0\\007'; printf 'prompt> '; read _";
+    let mut command = Command::new("bash");
+    command.args(["--noprofile", "--norc", "-c", script]);
+    let session = Session::start(command, 80, 8).unwrap();
+    wait(&session, |s| text(s).contains("xprompt>"));
+
+    let output = session.copy_output().recv_blocking().unwrap().unwrap();
+    assert_eq!(output, "x");
+
+    // The selection ends on the output cell, not on the prompt cell.
+    let (first, first_col, last, last_col) =
+        session.select_output().recv_blocking().unwrap().unwrap();
+    assert_eq!((first, first_col), (last, 0));
+    assert_eq!(last_col, 0);
+
+    // Reflow keeps the finish cell on the output side of the boundary.
+    session.resize(8, 8);
+    let output = session.copy_output().recv_blocking().unwrap().unwrap();
+    assert_eq!(output, "x");
+
+    session.send(b"\r".to_vec());
+    wait(&session, |s| s.exited);
+}
+
+#[test]
+fn selecting_the_last_output_reports_its_rows() {
+    let mut command = Command::new("bash");
+    command
+        .args(["--noprofile", "--norc", "-i"])
+        .env_remove("BASH_ENV")
+        .env_remove("PROMPT_COMMAND")
+        .env("INPUTRC", "/dev/null")
+        .env("HISTFILE", "/dev/null")
+        .env("PS1", "prompt> ");
+    let session = Session::start(command, 80, 4).unwrap();
+    wait(&session, |s| text(s).contains("prompt>"));
+    session.send(format!("source {}\r", integration_path("rterm.bash").display()).into_bytes());
+    wait(&session, |s| text(s).matches("prompt>").count() >= 2);
+
+    let seq = session.snapshot().command.seq;
+    session.send(b"printf 'one\\ntwo\\n'\r".to_vec());
+    wait(&session, |s| {
+        s.command.seq > seq && s.command.status == CommandStatus::Success
+    });
+    let output = session.copy_output().recv_blocking().unwrap().unwrap();
+    assert_eq!(output, "one\ntwo");
+    let (first, col, last, _) = session.select_output().recv_blocking().unwrap().unwrap();
+    assert_eq!(col, 0);
+    assert_eq!(last - first, 1);
+    let frame = wait(&session, |s| {
+        text(s).contains("one") && text(s).contains("two")
+    });
+    let row_text = |row: usize| {
+        frame.lines[row]
+            .iter()
+            .map(|cell| cell.text.as_str())
+            .collect::<String>()
+    };
+    assert!(row_text(first).contains("one"), "{first}");
+    assert!(row_text(last).contains("two"), "{last}");
+
     session.send(b"exit\r".to_vec());
     wait(&session, |s| s.exited);
 }

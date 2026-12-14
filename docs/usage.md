@@ -67,6 +67,8 @@ The Nix package sets `RTERM_SHELL_INTEGRATION_DIR` for its child shells.
 To opt in, source the file for your shell from that directory. For a
 development build, use the checkout's `scripts/shell-integration` directory.
 Use one integration at a time.
+Bash requires version 4.4 or later with the default `promptvars` option.
+Its hook uses `PS0` and leaves DEBUG traps unchanged.
 
 ```sh
 # Choose the line for the current shell.
@@ -79,6 +81,38 @@ rterm does not edit your dotfiles. Without markers the status stays
 unknown and the chrome stays normal. Remote shells and multiplexers
 are separate cases: the markers must reach rterm unchanged, or the
 status stays unknown.
+
+## History and notifications
+
+The same OSC 133 markers give rterm the boundaries of the last command.
+Use the menu to jump to the previous or next prompt, to select the last
+command output, or to copy that output to the clipboard. The copied text
+holds the output only. It leaves out the prompt, the echoed input and
+control sequences. A command that printed nothing has no text to copy
+and leaves the clipboard unchanged. A range that left the retained
+scrollback has no text to copy.
+
+The boundaries follow the cell through scrolling, pruning and reflow, so
+a jump and a copy still point at the same command after the terminal
+resizes or the history moves.
+
+The status strip shows the duration of the last command next to its exit
+code, for example `Exit 0 · 1.2s`.
+
+Completion notifications are off by default. Set `RTERM_NOTIFICATIONS` to
+`unfocused` to notify only for panes that do not hold the focus, or to
+`always` to notify for every finished command. Set
+`RTERM_NOTIFICATION_THRESHOLD` to a number of seconds to ignore short
+commands. The menu command `Notify command result` raises one notice for
+the running command when it finishes, or for the latest result if idle.
+It bypasses the policy and threshold. Each result can raise one notice. The notice carries the
+exit code and the duration only. It never carries output or command text.
+Activating the notice focuses the pane again when it still exists.
+
+The notice service is optional. rterm uses `notify-send` by default. Set
+`RTERM_NOTIFY_COMMAND` to another libnotify-compatible program. A missing
+service is ignored. At most four notification helpers can wait for a
+response at once. Additional notices are skipped while all four are busy.
 
 ## Keyboard and mouse
 

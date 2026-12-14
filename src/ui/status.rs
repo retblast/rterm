@@ -1,6 +1,6 @@
 //! The footer reports only the focused pane. Never read procfs during layout.
 use super::{Workspace, controls::Icon, notebook::STATUS};
-use crate::core::{CommandStatus, Snapshot};
+use crate::core::{CommandStatus, Snapshot, duration_text};
 use gpui_kit::{prelude::*, *};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -58,7 +58,13 @@ impl Status {
                 CommandStatus::Interrupted => Some("Interrupted".to_string()),
                 CommandStatus::Unknown | CommandStatus::Exited => None,
             };
-            if let Some(text) = text {
+            if let Some(mut text) = text {
+                if command.status != CommandStatus::Running
+                    && let Some(duration) = command.duration
+                {
+                    text.push_str(" · ");
+                    text.push_str(&duration_text(duration));
+                }
                 info.push((Exit, text));
             }
         }
@@ -220,6 +226,24 @@ mod tests {
         );
         assert!(shown(CommandStatus::Unknown, None).is_empty());
         assert!(shown(CommandStatus::Exited, Some(1)).is_empty());
+    }
+
+    #[test]
+    fn exit_field_appends_the_duration() {
+        let config = Status::parse("exit");
+        let frame = Snapshot {
+            command: CommandState {
+                status: CommandStatus::Success,
+                exit_code: Some(0),
+                duration: Some(std::time::Duration::from_millis(1234)),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert_eq!(
+            config.trailing(&frame, 800.),
+            [(Exit, "Exit 0 · 1.2s".into())]
+        );
     }
 
     #[test]

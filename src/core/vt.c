@@ -289,13 +289,16 @@ size_t rt_mouse(Vt *vt, uint16_t x, uint16_t y, uint8_t button, uint8_t action,
 	return written;
 }
 
-// Search uses physical screen rows. The two selection references and
-// formatter borrow the terminal only for the duration of this call.
-size_t rt_history(Vt *vt, uint32_t first, uint32_t last, uint8_t *buf, size_t cap) {
+// Plain text of a screen rectangle. The start column lets a caller skip a
+// prompt or echoed input that shares the first row. Search uses column 0.
+// The two selection references and formatter borrow the terminal only for
+// the duration of this call.
+size_t rt_history_from(Vt *vt, uint16_t first_x, uint32_t first, uint16_t last_x, uint32_t last,
+                       uint8_t *buf, size_t cap) {
 	GhosttySelection sel = GHOSTTY_INIT_SIZED(GhosttySelection);
 	sel.start.size = sel.end.size = sizeof(GhosttyGridRef);
-	GhosttyPoint start = {.tag = GHOSTTY_POINT_TAG_SCREEN, .value.coordinate = {0, first}};
-	GhosttyPoint end = {.tag = GHOSTTY_POINT_TAG_SCREEN, .value.coordinate = {vt->size.columns - 1, last}};
+	GhosttyPoint start = {.tag = GHOSTTY_POINT_TAG_SCREEN, .value.coordinate = {first_x, first}};
+	GhosttyPoint end = {.tag = GHOSTTY_POINT_TAG_SCREEN, .value.coordinate = {last_x, last}};
 	if (ghostty_terminal_grid_ref(vt->term, start, &sel.start) ||
 	    ghostty_terminal_grid_ref(vt->term, end, &sel.end)) return SIZE_MAX;
 	GhosttyFormatterTerminalOptions options = GHOSTTY_INIT_SIZED(GhosttyFormatterTerminalOptions);
@@ -322,6 +325,46 @@ void rt_scroll_to(Vt *vt, size_t row) {
 	ghostty_terminal_scroll_viewport(vt->term, (GhosttyTerminalScrollViewport){
 		.tag = GHOSTTY_SCROLL_VIEWPORT_ROW, .value.row = row,
 	});
+}
+
+// Cursor position in absolute screen coordinates. The cursor row is
+// relative to the active area, so the first active row converts it to a
+// screen coordinate. The viewport offset is not used: it moves when the
+// user scrolls, but the active area stays at the end of the history.
+bool rt_cursor(Vt *vt, uint16_t *col, uint32_t *row) {
+	uint16_t x, y;
+	if (ghostty_terminal_get(vt->term, GHOSTTY_TERMINAL_DATA_CURSOR_X, &x)) return false;
+	if (ghostty_terminal_get(vt->term, GHOSTTY_TERMINAL_DATA_CURSOR_Y, &y)) return false;
+	GhosttyTerminalScrollbar bar;
+	if (ghostty_terminal_get(vt->term, GHOSTTY_TERMINAL_DATA_SCROLLBAR, &bar)) return false;
+	size_t active = vt->size.rows;
+	size_t first = bar.total > active ? bar.total - active : 0;
+	*col = x;
+	*row = (uint32_t)(first + y);
+	return true;
+}
+
+// Track a cell in screen coordinates. The reference follows the cell
+// through scrolling, pruning and reflow, and reports no value once the
+// cell leaves the retained history.
+bool rt_track(Vt *vt, uint16_t x, uint32_t y, GhosttyTrackedGridRef *out) {
+	GhosttyPoint point = {.tag = GHOSTTY_POINT_TAG_SCREEN, .value.coordinate = {x, y}};
+	return ghostty_terminal_grid_ref_track(vt->term, point, out) == GHOSTTY_SUCCESS;
+}
+
+// Current screen position of a tracked reference. The column matters when
+// a range starts after a prompt or echoed input on the same row.
+bool rt_tracked_point(GhosttyTrackedGridRef ref, uint16_t *x, uint32_t *y) {
+	GhosttyPointCoordinate point;
+	if (ghostty_tracked_grid_ref_point(ref, GHOSTTY_POINT_TAG_SCREEN, &point) != GHOSTTY_SUCCESS)
+		return false;
+	*x = point.x;
+	*y = point.y;
+	return true;
+}
+
+void rt_tracked_free(GhosttyTrackedGridRef ref) {
+	ghostty_tracked_grid_ref_free(ref);
 }
 
 size_t rt_focus(Vt *vt, bool focused, char *out, size_t cap) {

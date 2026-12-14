@@ -9,7 +9,12 @@ use std::{path::PathBuf, time::Instant};
 
 use gpui_kit::{prelude::*, *};
 
-use crate::{core::CommandStatus, pane::Pane, theme::Theme};
+use crate::{
+    core::{CommandEventKind, CommandState, CommandStatus},
+    notify,
+    pane::Pane,
+    theme::Theme,
+};
 use controls::{Motion, chrome_base, chrome_wash, error_wash, frost_gradient, frost_wash};
 use notebook::{GUTTER, HEADER, NotebookSurface, STATUS};
 use popup::{Command, Popup};
@@ -18,6 +23,8 @@ struct Tab {
     pane: Entity<Pane>,
     _focus: Subscription,
     _metadata: Subscription,
+    last_notice: u64,
+    armed: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -83,6 +90,7 @@ pub struct Workspace {
     reduce_transparency: bool,
     blurred: bool,
     status: status::Status,
+    notifications: notify::Settings,
     error_wash: f32,
     error_from: f32,
     error_to: f32,
@@ -108,6 +116,7 @@ pub fn workspace(cwd: PathBuf, window: &mut Window, cx: &mut Context<Workspace>)
         reduce_transparency: false,
         blurred: false,
         status: status::Status::new(),
+        notifications: notify::Settings::from_env(),
         error_wash: 0.,
         error_from: 0.,
         error_to: 0.,
@@ -149,6 +158,51 @@ impl Workspace {
         self.current().focus_handle(cx).focus(window, cx);
     }
 
+    /// Focus the pane that owns the session. The tab switches when the
+    /// pane lives in another tab of this window. A session that no longer
+    /// exists is ignored.
+    fn focus_session(&mut self, session: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self
+            .tabs
+            .iter()
+            .position(|tab| tab.pane.read(cx).session_id() == Some(session))
+        else {
+            return;
+        };
+        self.active = index;
+        self.remember_pane();
+        window.activate_window();
+        self.tabs[index].pane.focus_handle(cx).focus(window, cx);
+        cx.notify();
+    }
+
+    /// Raise a notice for the latest command in the focused pane. The
+    /// action ignores the policy and the threshold.
+    fn notify_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let pane = self.current().clone();
+        let Some(frame) = pane.read(cx).frame() else {
+            return;
+        };
+        let command = frame.command;
+        let tab = &mut self.tabs[self.active];
+        if command.status == CommandStatus::Running {
+            tab.armed = Some(command.seq);
+            return;
+        }
+        if tab.last_notice >= command.seq {
+            return;
+        }
+        if !matches!(
+            command.status,
+            CommandStatus::Success | CommandStatus::Failure | CommandStatus::Interrupted
+        ) {
+            return;
+        }
+        tab.last_notice = command.seq;
+        let settings = self.notifications.clone();
+        raise_notice(&settings, window.window_handle(), command, cx);
+    }
+
     fn open_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.reveal = notebook::Reveal::default();
         let cwd = self
@@ -178,11 +232,53 @@ impl Workspace {
             )
         };
         let mut last = get_metadata(pane.read(cx));
-        let metadata = cx.observe(&pane, move |_, pane, cx| {
+        let handle = window.window_handle();
+        let settings = self.notifications.clone();
+        // A single redraw can contain several completed commands.
+        // Evaluate each once, even if focus changes before the next redraw.
+        let mut evaluated = 0u64;
+        let metadata = cx.observe(&pane, move |view, pane, cx| {
             let current = get_metadata(pane.read(cx));
             if last != current {
                 last = current;
                 cx.notify();
+            }
+            let Some(frame) = pane.read(cx).frame() else {
+                return;
+            };
+            if frame.command.seq <= evaluated {
+                return;
+            }
+            let Some(tab) = view.tabs.iter_mut().find(|tab| tab.pane.entity_id() == id) else {
+                return;
+            };
+            let session = frame.command.session;
+            let events = frame.command_events.clone();
+            let focused = pane.read(cx).is_focused();
+            for event in events.iter() {
+                if event.seq <= evaluated || event.kind != CommandEventKind::Finished {
+                    continue;
+                }
+                evaluated = event.seq;
+                let armed = tab.armed == Some(event.seq);
+                if armed {
+                    tab.armed = None;
+                }
+                if event.seq <= tab.last_notice
+                    || (!armed && !settings.allows(focused, event.duration))
+                {
+                    continue;
+                }
+                tab.last_notice = event.seq;
+                let command = CommandState {
+                    session,
+                    seq: event.seq,
+                    status: event.status,
+                    exit_code: event.exit_code,
+                    duration: event.duration,
+                    started_at: None,
+                };
+                raise_notice(&settings, handle, command, cx);
             }
         });
         self.active = self.tabs.len();
@@ -190,6 +286,8 @@ impl Workspace {
             pane,
             _focus: focus,
             _metadata: metadata,
+            last_notice: 0,
+            armed: None,
         });
         self.focus_grid(window, cx);
         cx.notify();
@@ -497,6 +595,43 @@ impl Render for Workspace {
                 root.child(self.panel(popup, window, cx))
             })
     }
+}
+
+/// Raise a completion notice for one session. The notice carries the exit
+/// code and the duration only. Command text and output never leave the
+/// session. The notice service runs on its own thread because it waits
+/// for the user.
+fn raise_notice(
+    settings: &notify::Settings,
+    handle: AnyWindowHandle,
+    command: CommandState,
+    cx: &mut Context<Workspace>,
+) {
+    let Some(notice) = notify::Notice::for_command(&command) else {
+        return;
+    };
+    let Some(slot) = notify::Slot::acquire() else {
+        return;
+    };
+    let settings = settings.clone();
+    let session = command.session;
+    let (sender, receiver) = async_channel::bounded(1);
+    let _ = std::thread::Builder::new()
+        .name("rterm-notify".into())
+        .spawn(move || {
+            let _slot = slot;
+            let _ = sender.send_blocking(notify::show(&settings, &notice));
+        });
+    cx.spawn(async move |this, cx| {
+        if let Ok(true) = receiver.recv().await {
+            let _ = cx.update_window(handle, |_, window, cx| {
+                let _ = this.update(cx, |view, cx| {
+                    view.focus_session(session, window, cx);
+                });
+            });
+        }
+    })
+    .detach();
 }
 
 #[cfg(test)]

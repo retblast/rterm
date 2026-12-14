@@ -274,14 +274,68 @@ def command_state_session(home, _pid, pointer):
     enter("runprobe")
     wait_for((home / "running").is_file, "running marker")
     wait_for(normal, "cleared error on command start")
-    (home / "finish").touch()
-    wait_for((home / "finished").is_file, "command completion")
-    capture("successful-command")
+    # Headless Sway drops keyboard focus when the last wtype client exits.
+    # Keep a virtual keyboard connected while the foreground job finishes.
+    with sp.Popen(["wtype", "-s", "1800"]) as keyboard:
+        time.sleep(0.5)
+        (home / "finish").touch()
+        wait_for((home / "finished").is_file, "command completion")
+        capture("successful-command")
+        assert keyboard.poll() is None
     assert normal(), "Success restored a stale error"
     enter("failprobe")
     wait_for(failed, "second failure")
     enter("unknownprobe")
     wait_for(normal, "missing status")
+    assert not (home / "notices").exists(), "Focused command raised a notice"
+    enter("backgroundprobe")
+    wait_for((home / "waiting").is_file, "background command started")
+    shortcut("t")
+    shells(4)
+    (home / "release").touch()
+    notices = home / "notices"
+    wait_for(lambda: notices.exists() and "Exit 101" in notices.read_text(), "notice")
+    assert normal(), "Hidden failure tinted the active tab"
+    (home / "activate").touch()
+    wait_for(failed, "notice activation restored the failed split")
+    capture("notice-focus")
+    def menu_from_end(steps, screenshot=False):
+        # Keep the same keyboard connected from opening the menu
+        # through activating its item, even on a seat without hardware.
+        args = ["wtype", "-s", "650", "-k", "F10", "-s", "1500", "-k", "End"]
+        args.extend(["-k", "Up"] * steps)
+        with sp.Popen([*args, "-k", "Return", "-s", "300"]) as keyboard:
+            wait_for(lambda: min(pixels("1300,210 1x1")) > 140, "mapped history menu")
+            if screenshot:
+                capture("history-menu")
+            assert keyboard.wait(timeout=6) == 0
+        wait_for(lambda: max(pixels("1300,210 1x1")) < 90, "menu closed")
+
+    # The third row from the end requests the latest result. It must
+    # never repeat a notice that already activated this pane.
+    menu_from_end(2, screenshot=True)
+    enter("activationprobe")
+    wait_for((home / "activated-pid").is_file, "typing after notice activation")
+    assert (home / "activated-pid").read_text().strip() == (
+        home / "pids"
+    ).read_text().splitlines()[0]
+    lines = notices.read_text().splitlines()
+    assert lines[:4] == [
+        "--app-name=rterm", "--expire-time=15000", "--action=focus=Focus", "Command failed"
+    ], lines
+    assert len(lines) == 5 and lines[4].startswith("Exit 101 · "), lines
+
+    # Exercise the native menu and clipboard with a controlled marker
+    # stream. The next prompt shares the final output row.
+    enter("copyprobe")
+    wait_for(normal, "copy fixture completed")
+    menu_from_end(6)
+    key("-d", "30", "captureprobe ")
+    shortcut("v")
+    key("-k", "Return")
+    copied = home / "copied"
+    wait_for(copied.is_file, "paste from Copy last output")
+    assert copied.read_text() == "result-only", copied.read_text()
 
 
 def frost_session(home, _pid, pointer):
@@ -1033,6 +1087,26 @@ def session(home, command, fish, ime, check=accept):
     )
     if render_node:
         os.environ["WLR_RENDER_DRM_DEVICE"] = render_node
+    if check is command_state_session:
+        helper = home / "fake-notify"
+        helper.write_text(
+            f"#!{shutil.which('bash')}\n"
+            + r"""
+printf '%s\n' "$@" >> "$HOME/notices"
+for ((i=0; i<200; i++)); do
+    [[ -e "$HOME/activate" ]] && break
+    sleep .05
+done
+[[ -e "$HOME/activate" ]] || exit 1
+echo focus
+"""
+        )
+        helper.chmod(0o700)
+        os.environ.update(
+            RTERM_NOTIFY_COMMAND=str(helper),
+            RTERM_NOTIFICATIONS="unfocused",
+            RTERM_NOTIFICATION_THRESHOLD="0",
+        )
     # Do not activate desktop services such as the document portal.
     config = home / "bus.conf"
     config.write_text("""<busconfig>
@@ -1161,6 +1235,15 @@ runprobe() {
     while [[ ! -e "$HOME/finish" ]]; do sleep .05; done
     printf '\e]133;D;0\a\e]133;A\a'
     touch "$HOME/finished"
+}
+activationprobe() { echo "$$" > "$HOME/activated-pid"; }
+copyprobe() { printf '\e]133;C\aresult-only\e]133;D;0\a\e]133;A\a'; }
+captureprobe() { printf '%s' "$*" > "$HOME/copied"; }
+backgroundprobe() {
+    printf '\e]133;C\a'
+    touch "$HOME/waiting"
+    while [[ ! -e "$HOME/release" ]]; do sleep .05; done
+    printf 'private-output\n\e]133;D;101\a\e]133;A\a'
 }
 unknownprobe() { printf '\e]133;C\a\e]133;D\a\e]133;A\a'; }
 """

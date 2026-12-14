@@ -60,7 +60,15 @@ unsafe extern "C" {
     fn rt_scroll(vt: Handle, delta: i32);
     fn rt_scroll_to(vt: Handle, row: usize);
     fn rt_position(vt: Handle, total: *mut usize, offset: *mut usize) -> bool;
-    fn rt_history(vt: Handle, first: u32, last: u32, buf: *mut u8, cap: usize) -> usize;
+    fn rt_history_from(
+        vt: Handle,
+        first_x: u16,
+        first: u32,
+        last_x: u16,
+        last: u32,
+        buf: *mut u8,
+        cap: usize,
+    ) -> usize;
     fn rt_write(vt: Handle, data: *const u8, len: usize, out: *mut u8, cap: usize) -> usize;
     fn rt_update(vt: Handle, frame: *mut Frame) -> bool;
     fn rt_row(vt: Handle, dirty: *mut bool) -> bool;
@@ -86,12 +94,25 @@ unsafe extern "C" {
         out: *mut u8,
         cap: usize,
     ) -> usize;
+    fn rt_cursor(vt: Handle, col: *mut u16, row: *mut u32) -> bool;
+    fn rt_track(vt: Handle, x: u16, y: u32, out: *mut *mut c_void) -> bool;
+    fn rt_tracked_point(reference: *mut c_void, x: *mut u16, row: *mut u32) -> bool;
+    fn rt_tracked_free(reference: *mut c_void);
 }
+
+/// A tracked cell reference. The index points into the owning terminal's
+/// reference list. References follow their cell through reflow and report
+/// no value once the cell leaves the retained history.
+pub(super) type Tracked = usize;
 
 pub(super) struct Vt {
     handle: NonNull<c_void>,
     size: Size,
     replies: Vec<u8>,
+    /// Tracked references by slot. A null slot is free for reuse.
+    tracked: Vec<*mut c_void>,
+    /// Free slot indices.
+    free: Vec<usize>,
 }
 
 fn check(ok: bool) -> io::Result<()> {
@@ -110,7 +131,71 @@ impl Vt {
             handle,
             size,
             replies: vec![0; 256 * 1024],
+            tracked: Vec::new(),
+            free: Vec::new(),
         })
+    }
+
+    /// Cursor column and absolute screen row.
+    pub fn cursor(&self) -> io::Result<(u16, u32)> {
+        let (mut col, mut row) = (0u16, 0u32);
+        if !unsafe { rt_cursor(self.handle.as_ptr(), &mut col, &mut row) } {
+            return Err(io::Error::other("cursor position unavailable"));
+        }
+        Ok((col, row))
+    }
+
+    /// Track a cell in screen coordinates.
+    pub fn track(&mut self, x: u16, y: u32) -> Option<Tracked> {
+        let mut reference: *mut c_void = std::ptr::null_mut();
+        if !unsafe { rt_track(self.handle.as_ptr(), x, y, &mut reference) } {
+            return None;
+        }
+        // Free slots are reused so the slot index stays valid for every
+        // reference the caller still holds.
+        match self.free.pop() {
+            Some(slot) => {
+                self.tracked[slot] = reference;
+                Some(slot)
+            }
+            None => {
+                self.tracked.push(reference);
+                Some(self.tracked.len() - 1)
+            }
+        }
+    }
+
+    /// Current screen row of a tracked reference. None means the range
+    /// expired and its text is gone.
+    pub fn tracked_row(&self, tracked: Tracked) -> Option<u32> {
+        self.tracked_point(tracked).map(|(_, row)| row)
+    }
+
+    /// Current screen position of a tracked reference.
+    pub fn tracked_point(&self, tracked: Tracked) -> Option<(u16, u32)> {
+        let reference = *self.tracked.get(tracked)?;
+        if reference.is_null() {
+            return None;
+        }
+        let (mut x, mut row) = (0u16, 0u32);
+        if !unsafe { rt_tracked_point(reference, &mut x, &mut row) } {
+            return None;
+        }
+        Some((x, row))
+    }
+
+    /// Forget a tracked reference. The slot is reused later. Forgetting the
+    /// same slot twice is safe.
+    pub fn forget(&mut self, tracked: Tracked) {
+        let Some(slot) = self.tracked.get_mut(tracked) else {
+            return;
+        };
+        if slot.is_null() {
+            return;
+        }
+        unsafe { rt_tracked_free(*slot) };
+        *slot = std::ptr::null_mut();
+        self.free.push(tracked);
     }
 
     pub fn resize(&mut self, size: Size) -> io::Result<()> {
@@ -136,6 +221,12 @@ impl Vt {
         unsafe { rt_scroll_to(self.handle.as_ptr(), top) }
     }
 
+    /// Scroll so that the given absolute row becomes the first visible row.
+    /// The terminal clamps the request to the retained history.
+    pub fn show_row(&mut self, row: usize) {
+        unsafe { rt_scroll_to(self.handle.as_ptr(), row) }
+    }
+
     pub fn position(&self) -> io::Result<(usize, usize)> {
         let (mut total, mut offset) = (0, 0);
         check(unsafe { rt_position(self.handle.as_ptr(), &mut total, &mut offset) })?;
@@ -148,11 +239,30 @@ impl Vt {
         last: usize,
         buf: &'a mut Vec<u8>,
     ) -> io::Result<&'a str> {
+        self.history_from(0, first, self.last_column(), last, buf)
+    }
+
+    pub fn last_column(&self) -> u16 {
+        self.size.cols - 1
+    }
+
+    /// Plain text of a screen rectangle. The start column skips a prompt
+    /// or echoed input on the first row.
+    pub fn history_from<'a>(
+        &mut self,
+        first_x: u16,
+        first: usize,
+        last_x: u16,
+        last: usize,
+        buf: &'a mut Vec<u8>,
+    ) -> io::Result<&'a str> {
         loop {
             let len = unsafe {
-                rt_history(
+                rt_history_from(
                     self.handle.as_ptr(),
+                    first_x,
                     first as u32,
+                    last_x,
                     last as u32,
                     buf.as_mut_ptr(),
                     buf.len(),
@@ -316,6 +426,13 @@ impl Vt {
 
 impl Drop for Vt {
     fn drop(&mut self) {
+        // Tracked references stay valid until they are freed. They are
+        // released before the terminal they point into.
+        for reference in self.tracked.drain(..) {
+            if !reference.is_null() {
+                unsafe { rt_tracked_free(reference) };
+            }
+        }
         // NonNull has a single owner and is released after the last callback.
         unsafe { rt_free(self.handle.as_ptr()) }
     }

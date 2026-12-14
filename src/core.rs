@@ -1,11 +1,15 @@
 //! A session has one PTY owner. It publishes immutable snapshots and at
 //! most one pending change notification, independent of UI frame rate.
 mod command;
+mod history;
 mod pty;
 mod search;
 mod vt;
 
-pub use command::{CommandEvent, CommandEventKind, CommandState, CommandStatus};
+pub use command::{CommandEvent, CommandEventKind, CommandState, CommandStatus, duration_text};
+pub use history::Direction;
+/// Inclusive start row, start column, end row and end column in the viewport.
+pub type OutputSelection = (usize, usize, usize, usize);
 
 use pty::Pty;
 use std::{
@@ -92,6 +96,13 @@ enum Input {
     Key(String, String, u8),
     Focus(bool),
     Mouse(u16, u16, u8, u8),
+    /// Ask the worker for the text of the last command output.
+    CopyOutput(async_channel::Sender<Option<String>>),
+    /// Ask the worker to move the viewport to the last command output and
+    /// report the selected rows and the first selected column.
+    SelectOutput(async_channel::Sender<Option<OutputSelection>>),
+    /// Move the viewport to the previous or next prompt.
+    JumpPrompt(Direction),
 }
 
 impl Input {
@@ -156,6 +167,7 @@ impl Session {
             search: search::Search::default(),
             observer,
             command_events: VecDeque::new(),
+            history: history::History::default(),
         };
         thread::Builder::new()
             .name("rterm-pty".into())
@@ -232,6 +244,28 @@ impl Session {
         self.enqueue(Input::Search(query));
     }
 
+    /// Request the text of the last command output. The worker owns the
+    /// terminal, so it answers on the returned channel. None means the
+    /// history is gone. An empty string means the command printed nothing.
+    pub fn copy_output(&self) -> async_channel::Receiver<Option<String>> {
+        let (reply, receiver) = async_channel::bounded(1);
+        self.enqueue(Input::CopyOutput(reply));
+        receiver
+    }
+
+    /// Select the last command output. The worker moves the viewport to the
+    /// output and answers with the selected rows and first column.
+    pub fn select_output(&self) -> async_channel::Receiver<Option<OutputSelection>> {
+        let (reply, receiver) = async_channel::bounded(1);
+        self.enqueue(Input::SelectOutput(reply));
+        receiver
+    }
+
+    /// Move the viewport to the previous or next prompt.
+    pub fn jump_prompt(&self, direction: Direction) {
+        self.enqueue(Input::JumpPrompt(direction));
+    }
+
     fn enqueue(&self, input: Input) {
         let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
         if matches!(input, Input::Resize(_)) && matches!(queue.items.back(), Some(Input::Resize(_)))
@@ -265,6 +299,7 @@ struct Worker {
     search: search::Search,
     observer: command::Observer,
     command_events: VecDeque<CommandEvent>,
+    history: history::History,
 }
 
 impl Worker {
@@ -345,6 +380,22 @@ impl Worker {
                     self.search.start(query, vt)?;
                     dirty = true;
                 }
+                Input::CopyOutput(reply) => {
+                    // A formatter error (e.g. an oversized range) must not
+                    // terminate the PTY or replace the clipboard.
+                    let text = self.history.last_output(vt).unwrap_or_default();
+                    let _ = reply.try_send(text);
+                }
+                Input::SelectOutput(reply) => {
+                    let rows = self.history.select_output(vt).unwrap_or_default();
+                    let _ = reply.try_send(rows);
+                    dirty = true;
+                }
+                Input::JumpPrompt(direction) => {
+                    if self.history.jump(vt, direction)? {
+                        dirty = true;
+                    }
+                }
                 _ if pty.is_none() => continue,
                 Input::Focus(active) => self.pending.extend(vt.focus(active)?),
                 Input::Mouse(x, y, button, action) => {
@@ -376,7 +427,7 @@ impl Worker {
 
     // Reap the child before publishing the exit. Keep only the VT and
     // the wake pipe until the last handle to the pane goes away.
-    fn history(&mut self, mut vt: Vt) -> io::Result<()> {
+    fn finalize(&mut self, mut vt: Vt) -> io::Result<()> {
         self.frame.exited = true;
         self.frame.busy = false;
         self.frame.foreground = None;
@@ -481,10 +532,25 @@ impl Worker {
                         }
                         Ok(n) => {
                             // The observer reads the same bytes. The VT
-                            // still receives them unchanged below.
+                            // still receives them unchanged below. Marker
+                            // bytes split the chunk so the cursor can be
+                            // captured exactly at each boundary.
                             let events = self.observer.feed(&buf[..n], Instant::now());
                             self.observe(events);
-                            self.pending.extend(vt.write(&buf[..n])?);
+                            let hits = self.observer.take_hits();
+                            let mut start = 0;
+                            for hit in hits {
+                                let end = hit.offset.min(n);
+                                if end > start {
+                                    self.pending.extend(vt.write(&buf[start..end])?);
+                                    start = end;
+                                }
+                                let cursor = vt.cursor().ok();
+                                self.history.on_marker(hit.kind, cursor, &mut vt);
+                            }
+                            if start < n {
+                                self.pending.extend(vt.write(&buf[start..n])?);
+                            }
                             dirty = true;
                             if self.pending.len() >= 9 * 1024 * 1024 {
                                 break;
@@ -504,7 +570,7 @@ impl Worker {
                     self.observe(vec![event]);
                 }
                 drop(pty);
-                return self.history(vt);
+                return self.finalize(vt);
             }
             if ready.write {
                 match pty.master.write(self.pending.as_slices().0) {
