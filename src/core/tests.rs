@@ -350,6 +350,27 @@ fn interactive_job_control_and_interrupt() {
 }
 
 #[test]
+fn directory_changes_without_terminal_input() {
+    let mut command = Command::new("bash");
+    command
+        .args([
+            "--noprofile",
+            "--norc",
+            "-c",
+            "echo ready; sleep 0.2; cd /; read -r line",
+        ])
+        .env_remove("BASH_ENV")
+        .current_dir(std::env::temp_dir());
+    let session = Session::start(command, 80, 8).unwrap();
+    let initial = wait(&session, |s| text(s).contains("ready"));
+    if initial.cwd.is_some() {
+        wait(&session, |s| {
+            s.cwd.as_deref() == Some(std::path::Path::new("/"))
+        });
+    }
+}
+
+#[test]
 fn directory_changes_follow_the_shell() {
     let mut command = Command::new("bash");
     command

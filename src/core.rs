@@ -599,8 +599,8 @@ impl Worker {
 
     fn drive(&mut self, mut pty: Pty) -> io::Result<()> {
         let mut vt = Vt::with_options(self.size, &self.options)?;
-        self.frame.cwd = pty.cwd();
         let mut dirty = true;
+        let mut first_output = true;
         let mut next_frame = Instant::now();
         let mut check_busy = None;
         let mut sample_at = next_frame;
@@ -619,14 +619,15 @@ impl Worker {
                 let foreground = pty.foreground();
                 dirty |= self.frame.foreground != foreground;
                 self.frame.foreground = foreground;
-                sample_at = now + Duration::from_secs(2);
-            }
-            if check_busy.is_some_and(|time| now >= time) {
-                dirty |= self.frame.busy != pty.busy();
+                // A profile can change directory without input from the PTY.
                 if let Some(cwd) = pty.cwd() {
                     dirty |= self.frame.cwd.as_ref() != Some(&cwd);
                     self.frame.cwd = Some(cwd);
                 }
+                sample_at = now + Duration::from_secs(2);
+            }
+            if check_busy.is_some_and(|time| now >= time) {
+                dirty |= self.frame.busy != pty.busy();
                 check_busy = None;
             }
             if dirty && now >= next_frame {
@@ -675,6 +676,12 @@ impl Worker {
                             break;
                         }
                         Ok(n) => {
+                            // Sample again when the initial prompt arrives. The
+                            // startup script may have run after our first sample.
+                            if first_output {
+                                first_output = false;
+                                sample_at = Instant::now();
+                            }
                             // The observer reads the same bytes. The VT
                             // still receives them unchanged below. Marker
                             // bytes split the chunk so the cursor can be
