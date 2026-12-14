@@ -21,6 +21,14 @@ const GAP: f32 = 4.;
 const FOOT: f32 = 8.;
 const CORNER: f32 = 10.;
 
+struct TabDragPreview;
+
+impl Render for TabDragPreview {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
 struct Layout {
     start: usize,
     count: usize,
@@ -391,9 +399,10 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let id = pane;
-        let pane = self.tab(id).pane.read(cx);
+        let tab = self.tab(id);
+        let pane = tab.pane.read(cx);
         let active = id == self.active;
-        let title = format!("{} {}", pane.title(), ordinal);
+        let title = format!("{} {}", tab.display_title(pane), ordinal);
         let label = div()
             .flex()
             .size_full()
@@ -440,6 +449,23 @@ impl Workspace {
     pub(super) fn strip(&mut self, window: &Window, cx: &Context<Self>) -> Div {
         self.reveal
             .update(window, self.motion.reduced, self.popup.is_none());
+        if self.groups.is_empty() {
+            return div()
+                .flex()
+                .flex_none()
+                .items_end()
+                .relative()
+                .h(px(HEADER))
+                .child(
+                    self.project(
+                        Command::New,
+                        self.tool(Command::New, "New terminal", Icon::Plus, cx)
+                            .track_focus(&self.toolbar)
+                            .ml(px(10.))
+                            .mb(px(1.)),
+                    ),
+                );
+        }
         let groups = groups(self);
         let active = groups
             .iter()
@@ -462,11 +488,17 @@ impl Workspace {
             |i, color| {
                 let group = groups[i].clone();
                 let extra = self.reveal.width(group.id);
+                let target = group.id;
                 let mut content = div()
                     .id(("split-tab", group.id.value()))
                     .flex()
                     .size_full()
                     .items_center()
+                    .on_drag(group.id, |_, _, _, cx| cx.new(|_| TabDragPreview))
+                    .on_drop(cx.listener(move |view, dragged: &TabId, _, cx| {
+                        view.reorder_group(*dragged, target);
+                        cx.notify();
+                    }))
                     .when(group.panes.len() > 1, |d| {
                         d.hover_listener_mode(HoverListenerMode::InputModalityIndependent)
                             .on_hover(cx.listener(move |view, hover, _, cx| {

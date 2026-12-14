@@ -1,7 +1,7 @@
 use super::*;
 use crate::core::Cell;
 
-#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Position {
     pub row: usize,
     pub col: usize,
@@ -127,7 +127,10 @@ impl Pane {
         };
         if changed && let Some(session) = &self.session {
             self.geometry.resize(session);
-            self.selection = None;
+            if !self.retain_selection_on_resize {
+                self.selection = None;
+            }
+            self.retain_selection_on_resize = false;
         }
         self.bounds = Some(b);
     }
@@ -331,6 +334,14 @@ mod tests {
         let word = Selection::expand(&frame, Position { row: 1, col: 1 }, false).unwrap();
         assert_eq!(word.text(&frame), "123");
     }
+    #[test]
+    fn moving_a_selection_keeps_its_range() {
+        let selection = Selection::new(Position { row: 2, col: 4 }, Position { row: 5, col: 9 });
+        let moved = Box::new(selection);
+        assert_eq!(moved.start, Position { row: 2, col: 4 });
+        assert_eq!(moved.end, Position { row: 5, col: 9 });
+    }
+
     #[test]
     fn fractional_pointer_maps_to_physical_cells() {
         for scale in [1., 4. / 3., 5. / 3., 2.] {

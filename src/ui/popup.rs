@@ -6,7 +6,10 @@ use super::{
     },
     notebook::{GUTTER, HEADER, SHEET_RADIUS, STATUS},
     shortcut_label,
-    tree::{BranchLayout, PaneId, TabId, TreeLayout, divider_bounds},
+    tree::{
+        BranchLayout, ClosePlan, PaneId, TabId, TreeLayout, WindowId, divider_bounds,
+        group_close_plan, pane_close_plan,
+    },
 };
 use crate::{
     core::Direction,
@@ -33,6 +36,8 @@ pub(super) enum Popup {
     Search,
     Targets,
     TargetInput,
+    Overview,
+    Prefix(PaneId),
     Confirm(Target),
     Shortcut(KeyBindingAction),
 }
@@ -45,6 +50,12 @@ pub(super) enum Command {
     Cycle(bool),
     Close(PaneId),
     CloseGroup(TabId),
+    SelectGroup(TabId),
+    MoveGroupLeft(TabId),
+    MoveGroupRight(TabId),
+    SetTitlePrefix(PaneId),
+    DetachGroup(TabId),
+    TransferGroup(TabId, WindowId),
     Split(Axis),
     Join,
     Peer,
@@ -261,6 +272,14 @@ impl Workspace {
         if popup == Popup::TargetInput {
             self.query.clear();
         }
+        if let Popup::Prefix(pane) = popup {
+            self.query = self
+                .tabs
+                .iter()
+                .find(|tab| tab.pane_id == pane)
+                .map(|tab| tab.title_prefix.clone())
+                .unwrap_or_default();
+        }
         if popup == Popup::Targets {
             self.refresh_target_inventory(cx);
         }
@@ -389,7 +408,7 @@ impl Workspace {
         let popup = self.popup;
         if let MenuItem(index) = command {
             if let Some(popup) = popup
-                && let Some(row) = self.rows(popup).get(index)
+                && let Some(row) = self.rows(popup, cx).get(index)
             {
                 self.execute(row.action, window, cx);
             }
@@ -402,6 +421,10 @@ impl Workspace {
         if let EditShortcut(action) = command {
             self.settings_error = None;
             self.show(Popup::Shortcut(action), window, cx);
+            return;
+        }
+        if let SetTitlePrefix(pane) = command {
+            self.show(Popup::Prefix(pane), window, cx);
             return;
         }
         if popup == Some(Popup::Search) {
@@ -452,29 +475,60 @@ impl Workspace {
                 let Some(tab) = self.tabs.iter().find(|tab| tab.pane_id == pane) else {
                     return;
                 };
-                if tab.pane.read(cx).busy() {
-                    self.show(Popup::Confirm(Target::Pane(pane)), window, cx);
-                    return;
+                let busy = tab.pane.read(cx).busy();
+                match pane_close_plan(self.tabs.len(), busy) {
+                    ClosePlan::Confirm => {
+                        self.show(Popup::Confirm(Target::Pane(pane)), window, cx);
+                        return;
+                    }
+                    ClosePlan::Close | ClosePlan::CloseWindow => {
+                        self.close_pane(pane, window, cx);
+                        return;
+                    }
                 }
-                self.close_pane(pane, window, cx);
-                return;
             }
             Confirm(Target::Pane(pane)) => {
                 self.close_pane(pane, window, cx);
                 return;
             }
             CloseGroup(_group) if !window.modifiers().alt => return,
-            CloseGroup(group) | Confirm(Target::Group(group)) => {
-                if matches!(command, CloseGroup(_))
-                    && self
-                        .group_panes(group)
-                        .iter()
-                        .any(|pane| self.pane_is_busy(*pane, cx))
-                {
-                    self.show(Popup::Confirm(Target::Group(group)), window, cx);
-                    return;
+            CloseGroup(group) => {
+                let busy = self
+                    .group_panes(group)
+                    .iter()
+                    .any(|pane| self.pane_is_busy(*pane, cx));
+                match group_close_plan(self.tabs.len(), self.group_panes(group).len(), busy) {
+                    ClosePlan::Confirm => {
+                        self.show(Popup::Confirm(Target::Group(group)), window, cx);
+                        return;
+                    }
+                    ClosePlan::Close | ClosePlan::CloseWindow => {
+                        self.close_group(group, window, cx);
+                        return;
+                    }
                 }
+            }
+            Confirm(Target::Group(group)) => {
                 self.close_group(group, window, cx);
+                return;
+            }
+            SelectGroup(group) => {
+                if let Some(group) = self.group_by_id(group) {
+                    self.activate_pane(group.focused);
+                }
+            }
+            MoveGroupLeft(group) => self.move_group(group, -1),
+            MoveGroupRight(group) => self.move_group(group, 1),
+            DetachGroup(group) => {
+                if !self.detach_group(group, window, cx) {
+                    self.popup = Some(Popup::Overview);
+                }
+                return;
+            }
+            TransferGroup(group, destination) => {
+                if !self.transfer_group(group, destination, window, cx) {
+                    self.popup = Some(Popup::Overview);
+                }
                 return;
             }
             Confirm(Target::Window) => {
@@ -531,7 +585,7 @@ impl Workspace {
                 return;
             }
             Cancel => self.settings_error = None,
-            Panel | MenuItem(_) | Show(_) => (),
+            Panel | MenuItem(_) | Show(_) | SetTitlePrefix(_) => (),
             OpenTarget(index) => self.open_target(index, window, cx),
         }
         if self.popup.is_none() {
@@ -540,7 +594,7 @@ impl Workspace {
         cx.notify();
     }
 
-    fn rows(&self, popup: Popup) -> Vec<Row> {
+    fn rows(&self, popup: Popup, cx: &Context<Self>) -> Vec<Row> {
         use Command::*;
         let row = Row::new;
         let bindings = &self.settings.keybindings;
@@ -554,6 +608,12 @@ impl Workspace {
                         "New window",
                         shortcut(&bindings.new_window),
                         Icon::Terminal,
+                    ),
+                    row(
+                        Show(Popup::Overview),
+                        "Tabs and windows",
+                        String::new(),
+                        Icon::Columns,
                     ),
                     row(
                         Show(Popup::Targets),
@@ -820,7 +880,65 @@ impl Workspace {
                 rows
             }
             Popup::TargetInput => Vec::new(),
-            Popup::Shortcut(_) => Vec::new(),
+            Popup::Overview => {
+                let destinations = super::window_destinations(self.window_id);
+                let mut rows = Vec::new();
+                for (index, group) in self.groups.iter().enumerate() {
+                    let title = self
+                        .tabs
+                        .iter()
+                        .find(|tab| tab.pane_id == group.focused)
+                        .map(|tab| {
+                            let pane = tab.pane.read(cx);
+                            tab.display_title(pane)
+                        })
+                        .unwrap_or_else(|| "Terminal".into());
+                    let mut select = Row::new(
+                        SelectGroup(group.id),
+                        format!("Tab {} · {title}", index + 1),
+                        "Enter".to_owned(),
+                        Icon::Terminal,
+                    );
+                    if index == 0 {
+                        select = select.group();
+                    }
+                    rows.push(select);
+                    rows.push(row(
+                        MoveGroupLeft(group.id),
+                        "Move tab left",
+                        "Ctrl+Shift+Left".to_owned(),
+                        Icon::Left,
+                    ));
+                    rows.push(row(
+                        MoveGroupRight(group.id),
+                        "Move tab right",
+                        "Ctrl+Shift+Right".to_owned(),
+                        Icon::Right,
+                    ));
+                    rows.push(row(
+                        SetTitlePrefix(group.focused),
+                        "Set title prefix",
+                        "F2".to_owned(),
+                        Icon::Terminal,
+                    ));
+                    rows.push(row(
+                        DetachGroup(group.id),
+                        "Detach to a new window",
+                        String::new(),
+                        Icon::Terminal,
+                    ));
+                    for destination in &destinations {
+                        rows.push(Row::new(
+                            TransferGroup(group.id, destination.id),
+                            format!("Move to {}", destination.label),
+                            String::new(),
+                            Icon::Terminal,
+                        ));
+                    }
+                }
+                rows
+            }
+            Popup::Prefix(_) | Popup::Shortcut(_) => Vec::new(),
             Popup::Confirm(target) => vec![
                 row(Cancel, "Cancel", "Esc".to_owned(), Icon::Close),
                 row(
@@ -856,6 +974,86 @@ impl Workspace {
         }
         if matches!(name, "escape" | "f10") {
             self.execute(Command::Cancel, window, cx);
+        } else if popup == Popup::Overview {
+            if name == "f2" {
+                if let Some(group) = self.current_group() {
+                    let pane = group.focused;
+                    self.show(Popup::Prefix(pane), window, cx);
+                }
+                return;
+            }
+            if key.modifiers.control
+                && key.modifiers.shift
+                && !key.modifiers.alt
+                && !key.modifiers.platform
+            {
+                let offset = match name {
+                    "left" => -1,
+                    "right" => 1,
+                    _ => 0,
+                };
+                if offset != 0
+                    && let Some(group) = self.current_group().map(|group| group.id)
+                {
+                    self.move_group(group, offset);
+                    cx.notify();
+                    return;
+                }
+            }
+            let rows = self.rows(popup, cx);
+            let count = rows.len();
+            if count == 0 {
+                return;
+            }
+            match name {
+                "enter" | "space" => {
+                    self.execute(rows[self.choice].action, window, cx);
+                    return;
+                }
+                "home" => self.choice = 0,
+                "end" => self.choice = count - 1,
+                "up" | "down" | "tab" => {
+                    let reverse = name == "up" || name == "tab" && key.modifiers.shift;
+                    self.choice = (self.choice + if reverse { count - 1 } else { 1 }) % count;
+                }
+                _ => return,
+            }
+            self.scroll.scroll_to_item(self.choice);
+            cx.notify();
+        } else if let Popup::Prefix(pane) = popup {
+            match name {
+                "enter" => {
+                    let prefix = self.query.clone();
+                    self.set_title_prefix(pane, prefix);
+                    self.query.clear();
+                    self.popup = Some(Popup::Overview);
+                    self.choice = 0;
+                    self.scroll = super::ScrollHandle::new();
+                }
+                "backspace" => {
+                    self.query.pop();
+                }
+                "v" if key.modifiers.control => {
+                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                        self.query.extend(
+                            text.chars()
+                                .filter(|character| !character.is_control())
+                                .take(64),
+                        );
+                    }
+                }
+                _ if !key.modifiers.control && !key.modifiers.platform => {
+                    let Some(text) = &key.key_char else { return };
+                    self.query.extend(
+                        text.chars()
+                            .filter(|character| !character.is_control())
+                            .take(64),
+                    );
+                }
+                _ => return,
+            }
+            self.settings_error = None;
+            cx.notify();
         } else if popup == Popup::TargetInput {
             match name {
                 "enter" => {
@@ -909,8 +1107,11 @@ impl Workspace {
             self.current().update(cx, |pane, cx| pane.search(query, cx));
             cx.notify();
         } else {
-            let rows = self.rows(popup);
+            let rows = self.rows(popup, cx);
             let count = rows.len();
+            if count == 0 {
+                return;
+            }
             match name {
                 "enter" | "space" => {
                     self.execute(rows[self.choice].action, window, cx);
@@ -956,13 +1157,15 @@ impl Workspace {
             .occlude()
             .role(match popup {
                 Popup::Search => Role::SearchInput,
-                Popup::TargetInput => Role::TextInput,
+                Popup::TargetInput | Popup::Prefix(_) => Role::TextInput,
                 _ => Role::Menu,
             })
             .aria_label(match popup {
                 Popup::Search => "Find in terminal",
                 Popup::Targets => "Choose a terminal target",
                 Popup::TargetInput => "SSH destination",
+                Popup::Overview => "Tabs and windows",
+                Popup::Prefix(_) => "Set terminal title prefix",
                 Popup::Preferences => "Preferences",
                 Popup::Confirm(_) => "A program is running",
                 Popup::Shortcut(_) => "Edit keyboard shortcut",
@@ -1051,11 +1254,12 @@ impl Workspace {
                             .child("Press the new key combination. Escape cancels."),
                     ),
             );
-        } else if matches!(popup, Popup::Search | Popup::TargetInput) {
-            let placeholder = if popup == Popup::Search {
-                "Find in terminal"
-            } else {
-                "SSH host or user@host"
+        } else if matches!(popup, Popup::Search | Popup::TargetInput | Popup::Prefix(_)) {
+            let placeholder = match popup {
+                Popup::Search => "Find in terminal",
+                Popup::TargetInput => "SSH host or user@host",
+                Popup::Prefix(_) => "Title prefix",
+                _ => "",
             };
             panel = panel.child(
                 super::controls::field(accent, self.high_contrast)
@@ -1106,7 +1310,7 @@ impl Workspace {
                 .overflow_y_scroll()
                 .track_scroll(&self.scroll)
                 .max_h(size.height - px(if confirm { 114. } else { 81. }));
-            for (index, row) in self.rows(popup).into_iter().enumerate() {
+            for (index, row) in self.rows(popup, cx).into_iter().enumerate() {
                 let selected = self.choice == index;
                 let state = row.shortcut.clone();
                 let label = row.label.clone();

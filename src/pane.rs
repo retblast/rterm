@@ -60,6 +60,9 @@ impl Default for PanePreferences {
 
 pub struct Pane {
     focus: FocusHandle,
+    _focus_listener: Option<Subscription>,
+    _blur_listener: Option<Subscription>,
+    _activation_listener: Option<Subscription>,
     focused: bool,
     session: Option<Session>,
     snapshot: Option<Arc<Snapshot>>,
@@ -76,6 +79,7 @@ pub struct Pane {
     geometry: Geometry,
     bounds: Option<Bounds<Pixels>>,
     selection: Option<Selection>,
+    retain_selection_on_resize: bool,
     dragging: bool,
     reported: Option<MouseButton>,
     preedit: String,
@@ -123,10 +127,9 @@ impl Pane {
         let global_font_alias = preferences.font_family.clone();
         let default_font = crate::fonts::configured().grid.clone();
         let focus = cx.focus_handle();
-        cx.on_focus(&focus, window, Self::focus_changed).detach();
-        cx.on_blur(&focus, window, Self::focus_changed).detach();
-        cx.observe_window_activation(window, Self::focus_changed)
-            .detach();
+        let focus_listener = cx.on_focus(&focus, window, Self::focus_changed);
+        let blur_listener = cx.on_blur(&focus, window, Self::focus_changed);
+        let activation_listener = cx.observe_window_activation(window, Self::focus_changed);
         let launch_spec = spec.clone();
         let options = SessionOptions {
             palette: preferences.palette,
@@ -226,6 +229,9 @@ impl Pane {
         .detach();
         Self {
             focus,
+            _focus_listener: Some(focus_listener),
+            _blur_listener: Some(blur_listener),
+            _activation_listener: Some(activation_listener),
             focused: false,
             session: None,
             snapshot: None,
@@ -242,6 +248,7 @@ impl Pane {
             geometry: Geometry::default(),
             bounds: None,
             selection: None,
+            retain_selection_on_resize: false,
             dragging: false,
             reported: None,
             preedit: String::new(),
@@ -256,6 +263,30 @@ impl Pane {
                 session.focus(focused);
             }
         }
+        cx.notify();
+    }
+
+    /// Rebinds the pane focus listeners to a new window.
+    ///
+    /// The pane entity and its terminal session stay alive during a
+    /// workspace transfer. Only the window-specific focus subscriptions
+    /// need to move with the pane.
+    pub(crate) fn rebind_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self._focus_listener = None;
+        self._blur_listener = None;
+        self._activation_listener = None;
+        if self.focused {
+            self.focused = false;
+            if let Some(session) = &self.session {
+                session.focus(false);
+            }
+        }
+        self._focus_listener = Some(cx.on_focus(&self.focus, window, Self::focus_changed));
+        self._blur_listener = Some(cx.on_blur(&self.focus, window, Self::focus_changed));
+        self._activation_listener = Some(cx.observe_window_activation(window, Self::focus_changed));
+        // The destination may use a different grid size. Keep the selection
+        // for that first layout pass so a live group transfer preserves it.
+        self.retain_selection_on_resize = true;
         cx.notify();
     }
 

@@ -7,6 +7,7 @@ mod status;
 mod tree;
 
 use std::{
+    cell::RefCell,
     sync::{Arc, OnceLock},
     time::Instant,
 };
@@ -37,10 +38,60 @@ use tree::{
 struct Tab {
     pane_id: PaneId,
     pane: Entity<Pane>,
+    title_prefix: String,
     _focus: Subscription,
     _metadata: Subscription,
     last_notice: u64,
     armed: Option<u64>,
+}
+
+impl Tab {
+    fn display_title(&self, pane: &Pane) -> String {
+        if self.title_prefix.is_empty() {
+            pane.title()
+        } else {
+            format!("{} {}", self.title_prefix, pane.title())
+        }
+    }
+}
+
+/// The live state that moves with one pane between windows.
+///
+/// The pane entity is cloned, not recreated. Its terminal session,
+/// selection, snapshot, and command result therefore remain attached to
+/// the same process.
+#[derive(Clone)]
+struct TransferTab {
+    pane_id: PaneId,
+    pane: Entity<Pane>,
+    title_prefix: String,
+    last_notice: u64,
+    armed: Option<u64>,
+}
+
+/// One complete notebook group and all of its live panes.
+#[derive(Clone)]
+struct GroupTransfer {
+    group: PaneGroup,
+    tabs: Vec<TransferTab>,
+}
+
+/// A live workspace registered for cross-window transfers.
+struct WindowRegistration {
+    id: WindowId,
+    workspace: WeakEntity<Workspace>,
+    window: AnyWindowHandle,
+}
+
+/// A destination shown in the tab overview.
+#[derive(Clone)]
+struct WindowInfo {
+    id: WindowId,
+    label: String,
+}
+
+thread_local! {
+    static WINDOW_REGISTRY: RefCell<Vec<WindowRegistration>> = const { RefCell::new(Vec::new()) };
 }
 
 pub struct Workspace {
@@ -85,6 +136,7 @@ impl Drop for Workspace {
         if let Some(handle) = self.settings_handle.as_ref() {
             handle.stop();
         }
+        unregister_workspace(self.window_id);
     }
 }
 
@@ -99,6 +151,49 @@ pub fn workspace_with_settings(
     root_directory_fallback: bool,
     settings: Settings,
     settings_handle: Option<Arc<SettingsHandle>>,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Workspace {
+    workspace_with_settings_and_start(
+        root,
+        root_directory_fallback,
+        settings,
+        settings_handle,
+        true,
+        window,
+        cx,
+    )
+}
+
+/// Creates an empty workspace for a live group transfer.
+///
+/// The first group arrives before the window renders. No placeholder shell
+/// is started, so detaching a tab does not create a second process.
+pub(crate) fn empty_workspace_with_settings(
+    root: LaunchSpec,
+    root_directory_fallback: bool,
+    settings: Settings,
+    settings_handle: Option<Arc<SettingsHandle>>,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Workspace {
+    workspace_with_settings_and_start(
+        root,
+        root_directory_fallback,
+        settings,
+        settings_handle,
+        false,
+        window,
+        cx,
+    )
+}
+
+fn workspace_with_settings_and_start(
+    root: LaunchSpec,
+    root_directory_fallback: bool,
+    settings: Settings,
+    settings_handle: Option<Arc<SettingsHandle>>,
+    start_tab: bool,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> Workspace {
@@ -140,7 +235,9 @@ pub fn workspace_with_settings(
         error_to: 0.,
         error_since: None,
     };
-    view.open_tab(window, cx);
+    if start_tab {
+        view.open_tab(window, cx);
+    }
     // Container discovery runs on its own worker. The UI receives one
     // immutable snapshot and never waits for a target client.
     view.refresh_target_inventory(cx);
@@ -190,10 +287,67 @@ pub fn workspace_with_settings(
     view
 }
 
+/// Registers one live workspace for cross-window group transfers.
+pub(crate) fn register_workspace(
+    workspace: &Entity<Workspace>,
+    window: AnyWindowHandle,
+    cx: &mut App,
+) {
+    let id = workspace.read(cx).window_key();
+    let workspace = workspace.downgrade();
+    WINDOW_REGISTRY.with(|registry| {
+        let mut registry = registry.borrow_mut();
+        registry.retain(|entry| entry.id != id && entry.workspace.upgrade().is_some());
+        registry.push(WindowRegistration {
+            id,
+            workspace,
+            window,
+        });
+    });
+}
+
+fn unregister_workspace(id: WindowId) {
+    let _ = WINDOW_REGISTRY.try_with(|registry| {
+        registry.borrow_mut().retain(|entry| entry.id != id);
+    });
+}
+
+/// Returns the other live windows in a stable display order.
+fn window_destinations(current: WindowId) -> Vec<WindowInfo> {
+    WINDOW_REGISTRY.with(|registry| {
+        let mut registry = registry.borrow_mut();
+        registry.retain(|entry| entry.workspace.upgrade().is_some());
+        registry
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| entry.id != current)
+            .map(|(index, entry)| WindowInfo {
+                id: entry.id,
+                label: format!("Window {}", index + 1),
+            })
+            .collect()
+    })
+}
+
+/// Finds one live destination workspace.
+fn window_destination(id: WindowId) -> Option<(WeakEntity<Workspace>, AnyWindowHandle)> {
+    WINDOW_REGISTRY.with(|registry| {
+        registry
+            .borrow()
+            .iter()
+            .find(|entry| entry.id == id && entry.workspace.upgrade().is_some())
+            .map(|entry| (entry.workspace.clone(), entry.window))
+    })
+}
+
 impl Workspace {
     /// Returns the stable identity of this window.
     pub fn window_id(&self) -> u64 {
         self.window_id.value()
+    }
+
+    fn window_key(&self) -> WindowId {
+        self.window_id
     }
 
     fn tab(&self, pane: PaneId) -> &Tab {
@@ -483,16 +637,12 @@ impl Workspace {
         self.open_tab_spec(spec, inherited, window, cx);
     }
 
-    fn create_tab(
-        &mut self,
-        spec: LaunchSpec,
-        inherited: bool,
+    fn subscribe_tab(
+        pane_id: PaneId,
+        pane: &Entity<Pane>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> PaneId {
-        let preferences = self.preferences_for(&spec, inherited || self.root_directory_fallback);
-        let pane = cx.new(|cx| Pane::new_with_preferences(spec, preferences, window, cx));
-        let pane_id = PaneId::next();
+    ) -> (Subscription, Subscription) {
         let focus = cx.on_focus(&pane.focus_handle(cx), window, move |view, _, cx| {
             if view.active != pane_id && view.tabs.iter().any(|tab| tab.pane_id == pane_id) {
                 view.activate_pane(pane_id);
@@ -514,7 +664,7 @@ impl Workspace {
         // A single redraw can contain several completed commands.
         // Evaluate each once, even if focus changes before the next redraw.
         let mut evaluated = 0u64;
-        let metadata = cx.observe(&pane, move |view, pane, cx| {
+        let metadata = cx.observe(pane, move |view, pane, cx| {
             let current = get_metadata(pane.read(cx));
             if last != current {
                 last = current;
@@ -561,9 +711,24 @@ impl Workspace {
                 raise_notice(&settings, handle, command, cx);
             }
         });
+        (focus, metadata)
+    }
+
+    fn create_tab(
+        &mut self,
+        spec: LaunchSpec,
+        inherited: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> PaneId {
+        let preferences = self.preferences_for(&spec, inherited || self.root_directory_fallback);
+        let pane = cx.new(|cx| Pane::new_with_preferences(spec, preferences, window, cx));
+        let pane_id = PaneId::next();
+        let (focus, metadata) = Self::subscribe_tab(pane_id, &pane, window, cx);
         self.tabs.push(Tab {
             pane_id,
             pane,
+            title_prefix: String::new(),
             _focus: focus,
             _metadata: metadata,
             last_notice: 0,
@@ -725,6 +890,228 @@ impl Workspace {
         self.activate_pane(active);
     }
 
+    fn group_by_id(&self, group: TabId) -> Option<&PaneGroup> {
+        self.groups.iter().find(|candidate| candidate.id == group)
+    }
+
+    fn group_transfer(&self, group: TabId) -> Option<GroupTransfer> {
+        let group = self.group_by_id(group)?.clone();
+        let mut tabs = Vec::new();
+        for pane_id in group.leaves() {
+            let tab = self.tabs.iter().find(|tab| tab.pane_id == pane_id)?;
+            tabs.push(TransferTab {
+                pane_id: tab.pane_id,
+                pane: tab.pane.clone(),
+                title_prefix: tab.title_prefix.clone(),
+                last_notice: tab.last_notice,
+                armed: tab.armed,
+            });
+        }
+        Some(GroupTransfer { group, tabs })
+    }
+
+    fn receive_group(
+        &mut self,
+        transfer: GroupTransfer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.group_by_id(transfer.group.id).is_some()
+            || transfer.tabs.iter().any(|tab| {
+                self.tabs
+                    .iter()
+                    .any(|current| current.pane_id == tab.pane_id)
+            })
+        {
+            return false;
+        }
+        // The terminal entity stays alive. Only its window-specific focus
+        // listeners move to the destination.
+        for tab in &transfer.tabs {
+            tab.pane
+                .update(cx, |pane, cx| pane.rebind_window(window, cx));
+        }
+        let mut tabs = Vec::with_capacity(transfer.tabs.len());
+        for transfer_tab in transfer.tabs {
+            let (focus, metadata) =
+                Self::subscribe_tab(transfer_tab.pane_id, &transfer_tab.pane, window, cx);
+            tabs.push(Tab {
+                pane_id: transfer_tab.pane_id,
+                pane: transfer_tab.pane,
+                title_prefix: transfer_tab.title_prefix,
+                _focus: focus,
+                _metadata: metadata,
+                last_notice: transfer_tab.last_notice,
+                armed: transfer_tab.armed,
+            });
+        }
+        let focused = transfer.group.focused;
+        self.tabs.extend(tabs);
+        self.groups.push(transfer.group);
+        self.active = focused;
+        self.remember_pane();
+        self.focus_grid(window, cx);
+        cx.notify();
+        true
+    }
+
+    fn remove_transferred_group(
+        &mut self,
+        group: TabId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self
+            .groups
+            .iter()
+            .position(|candidate| candidate.id == group)
+        else {
+            return;
+        };
+        let panes = self.groups[index].leaves();
+        self.groups.remove(index);
+        self.tabs.retain(|tab| !panes.contains(&tab.pane_id));
+        if self
+            .zoom
+            .pane()
+            .is_some_and(|zoomed| panes.contains(&zoomed))
+        {
+            self.zoom.clear();
+        }
+        self.reveal = notebook::Reveal::default();
+        if panes.contains(&self.active) {
+            let candidate = self
+                .groups
+                .get(index)
+                .or_else(|| {
+                    index
+                        .checked_sub(1)
+                        .and_then(|index| self.groups.get(index))
+                })
+                .and_then(|group| {
+                    let leaves = group.tree.leaves();
+                    if leaves.contains(&group.focused) {
+                        Some(group.focused)
+                    } else {
+                        leaves.first().copied()
+                    }
+                });
+            if let Some(candidate) = candidate {
+                self.activate_pane(candidate);
+            }
+        }
+        if self.groups.is_empty() {
+            window.remove_window();
+            return;
+        }
+        self.focus_grid(window, cx);
+        cx.notify();
+    }
+
+    fn deliver_group(
+        &mut self,
+        group: TabId,
+        destination: WeakEntity<Workspace>,
+        destination_window: AnyWindowHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(transfer) = self.group_transfer(group) else {
+            self.settings_error = Some("The selected tab is no longer available.".into());
+            cx.notify();
+            return false;
+        };
+        let received = cx
+            .update_window(destination_window, |_, destination_window, app| {
+                destination.update(app, |destination, cx| {
+                    destination.receive_group(transfer.clone(), destination_window, cx)
+                })
+            })
+            .ok()
+            .and_then(|result| result.ok())
+            .unwrap_or(false);
+        if !received {
+            self.settings_error = Some("The destination window is no longer available.".into());
+            cx.notify();
+            return false;
+        }
+        self.remove_transferred_group(group, window, cx);
+        // Activate the destination after the source update. Closing the
+        // source can otherwise move compositor focus back to the old
+        // workspace.
+        let _ = cx.update_window(destination_window, |_, window, _| {
+            window.activate_window();
+        });
+        true
+    }
+
+    fn transfer_group(
+        &mut self,
+        group: TabId,
+        destination: WindowId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if destination == self.window_id {
+            self.settings_error = Some("Choose a different destination window.".into());
+            cx.notify();
+            return false;
+        }
+        let Some((destination, destination_window)) = window_destination(destination) else {
+            self.settings_error = Some("The destination window is no longer available.".into());
+            cx.notify();
+            return false;
+        };
+        self.deliver_group(group, destination, destination_window, window, cx)
+    }
+
+    fn detach_group(&mut self, group: TabId, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some((destination_window, destination)) = crate::window::open_empty_with_settings(
+            self.root.clone(),
+            self.settings.clone(),
+            self.root_directory_fallback,
+            cx,
+        ) else {
+            self.settings_error = Some("Could not open a new terminal window.".into());
+            cx.notify();
+            return false;
+        };
+        let delivered = self.deliver_group(
+            group,
+            destination.downgrade(),
+            destination_window,
+            window,
+            cx,
+        );
+        if !delivered {
+            // Do not leave an empty window behind when the live group could
+            // not be delivered.
+            let _ = cx.update_window(destination_window, |_, window, _| {
+                window.remove_window();
+            });
+        }
+        delivered
+    }
+
+    fn move_group(&mut self, group: TabId, offset: isize) {
+        if tree::move_group(&mut self.groups, group, offset) {
+            self.reveal = notebook::Reveal::default();
+        }
+    }
+
+    fn reorder_group(&mut self, dragged: TabId, target: TabId) {
+        if tree::reorder_group(&mut self.groups, dragged, target) {
+            self.reveal = notebook::Reveal::default();
+        }
+    }
+
+    fn set_title_prefix(&mut self, pane: PaneId, prefix: String) {
+        let prefix = prefix.trim().chars().take(64).collect::<String>();
+        if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.pane_id == pane) {
+            tab.title_prefix = prefix;
+        }
+    }
+
     fn toggle_pane_zoom(&mut self) {
         if self.zoom.is_zoomed() {
             let zoomed = self.zoom.pane();
@@ -880,8 +1267,22 @@ impl Workspace {
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
-        let focused = self.current().focus_handle(cx).is_focused(window);
-        let alternate = focused && self.current().read(cx).frame().is_some_and(|f| f.alternate);
+        let focused = self
+            .tabs
+            .iter()
+            .find(|tab| tab.pane_id == self.active)
+            .is_some_and(|tab| tab.pane.focus_handle(cx).is_focused(window));
+        let alternate = focused
+            && self
+                .tabs
+                .iter()
+                .find(|tab| tab.pane_id == self.active)
+                .is_some_and(|tab| {
+                    tab.pane
+                        .read(cx)
+                        .frame()
+                        .is_some_and(|frame| frame.alternate)
+                });
         if let Some(popup) = self.popup {
             self.popup_key(popup, key, window, cx);
         } else if let Some(command) =
@@ -1040,7 +1441,7 @@ impl Render for Workspace {
         // Error chrome follows the focused pane's own result. It derives
         // from failure only and fades over 160 ms, or at once when motion
         // is reduced. High contrast keeps the text cue and no wash.
-        let context = if self.high_contrast {
+        let context = if self.high_contrast || self.tabs.is_empty() {
             None
         } else {
             self.current().read(cx).context_tint()

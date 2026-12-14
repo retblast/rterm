@@ -231,6 +231,16 @@ the menu to change text size for the focused pane. The Preferences panel
 stores high contrast, reduced transparency, reduced motion and the other
 global options in the settings file.
 
+Open `Tabs and windows` from the menu to manage notebook groups with the
+keyboard. The overview can select a group, move it left or right, set a
+user title prefix, detach it to a new window, or move it to another open
+window. Ctrl+Shift+Left and Ctrl+Shift+Right reorder the active group while
+the overview is open. F2 edits the focused pane's title prefix. You can also
+drag a group tab to another position in the strip. A detached or transferred
+group keeps its live process, scrollback, selection, command result, and
+nested split tree. rterm moves the existing pane instead of starting a
+replacement shell.
+
 The terminal asks for confirmation if it sees another foreground process
 group. This check cannot identify every shell builtin or background job.
 When a shell exits, the final screen and history remain available until

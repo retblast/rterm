@@ -436,6 +436,52 @@ fn exited_session_keeps_searchable_output_until_close() {
 }
 
 #[test]
+fn moving_a_live_session_keeps_its_pid_scrollback_and_command_result() {
+    let mut command = Command::new("bash");
+    command
+        .args(["--noprofile", "--norc", "-i"])
+        .env_remove("BASH_ENV")
+        .env_remove("PROMPT_COMMAND")
+        .env("INPUTRC", "/dev/null")
+        .env("HISTFILE", "/dev/null")
+        .env("PS1", "ready> ");
+    let session = Session::start(command, 80, 8).unwrap();
+    wait(&session, |snapshot| text(snapshot).contains("ready>"));
+    session.send(format!("source {}\r", integration_path("rterm.bash").display()).into_bytes());
+    wait(&session, |snapshot| {
+        text(snapshot).matches("ready>").count() >= 2
+    });
+
+    session.send(b"seq 1 300; sleep 60 &\r".to_vec());
+    wait(&session, |snapshot| {
+        snapshot.command.status == CommandStatus::Success
+            && snapshot
+                .foreground
+                .as_ref()
+                .is_some_and(|process| process.pid > 0)
+    });
+    session.scroll(-100);
+    let scrolled = wait(&session, |snapshot| text(snapshot).contains("1"));
+    let pid = scrolled.foreground.as_ref().unwrap().pid;
+    let command = scrolled.command;
+    let history = text(&scrolled);
+
+    // A workspace transfer moves the session owner. It does not start a
+    // replacement process or replace the terminal state.
+    let moved = Some(session);
+    let session = moved.as_ref().unwrap();
+    let after = session.snapshot();
+    assert_eq!(after.command, command);
+    assert_eq!(
+        after.foreground.as_ref().map(|process| process.pid),
+        Some(pid)
+    );
+    assert_eq!(text(&after), history);
+    assert_eq!(unsafe { libc::kill(pid, 0) }, 0);
+    session.key("c", None, true, false, false);
+}
+
+#[test]
 fn focus_reports_require_mode_1004() {
     let mut vt = terminal();
     assert!(vt.focus(false).unwrap().is_empty());

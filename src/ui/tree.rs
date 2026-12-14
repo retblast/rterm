@@ -344,6 +344,37 @@ impl PaneGroup {
     }
 }
 
+/// Moves one notebook group by a signed number of positions.
+pub(super) fn move_group(groups: &mut Vec<PaneGroup>, group: TabId, offset: isize) -> bool {
+    let Some(index) = groups.iter().position(|candidate| candidate.id == group) else {
+        return false;
+    };
+    let target = index as isize + offset;
+    if target < 0 || target >= groups.len() as isize {
+        return false;
+    }
+    let item = groups.remove(index);
+    groups.insert(target as usize, item);
+    true
+}
+
+/// Moves a dragged group before the drop target.
+pub(super) fn reorder_group(groups: &mut Vec<PaneGroup>, dragged: TabId, target: TabId) -> bool {
+    if dragged == target {
+        return false;
+    }
+    let Some(from) = groups.iter().position(|group| group.id == dragged) else {
+        return false;
+    };
+    let Some(to) = groups.iter().position(|group| group.id == target) else {
+        return false;
+    };
+    let group = groups.remove(from);
+    let to = if from < to { to - 1 } else { to };
+    groups.insert(to, group);
+    true
+}
+
 /// The reversible zoom state for the active workspace.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct PaneZoom {
@@ -378,6 +409,39 @@ impl PaneZoom {
     pub(super) fn clear(&mut self) {
         self.pane = None;
         self.return_focus = None;
+    }
+}
+
+/// The action required before a live pane or group can close.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ClosePlan {
+    /// Close the pane or group.
+    Close,
+    /// Ask the user before closing a busy session.
+    Confirm,
+    /// Close the window because it contains no other pane.
+    CloseWindow,
+}
+
+/// Chooses the close action for one pane.
+pub(super) fn pane_close_plan(total_panes: usize, busy: bool) -> ClosePlan {
+    if busy {
+        ClosePlan::Confirm
+    } else if total_panes <= 1 {
+        ClosePlan::CloseWindow
+    } else {
+        ClosePlan::Close
+    }
+}
+
+/// Chooses the close action for one notebook group.
+pub(super) fn group_close_plan(total_panes: usize, group_panes: usize, busy: bool) -> ClosePlan {
+    if busy {
+        ClosePlan::Confirm
+    } else if total_panes <= group_panes {
+        ClosePlan::CloseWindow
+    } else {
+        ClosePlan::Close
     }
 }
 
@@ -792,6 +856,61 @@ mod tests {
         assert_eq!(group.focused, first);
         assert_eq!(group.remove(first), LeafRemoval::Removed);
         assert_eq!(group.id, id);
+    }
+
+    #[test]
+    fn moving_a_group_keeps_its_split_tree_ratio_and_focus() {
+        let first = pane();
+        let second = pane();
+        let third = pane();
+        let mut group = PaneGroup::new(TabId::next(), first);
+        assert!(group.split_at(first, Axis::Columns, second));
+        assert!(group.split_at(second, Axis::Rows, third));
+        let branch = group.tree.nearest_branch(second).unwrap();
+        assert!(group.tree.set_branch_ratio(branch, 0.7));
+        group.focus(third);
+
+        let moved = group;
+        assert_eq!(moved.leaves(), [first, second, third]);
+        assert_eq!(moved.focused, third);
+        assert_eq!(moved.tree.branch_axis(branch), Some(Axis::Rows));
+        assert_eq!(moved.tree.leaves(), [first, second, third]);
+    }
+
+    #[test]
+    fn keyboard_and_drag_reorder_keep_the_requested_tab_order() {
+        let first = TabId::next();
+        let second = TabId::next();
+        let third = TabId::next();
+        let mut groups = vec![
+            PaneGroup::new(first, pane()),
+            PaneGroup::new(second, pane()),
+            PaneGroup::new(third, pane()),
+        ];
+        assert!(move_group(&mut groups, second, 1));
+        assert_eq!(
+            groups.iter().map(|group| group.id).collect::<Vec<_>>(),
+            [first, third, second]
+        );
+        assert!(reorder_group(&mut groups, second, first));
+        assert_eq!(
+            groups.iter().map(|group| group.id).collect::<Vec<_>>(),
+            [second, first, third]
+        );
+    }
+
+    #[test]
+    fn closing_the_last_pane_closes_the_window() {
+        assert_eq!(pane_close_plan(1, false), ClosePlan::CloseWindow);
+        assert_eq!(group_close_plan(2, 2, false), ClosePlan::CloseWindow);
+        assert_eq!(pane_close_plan(2, false), ClosePlan::Close);
+    }
+
+    #[test]
+    fn a_busy_close_requires_confirmation_before_removing_the_group() {
+        assert_eq!(pane_close_plan(2, true), ClosePlan::Confirm);
+        assert_eq!(group_close_plan(3, 2, true), ClosePlan::Confirm);
+        assert_ne!(ClosePlan::Confirm, ClosePlan::Close);
     }
 
     #[test]

@@ -99,6 +99,21 @@ impl Status {
 
 impl Workspace {
     pub(super) fn footer(&self, width: f32, cx: &Context<Self>) -> Div {
+        if self.tabs.is_empty() {
+            return div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .h(px(STATUS))
+                .px(px(6.))
+                .text_size(px(12.))
+                .text_color(rgb(if self.high_contrast {
+                    0x101820
+                } else {
+                    0x344351
+                }))
+                .child("No terminal");
+        }
         let pane = self.current().read(cx);
         let frame = pane.frame().filter(|frame| frame.error.is_none());
         let context = pane.context_label();

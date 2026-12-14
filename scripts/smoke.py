@@ -351,13 +351,24 @@ def target_session(home, _pid, _pointer):
             if args[:5] == ["exec", "-i", "-t", "fake-container", "--"]
         ]
 
+    def press(name):
+        key("-k", name)
+        time.sleep(0.25)
+
     wait_for(
         lambda: any(args[:1] == ["ps"] for args in parsed_calls()),
         "container discovery",
     )
-    key("-k", "F10")
-    key("-k", "Home", "-k", "Down", "-k", "Down", "-k", "Return")
-    key("-k", "Home", "-k", "Down", "-k", "Return")
+    press("F10")
+    time.sleep(0.4)
+    press("Home")
+    press("Down")
+    press("Down")
+    press("Down")
+    press("Return")
+    press("Home")
+    press("Down")
+    press("Return")
     first = wait_for(
         lambda: interactive_calls()[:1] or None,
         "explicit container target",
@@ -485,6 +496,112 @@ def workspace_session(home, _pid, pointer):
     assert Path(f"/proc/{pids[3]}").exists()
 
     print("Nested split focus, zoom, busy close and group close passed")
+
+
+def transfer_session(home, _pid, pointer):
+    """Move live groups between windows without replacing their sessions."""
+
+    def shells(count):
+        path = home / "pids"
+        return wait_for(
+            lambda: (
+                [int(pid) for pid in path.read_text().splitlines()]
+                if path.exists() and len(path.read_text().splitlines()) >= count
+                else None
+            ),
+            f"{count} shell sessions",
+        )
+
+    def press(name):
+        key("-k", name)
+        time.sleep(0.35)
+
+    def open_overview():
+        press("F10")
+        time.sleep(0.5)
+        press("Home")
+        press("Down")
+        press("Down")
+        press("Return")
+
+    def choose(row):
+        press("Home")
+        for _ in range(row):
+            press("Down")
+        press("Return")
+
+    def focus_other_window():
+        nodes = []
+
+        def visit(node):
+            if (
+                node.get("type") == "con"
+                and node.get("pid")
+                and (node.get("app_id") == "rterm" or node.get("name") == "rterm")
+            ):
+                nodes.append(node)
+            for child in node.get("nodes", []):
+                visit(child)
+
+        tree = sway("-t", "get_tree")
+        for node in tree.get("nodes", []):
+            visit(node)
+        focused = next((node for node in nodes if node.get("focused")), None)
+        other = next((node for node in nodes if focused is None or node != focused), None)
+        if other is None:
+            raise RuntimeError("No second rterm window")
+        sway(f"[con_id={other['id']}] focus")
+        time.sleep(0.4)
+
+    pids = shells(1)
+    enter("seq 1 300")
+
+    # Detach the first group. The source window closes and the destination
+    # receives the same shell process.
+    open_overview()
+    choose(4)
+    time.sleep(0.8)
+    assert Path(f"/proc/{pids[0]}").exists()
+
+    # Add a second group, then give it a nested split. Detaching this group
+    # moves both panes and their split tree together.
+    shortcut("t")
+    shells(2)
+    shortcut("d")
+    pids = shells(3)
+    open_overview()
+    choose(9)
+    time.sleep(0.8)
+    assert all(Path(f"/proc/{pid}").exists() for pid in pids)
+
+    # The newly detached window is active. Focus the older window and move
+    # its group into the window that already owns the split group.
+    focus_other_window()
+    enter("cliptext")
+    time.sleep(0.6)
+    # Select the first word on the cleared first row. The selection must
+    # remain attached to the pane until the group reaches another window.
+    pointer.move(GRID_X + 1, GRID_Y + 10)
+    pointer.button(True)
+    pointer.move(GRID_X + 48, GRID_Y + 10)
+    pointer.button(False)
+    time.sleep(0.3)
+    open_overview()
+    choose(5)
+    time.sleep(0.8)
+    assert all(Path(f"/proc/{pid}").exists() for pid in pids)
+
+    # The transferred pane still owns the old selection.
+    shortcut("c")
+    shortcut("v")
+    key("-k", "Return")
+    wait_for((home / "pasted").is_file, "selection after transfer")
+
+    # Its scrollback also survives the move.
+    enter("history 30 | grep -q 'seq 1 300' && echo survived > \"$HOME/scrollback\"")
+    wait_for((home / "scrollback").is_file, "scrollback after transfer")
+
+    print("Live detach, transfer, split tree, scrollback and selection passed")
 
 
 def command_state_session(home, _pid, pointer):
@@ -1493,6 +1610,9 @@ if __name__ == "__main__":
         "--workspace", action="store_true", help="check text-only split and focus behavior"
     )
     modes.add_argument(
+        "--transfer", action="store_true", help="check live group transfer between windows"
+    )
+    modes.add_argument(
         "--frost", action="store_true", help="check native popup blur and capture fallbacks"
     )
     modes.add_argument(
@@ -1530,6 +1650,8 @@ if __name__ == "__main__":
         check = target_session
     elif args.workspace:
         check = workspace_session
+    elif args.transfer:
+        check = transfer_session
     elif args.command_state:
         check = command_state_session
         BASHRC += r"""
