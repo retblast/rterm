@@ -780,9 +780,9 @@ fn an_adjacent_prompt_does_not_enter_the_output() {
         vt.cursor().ok(),
         &mut vt,
     );
-    // The shell prints the next prompt on the same row after the finish
-    // marker. It must never join the copied output.
-    vt.write(b"prompt> ").unwrap();
+    // The shell prints the next prompt and the user types on the same row
+    // after the finish marker. Neither may join the copied output.
+    vt.write(b"prompt> typed").unwrap();
     let output = history.last_output(&mut vt).unwrap().unwrap();
     assert_eq!(output, "x");
 }
@@ -884,8 +884,10 @@ fn selecting_the_last_output_reports_its_rows() {
     });
     let output = session.copy_output().recv_blocking().unwrap().unwrap();
     assert_eq!(output, "one\ntwo");
-    let (first, col, last, _) = session.select_output().recv_blocking().unwrap().unwrap();
+    let (first, col, last, last_col) = session.select_output().recv_blocking().unwrap().unwrap();
     assert_eq!(col, 0);
+    // A trailing newline makes the last output row run to the row end.
+    assert_eq!(last_col, 79);
     assert_eq!(last - first, 1);
     let frame = wait(&session, |s| {
         text(s).contains("one") && text(s).contains("two")
