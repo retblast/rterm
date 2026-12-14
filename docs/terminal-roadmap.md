@@ -55,8 +55,8 @@ The batch numbers identify work, not a requirement to serialize all tasks.
 | B03 | Producer available, client planned | `src/theme.rs`, `src/ui/controls.rs`, `docs/interop/` | Bus races, fallback and context precedence |
 | B04 | Implemented | `src/main.rs`, `src/ui.rs`, `src/ui/{popup,status}.rs`, `src/fonts.rs` | Durable settings, editable shortcuts, palettes and history limits |
 | B05 | Implemented | `src/main.rs`, `src/window.rs`, `src/core.rs`, `src/core/pty.rs` | Profile launches and literal argument tests |
-| B06 | Planned | Launch path from B05, `src/ui/popup.rs` | Local, container and remote identities |
-| B07 | Planned | `src/ui.rs`, `src/ui/notebook.rs`, `src/ui/popup.rs` | Nested splits, focus, resizing and pane zoom |
+| B06 | Implemented | Launch path from B05, `src/ui/popup.rs` | Local, container and remote identities with bounded discovery and evidence |
+| B07 | Implemented | `src/ui.rs`, `src/ui/notebook.rs`, `src/ui/popup.rs` | Nested splits, focus, resizing and pane zoom |
 | B08 | Planned | `src/ui/notebook.rs`, `src/window.rs` | Overview, rename, reorder and live transfer |
 | B09 | Planned | Workspace tree, window and profile modules | Cold restart, crash recovery and safe restore |
 | B10 | Planned | `src/core/{search.rs,vt.c,vt.rs}`, `src/pane.rs` | Wrapped Unicode matches, large history and export |

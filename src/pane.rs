@@ -3,7 +3,9 @@ mod grid;
 mod ime;
 use crate::{
     core::{CommandStatus, Direction, Palette, Session, SessionOptions, Snapshot},
-    launch::{LaunchSpec, ResolveContext, ResolvedLaunch},
+    launch::{
+        LaunchSpec, LaunchTarget, ResolveContext, ResolvedLaunch, TargetEvidence, TargetLayer,
+    },
     settings::{FONT_SIZE_MAX, FONT_SIZE_MIN},
 };
 use gpui_kit::{prelude::*, *};
@@ -11,6 +13,7 @@ use grid::{Geometry, Position, Selection};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 
 // Kit dispatches root actions before key-down listeners. Suppress only those
@@ -63,6 +66,9 @@ pub struct Pane {
     directory: PathBuf,
     launch: Option<ResolvedLaunch>,
     spec: LaunchSpec,
+    target: LaunchTarget,
+    evidence: TargetEvidence,
+    local_uid: Option<u32>,
     error: Option<String>,
     font: Font,
     font_size: i32,
@@ -102,6 +108,13 @@ impl Pane {
             cx.set_global(TerminalBindings);
         }
         let directory = spec.cwd.clone().unwrap_or_default();
+        let target = spec.target.clone();
+        let local_uid = crate::launch::effective_uid();
+        let initial_evidence = if target.is_local() {
+            TargetEvidence::Verified { local_uid }
+        } else {
+            TargetEvidence::Configured
+        };
         let base_font_size = Self::clamp_font_size(spec.font_size.unwrap_or(preferences.font_size));
         // The global font is already resolved. A profile may name a
         // different family, which needs a Fontconfig lookup. That
@@ -133,7 +146,9 @@ impl Pane {
                         let mut fallback = launch_spec.clone();
                         fallback.cwd = None;
                         match fallback.resolve(&context) {
-                            Ok(launch) if directory_fallback => launch,
+                            Ok(launch) if directory_fallback && launch_spec.target.is_local() => {
+                                launch
+                            }
                             _ => return Err(error.to_string()),
                         }
                     }
@@ -143,13 +158,33 @@ impl Pane {
                     None if crate::fonts::is_configured() => default_font,
                     None => crate::fonts::resolve(&global_font_alias),
                 };
+                let evidence = if launch.target.is_local() {
+                    TargetEvidence::Verified { local_uid }
+                } else {
+                    let path_search = launch
+                        .env
+                        .get(&std::ffi::OsString::from("PATH"))
+                        .map(std::ffi::OsString::as_os_str)
+                        .or(context.path_search.as_deref());
+                    match crate::launch::verify_target(
+                        launch.target.layers(),
+                        Duration::from_secs(3),
+                        path_search,
+                        &launch.cwd,
+                    ) {
+                        crate::launch::TargetVerification::Verified => {
+                            TargetEvidence::Verified { local_uid }
+                        }
+                        crate::launch::TargetVerification::Failed(_) => TargetEvidence::Configured,
+                    }
+                };
                 let session = Session::spawn_command_with(launch.command(), 80, 24, &options)
                     .map_err(|error| error.to_string())?;
-                Ok::<_, String>((session, launch, family))
+                Ok::<_, String>((session, launch, family, evidence))
             }
         });
         cx.spawn(async move |this, cx| {
-            let (session, launch, family) = match start.await {
+            let (session, launch, family, evidence) = match start.await {
                 Ok(started) => started,
                 Err(error) => {
                     let _ = this.update(cx, |pane, cx| {
@@ -165,6 +200,8 @@ impl Pane {
                     pane.geometry.resize(&session);
                     pane.snapshot = Some(session.snapshot());
                     pane.directory = launch.cwd.clone();
+                    pane.target = launch.target.clone();
+                    pane.evidence = evidence;
                     pane.launch = Some(launch);
                     pane.session = Some(session);
                     pane.font = font(family);
@@ -195,6 +232,9 @@ impl Pane {
             directory,
             launch: None,
             spec,
+            target,
+            evidence: initial_evidence,
+            local_uid,
             error: None,
             font: font(default_font.clone()),
             font_size: base_font_size,
@@ -224,6 +264,49 @@ impl Pane {
             .as_ref()
             .and_then(|s| s.cwd.clone())
             .unwrap_or_else(|| self.directory.clone())
+    }
+
+    /// Returns the configured target for this pane.
+    pub fn target(&self) -> &LaunchTarget {
+        &self.target
+    }
+
+    /// Returns true when the payload runs directly on this host.
+    pub fn target_is_local(&self) -> bool {
+        self.target.is_local()
+    }
+
+    /// Returns the current target evidence.
+    ///
+    /// A remote or container session that ended no longer has live
+    /// evidence. The configured destination remains visible.
+    pub fn target_evidence(&self) -> TargetEvidence {
+        target_evidence_for(
+            &self.target,
+            self.evidence,
+            self.snapshot
+                .as_ref()
+                .is_some_and(|frame| frame.exited || frame.error.is_some()),
+        )
+    }
+
+    /// Returns the effective user ID of the local launcher, when known.
+    pub fn local_uid(&self) -> Option<u32> {
+        self.local_uid
+    }
+
+    /// Returns the identity shown in the status strip.
+    pub fn context_label(&self) -> String {
+        context_label_for(&self.target, self.target_evidence(), self.local_uid)
+    }
+
+    /// Returns the verified context tint for this pane.
+    ///
+    /// Local root has priority over SSH. SSH has priority over a
+    /// container. A configured but unverified target has no context
+    /// tint.
+    pub fn context_tint(&self) -> Option<u32> {
+        context_tint_for(&self.target, self.target_evidence(), self.local_uid)
     }
     pub fn title(&self) -> String {
         self.snapshot
@@ -480,6 +563,74 @@ impl Pane {
         }
     }
 }
+
+fn target_evidence_for(
+    target: &LaunchTarget,
+    evidence: TargetEvidence,
+    exited: bool,
+) -> TargetEvidence {
+    if !target.is_local() && exited {
+        TargetEvidence::Disconnected
+    } else {
+        evidence
+    }
+}
+
+fn context_label_for(
+    target: &LaunchTarget,
+    evidence: TargetEvidence,
+    local_uid: Option<u32>,
+) -> String {
+    let root = local_uid == Some(0);
+    if target.is_local() {
+        return if root {
+            "Local · root".to_owned()
+        } else {
+            "Local".to_owned()
+        };
+    }
+    let state = match evidence {
+        TargetEvidence::Configured => "configured",
+        TargetEvidence::Verified { .. } => "live",
+        TargetEvidence::Disconnected => "disconnected",
+    };
+    let label = target.label();
+    let label = if root {
+        format!("Local root · {label}")
+    } else {
+        label
+    };
+    format!("{label} · {state}")
+}
+
+fn context_tint_for(
+    target: &LaunchTarget,
+    evidence: TargetEvidence,
+    local_uid: Option<u32>,
+) -> Option<u32> {
+    if local_uid == Some(0) {
+        return Some(0xd08b2e);
+    }
+    if !matches!(evidence, TargetEvidence::Verified { .. }) {
+        return None;
+    }
+    if target
+        .layers()
+        .iter()
+        .any(|layer| matches!(layer, TargetLayer::Ssh { .. }))
+    {
+        return Some(0x8b63c7);
+    }
+    if target
+        .layers()
+        .iter()
+        .any(|layer| matches!(layer, TargetLayer::Container { .. }))
+    {
+        return Some(0x2f9f91);
+    }
+    None
+}
+
 fn button(b: MouseButton) -> u8 {
     match b {
         MouseButton::Left => 1,
@@ -551,12 +702,105 @@ impl Render for Pane {
 
 #[cfg(test)]
 mod tests {
-    use super::Pane;
+    use super::{Pane, context_label_for, context_tint_for, target_evidence_for};
+    use crate::launch::{LaunchTarget, TargetEvidence};
 
     #[test]
     fn pane_font_sizes_use_the_settings_limits() {
         assert_eq!(Pane::clamp_font_size(5.9), 6);
         assert_eq!(Pane::clamp_font_size(72.1), 72);
         assert_eq!(Pane::clamp_font_size(15.4), 15);
+    }
+
+    #[test]
+    fn target_evidence_becomes_stale_when_a_remote_session_ends() {
+        let remote = LaunchTarget::ssh("host");
+        assert_eq!(
+            target_evidence_for(
+                &remote,
+                TargetEvidence::Verified {
+                    local_uid: Some(1000)
+                },
+                false
+            ),
+            TargetEvidence::Verified {
+                local_uid: Some(1000)
+            }
+        );
+        assert_eq!(
+            target_evidence_for(
+                &remote,
+                TargetEvidence::Verified {
+                    local_uid: Some(1000)
+                },
+                true
+            ),
+            TargetEvidence::Disconnected
+        );
+    }
+
+    #[test]
+    fn context_labels_keep_configured_and_verified_targets_distinct() {
+        let remote = LaunchTarget::ssh("host");
+        assert_eq!(
+            context_label_for(&remote, TargetEvidence::Configured, Some(1000)),
+            "SSH · host · configured"
+        );
+        assert_eq!(
+            context_label_for(
+                &remote,
+                TargetEvidence::Verified {
+                    local_uid: Some(1000)
+                },
+                Some(1000),
+            ),
+            "SSH · host · live"
+        );
+        assert_eq!(
+            context_label_for(&remote, TargetEvidence::Disconnected, Some(1000)),
+            "SSH · host · disconnected"
+        );
+        let nested = LaunchTarget::from_name("ssh:host/podman:web").unwrap();
+        assert_eq!(
+            context_label_for(
+                &nested,
+                TargetEvidence::Verified {
+                    local_uid: Some(1000)
+                },
+                Some(1000),
+            ),
+            "SSH · host → Podman · web · live"
+        );
+    }
+
+    #[test]
+    fn root_identity_has_priority_over_remote_context_tints() {
+        let remote = LaunchTarget::ssh("host");
+        assert_eq!(
+            context_tint_for(
+                &remote,
+                TargetEvidence::Verified { local_uid: Some(0) },
+                Some(0),
+            ),
+            Some(0xd08b2e)
+        );
+        assert_eq!(
+            context_tint_for(
+                &remote,
+                TargetEvidence::Verified {
+                    local_uid: Some(1000)
+                },
+                Some(1000),
+            ),
+            Some(0x8b63c7)
+        );
+        assert_eq!(
+            context_label_for(&remote, TargetEvidence::Configured, Some(0)),
+            "Local root · SSH · host · configured"
+        );
+        assert_eq!(
+            context_tint_for(&remote, TargetEvidence::Configured, Some(0)),
+            Some(0xd08b2e)
+        );
     }
 }

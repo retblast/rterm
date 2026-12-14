@@ -1,14 +1,16 @@
 use super::{
-    Axis, Workspace,
+    Axis, FocusDirection, Workspace,
     controls::{
         Icon, chrome_wash, frost_base, frost_fallback, frost_gradient, frost_light, frost_shadow,
         frost_wash, mix,
     },
     notebook::{GUTTER, HEADER, SHEET_RADIUS, STATUS},
-    shortcut_label, visible_tabs,
+    shortcut_label,
+    tree::{BranchLayout, PaneId, TabId, TreeLayout, divider_bounds},
 };
 use crate::{
     core::Direction,
+    launch::LaunchTarget,
     pane::Pane,
     settings::{
         KeyBindingAction, NotifyPolicy, PaletteChoice, ResetTarget, SettingsUpdate,
@@ -19,8 +21,8 @@ use gpui_kit::{prelude::*, *};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Target {
-    Pane(usize),
-    Pair(usize, usize),
+    Pane(PaneId),
+    Group(TabId),
     Window,
 }
 
@@ -29,6 +31,8 @@ pub(super) enum Popup {
     Menu,
     Preferences,
     Search,
+    Targets,
+    TargetInput,
     Confirm(Target),
     Shortcut(KeyBindingAction),
 }
@@ -37,12 +41,15 @@ pub(super) enum Popup {
 pub(super) enum Command {
     New,
     NewWindow,
-    Select(usize),
+    Select(PaneId),
     Cycle(bool),
-    Close(usize),
-    ClosePair(usize, usize),
+    Close(PaneId),
+    CloseGroup(TabId),
     Split(Axis),
+    Join,
     Peer,
+    Focus(FocusDirection),
+    TogglePaneZoom,
     Copy,
     Paste,
     CopyOutput,
@@ -63,22 +70,23 @@ pub(super) enum Command {
     ResetShortcuts,
     Panel,
     MenuItem(usize),
+    OpenTarget(usize),
     Toolbar,
 }
 
 struct Row {
     action: Command,
-    label: &'static str,
+    label: String,
     shortcut: String,
     icon: Icon,
     separator: bool,
 }
 
 impl Row {
-    fn new(action: Command, label: &'static str, shortcut: String, icon: Icon) -> Self {
+    fn new(action: Command, label: impl Into<String>, shortcut: String, icon: Icon) -> Self {
         Self {
             action,
-            label,
+            label: label.into(),
             shortcut,
             icon,
             separator: false,
@@ -131,26 +139,27 @@ fn sheet_bounds(viewport: Size<Pixels>) -> Bounds<Pixels> {
     )
 }
 
-/// The one pixel divider line centred in the gap between two split panes.
-fn divider_line(first: Bounds<Pixels>, second: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
-    if second.left() >= first.right() {
-        let top = first.top().max(second.top());
-        let bottom = first.bottom().min(second.bottom());
-        if bottom <= top {
-            return None;
-        }
-        let x = (f32::from(first.right()) + f32::from(second.left())) / 2. - 0.5;
-        Some(Bounds::new(point(px(x), top), size(px(1.), bottom - top)))
-    } else if second.top() >= first.bottom() {
-        let left = first.left().max(second.left());
-        let right = first.right().min(second.right());
-        if right <= left {
-            return None;
-        }
-        let y = (f32::from(first.bottom()) + f32::from(second.top())) / 2. - 0.5;
-        Some(Bounds::new(point(left, px(y)), size(right - left, px(1.))))
-    } else {
-        None
+/// Returns the one pixel divider line for one split branch.
+///
+/// The line uses window coordinates so the popup backdrop can copy every
+/// nested divider without depending on the order of visible panes.
+fn branch_divider_line(branch: &BranchLayout) -> Bounds<Pixels> {
+    let gap = divider_bounds(branch);
+    match branch.axis {
+        Axis::Columns => Bounds::new(
+            point(
+                px(GUTTER + gap.x + gap.width / 2. - 0.5),
+                px(HEADER + gap.y),
+            ),
+            size(px(1.), px(gap.height)),
+        ),
+        Axis::Rows => Bounds::new(
+            point(
+                px(GUTTER + gap.x),
+                px(HEADER + gap.y + gap.height / 2. - 0.5),
+            ),
+            size(px(gap.width), px(1.)),
+        ),
     }
 }
 
@@ -162,6 +171,7 @@ fn backdrop_blur(
     cx: &mut App,
     bounds: Bounds<Pixels>,
     panes: &[Entity<Pane>],
+    layout: &TreeLayout,
 ) {
     // The source reaches past the panel, so the blur has real pixels to
     // average instead of the edge of the surface. Keep it inside the window
@@ -226,18 +236,18 @@ fn backdrop_blur(
                     pane.paint_backdrop(window, cx, source);
                 });
             }
-            if let [(_, first), (_, second)] = visible.as_slice()
-                && let Some(line) = divider_line(*first, *second)
-                && !line.intersect(&source).is_empty()
-            {
-                window.paint_quad(quad(
-                    line,
-                    Corners::all(px(0.)),
-                    rgb(0x666666),
-                    px(0.),
-                    transparent_black(),
-                    BorderStyle::Solid,
-                ));
+            for branch in &layout.branches {
+                let line = branch_divider_line(branch);
+                if !line.intersect(&source).is_empty() {
+                    window.paint_quad(quad(
+                        line,
+                        Corners::all(px(0.)),
+                        rgb(0x666666),
+                        px(0.),
+                        transparent_black(),
+                        BorderStyle::Solid,
+                    ));
+                }
             }
         },
     );
@@ -247,6 +257,12 @@ impl Workspace {
     pub(super) fn show(&mut self, popup: Popup, window: &mut Window, cx: &mut Context<Self>) {
         if self.popup == Some(Popup::Search) {
             self.clear_query(cx);
+        }
+        if popup == Popup::TargetInput {
+            self.query.clear();
+        }
+        if popup == Popup::Targets {
+            self.refresh_target_inventory(cx);
         }
         self.popup = Some(popup);
         self.settings_error = None;
@@ -260,6 +276,59 @@ impl Workspace {
         self.query.clear();
         self.current()
             .update(cx, |pane, cx| pane.search(String::new(), cx));
+    }
+
+    fn target_candidates(&self) -> Vec<LaunchTarget> {
+        let mut targets = vec![LaunchTarget::Local];
+        targets.extend(
+            self.target_inventory
+                .containers
+                .iter()
+                .map(|container| container.target()),
+        );
+        targets
+    }
+
+    fn open_target(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = self.target_candidates().get(index).cloned() else {
+            return;
+        };
+        self.open_target_value(target, window, cx);
+    }
+
+    fn open_target_value(
+        &mut self,
+        target: LaunchTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut spec = {
+            let pane = self.current().read(cx);
+            let live = pane.cwd();
+            pane.new_tab_spec(Some(live.as_path()))
+        };
+        spec.target = target.clone();
+        if !target.is_local() {
+            // A host path does not identify a directory inside a container
+            // or on a remote host.
+            spec.cwd = None;
+        }
+        self.popup = None;
+        self.open_tab_spec(spec, true, window, cx);
+    }
+
+    fn open_ssh_destination(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let destination = self.query.trim();
+        let target = match LaunchTarget::from_name(&format!("ssh:{destination}")) {
+            Ok(target) => target,
+            Err(error) => {
+                self.settings_error = Some(error.to_string());
+                cx.notify();
+                return;
+            }
+        };
+        self.query.clear();
+        self.open_target_value(target, window, cx);
     }
 
     /// Stores one edited shortcut.
@@ -365,35 +434,47 @@ impl Workspace {
                 };
                 crate::window::open_with_settings(spec, self.settings.clone(), true, cx)
             }
-            Select(index) => self.active = index,
+            Select(pane) => self.activate_pane(pane),
             Cycle(reverse) => {
-                self.active =
-                    super::notebook::cycle(self.tabs.len(), &self.splits, self.active, reverse);
+                let pane = self.cycle_group(reverse);
+                self.activate_pane(pane);
             }
-            Peer => self.active = self.peer().unwrap_or(self.active),
+            Peer => {
+                if let Some(peer) = self.peer() {
+                    self.activate_pane(peer);
+                }
+            }
+            Focus(direction) => self.focus_direction(direction, window),
             Split(axis) => self.split(axis, window, cx),
-            Close(index) if self.tabs[index].pane.read(cx).busy() => {
-                self.show(Popup::Confirm(Target::Pane(index)), window, cx);
-                return;
-            }
-            Close(index) | Confirm(Target::Pane(index)) => {
-                self.close_tab(index, window, cx);
-                return;
-            }
-            ClosePair(..) if !window.modifiers().alt => return,
-            ClosePair(a, b) | Confirm(Target::Pair(a, b)) => {
-                // Only the original two members can be closed by this action.
-                if !self.splits.iter().any(|s| (s.first, s.second) == (a, b)) {
+            Join => self.join_panes(),
+            TogglePaneZoom => self.toggle_pane_zoom(),
+            Close(pane) => {
+                let Some(tab) = self.tabs.iter().find(|tab| tab.pane_id == pane) else {
+                    return;
+                };
+                if tab.pane.read(cx).busy() {
+                    self.show(Popup::Confirm(Target::Pane(pane)), window, cx);
                     return;
                 }
-                if matches!(command, ClosePair(..))
-                    && [a, b].iter().any(|&i| self.tabs[i].pane.read(cx).busy())
+                self.close_pane(pane, window, cx);
+                return;
+            }
+            Confirm(Target::Pane(pane)) => {
+                self.close_pane(pane, window, cx);
+                return;
+            }
+            CloseGroup(_group) if !window.modifiers().alt => return,
+            CloseGroup(group) | Confirm(Target::Group(group)) => {
+                if matches!(command, CloseGroup(_))
+                    && self
+                        .group_panes(group)
+                        .iter()
+                        .any(|pane| self.pane_is_busy(*pane, cx))
                 {
-                    self.show(Popup::Confirm(Target::Pair(a, b)), window, cx);
+                    self.show(Popup::Confirm(Target::Group(group)), window, cx);
                     return;
                 }
-                self.close_tab(b, window, cx);
-                self.close_tab(a, window, cx);
+                self.close_group(group, window, cx);
                 return;
             }
             Confirm(Target::Window) => {
@@ -451,6 +532,7 @@ impl Workspace {
             }
             Cancel => self.settings_error = None,
             Panel | MenuItem(_) | Show(_) => (),
+            OpenTarget(index) => self.open_target(index, window, cx),
         }
         if self.popup.is_none() {
             self.focus_grid(window, cx);
@@ -465,20 +547,18 @@ impl Workspace {
         let shortcut = |keystroke: &Keystroke| shortcut_label(keystroke);
         match popup {
             Popup::Menu => {
-                let split = self.splits.iter().find(|s| s.peer(self.active).is_some());
-                let label = |axis, text| {
-                    if split.is_some_and(|s| s.axis == axis) {
-                        "Join panes"
-                    } else {
-                        text
-                    }
-                };
                 let mut rows = vec![
                     row(New, "New terminal", shortcut(&bindings.new_tab), Icon::Plus),
                     row(
                         NewWindow,
                         "New window",
                         shortcut(&bindings.new_window),
+                        Icon::Terminal,
+                    ),
+                    row(
+                        Show(Popup::Targets),
+                        "Open target",
+                        String::new(),
                         Icon::Terminal,
                     ),
                     row(
@@ -489,19 +569,32 @@ impl Workspace {
                     ),
                     row(
                         Split(Axis::Columns),
-                        label(Axis::Columns, "Split vertically"),
+                        "Split vertically",
                         shortcut(&bindings.split_columns),
                         Icon::Columns,
                     )
                     .group(),
                     row(
                         Split(Axis::Rows),
-                        label(Axis::Rows, "Split horizontally"),
+                        "Split horizontally",
                         shortcut(&bindings.split_rows),
                         Icon::Rows,
                     ),
+                    row(
+                        TogglePaneZoom,
+                        if self.zoom.is_zoomed() {
+                            "Restore split layout"
+                        } else {
+                            "Zoom pane"
+                        },
+                        "Ctrl+Shift+Z".to_owned(),
+                        Icon::Terminal,
+                    ),
                 ];
-                if split.is_some() {
+                if self.current_branch_axis().is_some() {
+                    rows.push(row(Join, "Join panes", String::new(), Icon::Columns));
+                }
+                if self.peer().is_some() {
                     rows.push(row(
                         Peer,
                         "Focus other pane",
@@ -708,6 +801,25 @@ impl Workspace {
                 );
                 rows
             }
+            Popup::Targets => {
+                let mut rows = vec![row(OpenTarget(0), "Local", String::new(), Icon::Terminal)];
+                for (index, container) in self.target_inventory.containers.iter().enumerate() {
+                    rows.push(Row::new(
+                        OpenTarget(index + 1),
+                        container.target().label(),
+                        String::new(),
+                        Icon::Terminal,
+                    ));
+                }
+                rows.push(row(
+                    Show(Popup::TargetInput),
+                    "SSH destination…",
+                    String::new(),
+                    Icon::Terminal,
+                ));
+                rows
+            }
+            Popup::TargetInput => Vec::new(),
             Popup::Shortcut(_) => Vec::new(),
             Popup::Confirm(target) => vec![
                 row(Cancel, "Cancel", "Esc".to_owned(), Icon::Close),
@@ -715,7 +827,7 @@ impl Workspace {
                     Confirm(target),
                     match target {
                         Target::Pane(_) => "Close terminal",
-                        Target::Pair(..) => "Close both panes",
+                        Target::Group(_) => "Close all panes in this group",
                         Target::Window => "Close all terminals",
                     },
                     String::new(),
@@ -744,6 +856,36 @@ impl Workspace {
         }
         if matches!(name, "escape" | "f10") {
             self.execute(Command::Cancel, window, cx);
+        } else if popup == Popup::TargetInput {
+            match name {
+                "enter" => {
+                    self.open_ssh_destination(window, cx);
+                    return;
+                }
+                "backspace" => {
+                    self.query.pop();
+                }
+                "v" if key.modifiers.control => {
+                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                        self.query.extend(
+                            text.chars()
+                                .filter(|c| !c.is_control() && !c.is_whitespace())
+                                .take(512),
+                        );
+                    }
+                }
+                _ if !key.modifiers.control && !key.modifiers.platform => {
+                    let Some(text) = &key.key_char else { return };
+                    self.query.extend(
+                        text.chars()
+                            .filter(|c| !c.is_control() && !c.is_whitespace())
+                            .take(512),
+                    );
+                }
+                _ => return,
+            }
+            self.settings_error = None;
+            cx.notify();
         } else if popup == Popup::Search {
             match name {
                 "enter" => (),
@@ -812,13 +954,15 @@ impl Workspace {
             })
             .track_focus(&self.popup_focus)
             .occlude()
-            .role(if popup == Popup::Search {
-                Role::SearchInput
-            } else {
-                Role::Menu
+            .role(match popup {
+                Popup::Search => Role::SearchInput,
+                Popup::TargetInput => Role::TextInput,
+                _ => Role::Menu,
             })
             .aria_label(match popup {
                 Popup::Search => "Find in terminal",
+                Popup::Targets => "Choose a terminal target",
+                Popup::TargetInput => "SSH destination",
                 Popup::Preferences => "Preferences",
                 Popup::Confirm(_) => "A program is running",
                 Popup::Shortcut(_) => "Edit keyboard shortcut",
@@ -828,14 +972,16 @@ impl Workspace {
         if frosted {
             // The blurred backdrop sits under the tint layers of the mock:
             // base, accent wash, gradient, then the accent wash again.
-            let panes = visible_tabs(&self.splits, self.active)
-                .into_iter()
-                .map(|index| self.tabs[index].pane.clone())
-                .collect::<Vec<_>>();
+            let panes = self.visible_panes();
+            let layout = if self.zoom.is_zoomed() {
+                TreeLayout::default()
+            } else {
+                self.tree_layout.clone()
+            };
             panel = panel.child(
                 canvas(
                     |_, _, _| (),
-                    move |bounds, _, window, cx| backdrop_blur(window, cx, bounds, &panes),
+                    move |bounds, _, window, cx| backdrop_blur(window, cx, bounds, &panes, &layout),
                 )
                 .absolute()
                 .inset_0(),
@@ -905,7 +1051,12 @@ impl Workspace {
                             .child("Press the new key combination. Escape cancels."),
                     ),
             );
-        } else if popup == Popup::Search {
+        } else if matches!(popup, Popup::Search | Popup::TargetInput) {
+            let placeholder = if popup == Popup::Search {
+                "Find in terminal"
+            } else {
+                "SSH host or user@host"
+            };
             panel = panel.child(
                 super::controls::field(accent, self.high_contrast)
                     .flex()
@@ -916,7 +1067,7 @@ impl Workspace {
                     .child(Icon::Search.draw(16., 0x344351))
                     .child(div().min_w_0().truncate().text_ellipsis_start().child(
                         if self.query.is_empty() {
-                            "Find in terminal".to_string()
+                            placeholder.to_string()
                         } else {
                             self.query.clone()
                         },
@@ -934,6 +1085,22 @@ impl Workspace {
                         .child("A program is running."),
                 );
             }
+            if popup == Popup::Targets && !self.target_inventory.issues.is_empty() {
+                let unavailable = self
+                    .target_inventory
+                    .issues
+                    .iter()
+                    .map(|issue| format!("{}: {}", issue.kind.label(), issue.status.label()))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                panel = panel.child(
+                    div()
+                        .px(px(8.))
+                        .py(px(5.))
+                        .text_size(px(11.))
+                        .child(format!("Unavailable tools: {unavailable}")),
+                );
+            }
             let mut list = div()
                 .id("commands")
                 .overflow_y_scroll()
@@ -942,6 +1109,7 @@ impl Workspace {
             for (index, row) in self.rows(popup).into_iter().enumerate() {
                 let selected = self.choice == index;
                 let state = row.shortcut.clone();
+                let label = row.label.clone();
                 let content = div()
                     .flex()
                     .w_full()
@@ -952,12 +1120,12 @@ impl Workspace {
                         !matches!(row.action, Command::Toggle(_)) || state == "On",
                         |d| d.child(row.icon.draw(16., 0x374b5c)),
                     ))
-                    .child(div().flex_1().min_w_0().truncate().child(row.label))
+                    .child(div().flex_1().min_w_0().truncate().child(label.clone()))
                     .when(width >= px(255.), |d| {
                         d.child(div().text_size(px(12.)).child(state.clone()))
                     });
                 let button = self
-                    .button(Command::MenuItem(index), row.label, content, cx)
+                    .button(Command::MenuItem(index), label.clone(), content, cx)
                     .role(Role::MenuItem)
                     .w_full()
                     .h(px(34.))
@@ -1005,7 +1173,10 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{Bounds, GUTTER, HEADER, STATUS, divider_line, point, px, sheet_bounds, size};
+    use super::{
+        Bounds, GUTTER, HEADER, STATUS, branch_divider_line, point, px, sheet_bounds, size,
+    };
+    use crate::ui::tree::{Axis, PaneId, Rect, SplitTree, divider_bounds, layout_tree};
 
     #[test]
     fn sheet_spans_between_gutters_below_the_strip() {
@@ -1016,21 +1187,54 @@ mod tests {
     }
 
     #[test]
-    fn divider_line_centres_in_the_split_gap() {
-        let left = Bounds::new(point(px(100.), px(50.)), size(px(200.), px(300.)));
-        let right = Bounds::new(point(px(308.), px(50.)), size(px(200.), px(300.)));
-        let line = divider_line(left, right).unwrap();
-        assert_eq!(line.origin.x, px(303.5));
-        assert_eq!(line.size.width, px(1.));
-        assert_eq!((line.origin.y, line.size.height), (px(50.), px(300.)));
+    fn nested_divider_lines_follow_each_branch() {
+        let first = PaneId::next();
+        let top = PaneId::next();
+        let middle = PaneId::next();
+        let bottom = PaneId::next();
+        let tree = SplitTree::branch(
+            Axis::Columns,
+            SplitTree::Leaf(first),
+            SplitTree::branch(
+                Axis::Rows,
+                SplitTree::Leaf(top),
+                SplitTree::branch(
+                    Axis::Columns,
+                    SplitTree::Leaf(middle),
+                    SplitTree::Leaf(bottom),
+                ),
+            ),
+        );
+        let layout = layout_tree(
+            &tree,
+            Rect {
+                x: 0.,
+                y: 0.,
+                width: 800.,
+                height: 600.,
+            },
+        );
+        assert_eq!(layout.branches.len(), 3);
 
-        let top = Bounds::new(point(px(100.), px(50.)), size(px(400.), px(200.)));
-        let bottom = Bounds::new(point(px(100.), px(258.)), size(px(400.), px(200.)));
-        let line = divider_line(top, bottom).unwrap();
-        assert_eq!(line.origin.y, px(253.5));
-        assert_eq!(line.size.height, px(1.));
-        assert_eq!((line.origin.x, line.size.width), (px(100.), px(400.)));
-
-        assert_eq!(divider_line(left, left), None);
+        let panel = Bounds::new(point(px(350.), px(250.)), size(px(300.), px(200.)));
+        for branch in &layout.branches {
+            let gap = divider_bounds(branch);
+            let line = branch_divider_line(branch);
+            match branch.axis {
+                Axis::Columns => {
+                    assert_eq!(line.origin.x, px(GUTTER + gap.x + gap.width / 2. - 0.5));
+                    assert_eq!(line.size.width, px(1.));
+                    assert_eq!(line.size.height, px(gap.height));
+                    assert_eq!(line.origin.y, px(HEADER + gap.y));
+                }
+                Axis::Rows => {
+                    assert_eq!(line.origin.y, px(HEADER + gap.y + gap.height / 2. - 0.5));
+                    assert_eq!(line.size.height, px(1.));
+                    assert_eq!(line.size.width, px(gap.width));
+                    assert_eq!(line.origin.x, px(GUTTER + gap.x));
+                }
+            }
+            assert!(!line.intersect(&panel).is_empty());
+        }
     }
 }

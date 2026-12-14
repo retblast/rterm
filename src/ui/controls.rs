@@ -107,6 +107,16 @@ pub(super) fn chrome_wash(accent: u32) -> Background {
     )
 }
 
+/// Context wash for a verified SSH, container or local-root session.
+/// It stays below the command-failure wash.
+pub(super) fn context_wash(colour: u32) -> Background {
+    linear_gradient(
+        135.,
+        linear_color_stop(rgba((colour << 8) | 0x1c), 0.),
+        linear_color_stop(rgba(colour << 8), 0.75),
+    )
+}
+
 /// Solid fallback for the frost material. Accessibility modes use it.
 pub(super) fn frost_fallback(high_contrast: bool) -> Background {
     if high_contrast {
@@ -283,7 +293,7 @@ impl Motion {
 
 impl Workspace {
     pub(super) fn release(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.dragging = false;
+        self.dragging = None;
         if self.motion.target.depth > 0. {
             self.motion.transition(Light::default());
             cx.notify();
@@ -292,8 +302,12 @@ impl Workspace {
 
     fn dark_face(&self, command: Command) -> bool {
         match command {
-            Command::Select(i) | Command::Close(i) => i == self.active || self.peer() == Some(i),
-            Command::ClosePair(a, b) => self.active == a || self.active == b,
+            Command::Select(pane) | Command::Close(pane) => {
+                pane == self.active || self.peer() == Some(pane)
+            }
+            Command::CloseGroup(group) => self
+                .current_group()
+                .is_some_and(|current| current.id == group),
             _ => false,
         }
     }

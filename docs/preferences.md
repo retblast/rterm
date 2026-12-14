@@ -47,8 +47,9 @@ Launch settings and global preferences use separate chains.
 
 A launch uses this order:
 
-1. Explicit command-line options. `--profile`, `--working-directory` and
-   `-e` replace the matching values from the selected profile.
+1. Explicit command-line options. `--profile`, `--target`,
+   `--working-directory` and `-e` replace the matching values from the
+   selected profile.
 2. The selected launch profile in the `[profiles]` table. The
    `default_profile` file setting chooses a profile when `--profile` is
    absent.
@@ -67,6 +68,19 @@ A global preference uses this order:
 An invalid environment value keeps the file value. A launch profile can
 set its own font family, font size and palette. Those profile values win
 for that session. They do not rewrite the global preferences.
+
+## Launch profiles
+
+A launch profile can select a container or SSH target. The `target`
+value uses the same syntax as `--target`.
+
+```toml
+[profiles.work]
+target = "ssh:host/podman:web"
+```
+
+An explicit `--target` replaces the profile target. A remote target
+rejects a host working directory and non-`PATH` environment overrides.
 
 ## Live and next-session changes
 

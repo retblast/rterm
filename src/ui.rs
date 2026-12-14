@@ -4,6 +4,7 @@ pub mod notebook;
 mod popup;
 mod projection;
 mod status;
+mod tree;
 
 use std::{
     sync::{Arc, OnceLock},
@@ -14,7 +15,7 @@ use gpui_kit::{prelude::*, *};
 
 use crate::{
     core::{CommandEventKind, CommandState, CommandStatus, Palette},
-    launch::LaunchSpec,
+    launch::{LaunchSpec, TargetInventory, start_discovery},
     notify,
     pane::{Pane, PanePreferences},
     settings::{
@@ -23,11 +24,18 @@ use crate::{
     },
     theme::Theme,
 };
-use controls::{Motion, chrome_base, chrome_wash, error_wash, frost_gradient, frost_wash};
+use controls::{
+    Motion, chrome_base, chrome_wash, context_wash, error_wash, frost_gradient, frost_wash,
+};
 use notebook::{GUTTER, HEADER, NotebookSurface, STATUS};
 use popup::{Command, Popup};
+use tree::{
+    Axis, FocusDirection, PaneGroup, PaneId, PaneZoom, Rect, SplitId, TabId, TreeLayout, WindowId,
+    clamp_ratio, directional_target, divider_bounds, layout_tree,
+};
 
 struct Tab {
+    pane_id: PaneId,
     pane: Entity<Pane>,
     _focus: Subscription,
     _metadata: Subscription,
@@ -35,58 +43,16 @@ struct Tab {
     armed: Option<u64>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Axis {
-    Columns,
-    Rows,
-}
-
-#[derive(Clone, Copy)]
-struct Split {
-    first: usize,
-    second: usize,
-    axis: Axis,
-    ratio: f32,
-    second_focused: bool,
-}
-
-impl Split {
-    fn peer(self, index: usize) -> Option<usize> {
-        if self.first == index {
-            Some(self.second)
-        } else if self.second == index {
-            Some(self.first)
-        } else {
-            None
-        }
-    }
-
-    fn after_close(mut self, removed: usize) -> Option<Self> {
-        if self.peer(removed).is_some() {
-            return None;
-        }
-        self.first -= usize::from(self.first > removed);
-        self.second -= usize::from(self.second > removed);
-        Some(self)
-    }
-}
-
-/// Tabs visible in the sheet, in layout order. A split shows both panes;
-/// otherwise only the active tab is visible.
-fn visible_tabs(splits: &[Split], active: usize) -> Vec<usize> {
-    match splits.iter().find(|split| split.peer(active).is_some()) {
-        Some(split) => vec![split.first, split.second],
-        None => vec![active],
-    }
-}
-
 pub struct Workspace {
+    window_id: WindowId,
     root: LaunchSpec,
     root_directory_fallback: bool,
     tabs: Vec<Tab>,
-    active: usize,
-    splits: Vec<Split>,
-    dragging: bool,
+    groups: Vec<PaneGroup>,
+    active: PaneId,
+    dragging: Option<SplitId>,
+    tree_layout: TreeLayout,
+    zoom: PaneZoom,
     reveal: notebook::Reveal,
     popup: Option<Popup>,
     popup_focus: FocusHandle,
@@ -106,6 +72,8 @@ pub struct Workspace {
     settings_handle: Option<Arc<SettingsHandle>>,
     settings_error: Option<String>,
     settings_load_error: Option<String>,
+    target_inventory: TargetInventory,
+    target_discovery_pending: bool,
     error_wash: f32,
     error_from: f32,
     error_to: f32,
@@ -136,12 +104,16 @@ pub fn workspace_with_settings(
 ) -> Workspace {
     let font_family = settings.font.grid.clone();
     let mut view = Workspace {
+        window_id: WindowId::next(),
         root,
         root_directory_fallback,
         tabs: Vec::new(),
-        active: 0,
-        splits: Vec::new(),
-        dragging: false,
+        groups: Vec::new(),
+        // The first open tab replaces this provisional identity.
+        active: PaneId::next(),
+        dragging: None,
+        tree_layout: TreeLayout::default(),
+        zoom: PaneZoom::default(),
         reveal: notebook::Reveal::default(),
         popup: None,
         popup_focus: cx.focus_handle(),
@@ -161,12 +133,17 @@ pub fn workspace_with_settings(
         settings_handle,
         settings_error: None,
         settings_load_error: None,
+        target_inventory: TargetInventory::default(),
+        target_discovery_pending: false,
         error_wash: 0.,
         error_from: 0.,
         error_to: 0.,
         error_since: None,
     };
     view.open_tab(window, cx);
+    // Container discovery runs on its own worker. The UI receives one
+    // immutable snapshot and never waits for a target client.
+    view.refresh_target_inventory(cx);
     // The settings worker owns the file. This task only applies the
     // values that reach the interface.
     if let Some(handle) = view.settings_handle.clone() {
@@ -214,8 +191,114 @@ pub fn workspace_with_settings(
 }
 
 impl Workspace {
+    /// Returns the stable identity of this window.
+    pub fn window_id(&self) -> u64 {
+        self.window_id.value()
+    }
+
+    fn tab(&self, pane: PaneId) -> &Tab {
+        self.tabs
+            .iter()
+            .find(|tab| tab.pane_id == pane)
+            .expect("live pane tab")
+    }
+
+    fn current_tab(&self) -> &Tab {
+        self.tab(self.active)
+    }
+
     fn current(&self) -> &Entity<Pane> {
-        &self.tabs[self.active].pane
+        &self.current_tab().pane
+    }
+
+    fn group_index(&self, pane: PaneId) -> Option<usize> {
+        self.groups
+            .iter()
+            .position(|group| group.tree.contains(pane))
+    }
+
+    fn current_group(&self) -> Option<&PaneGroup> {
+        self.group_index(self.active)
+            .and_then(|index| self.groups.get(index))
+    }
+
+    fn peer(&self) -> Option<PaneId> {
+        self.current_group()?
+            .tree
+            .peer_leaf(self.active)
+            .filter(|peer| *peer != self.active)
+    }
+
+    fn pane_ordinal(&self, pane: PaneId) -> usize {
+        self.current_group()
+            .and_then(|group| {
+                group
+                    .tree
+                    .leaves()
+                    .iter()
+                    .position(|candidate| *candidate == pane)
+            })
+            .map(|index| index + 1)
+            .unwrap_or_else(|| {
+                self.tabs
+                    .iter()
+                    .position(|tab| tab.pane_id == pane)
+                    .map(|index| index + 1)
+                    .unwrap_or(1)
+            })
+    }
+
+    fn visible_panes(&self) -> Vec<Entity<Pane>> {
+        let panes = self
+            .zoom
+            .pane()
+            .map(|pane| vec![pane])
+            .or_else(|| self.current_group().map(|group| group.tree.leaves()))
+            .unwrap_or_default();
+        panes
+            .into_iter()
+            .filter_map(|pane| self.tabs.iter().find(|tab| tab.pane_id == pane))
+            .map(|tab| tab.pane.clone())
+            .collect()
+    }
+
+    fn cycle_group(&self, reverse: bool) -> PaneId {
+        notebook::cycle(&notebook::groups(self), self.active, reverse)
+    }
+
+    fn activate_pane(&mut self, pane: PaneId) {
+        if !self.tabs.iter().any(|tab| tab.pane_id == pane) {
+            return;
+        }
+        if self.zoom.is_zoomed() && self.zoom.pane() != Some(pane) {
+            self.zoom.clear();
+        }
+        self.active = pane;
+        self.remember_pane();
+    }
+
+    fn current_branch_id(&self) -> Option<SplitId> {
+        self.current_group()?.tree.nearest_branch(self.active)
+    }
+
+    fn current_branch_axis(&self) -> Option<Axis> {
+        let branch = self.current_branch_id()?;
+        self.current_group()?.tree.branch_axis(branch)
+    }
+
+    fn group_panes(&self, group: TabId) -> Vec<PaneId> {
+        self.groups
+            .iter()
+            .find(|candidate| candidate.id == group)
+            .map(|candidate| candidate.tree.leaves())
+            .unwrap_or_default()
+    }
+
+    fn pane_is_busy(&self, pane: PaneId, cx: &Context<Self>) -> bool {
+        self.tabs
+            .iter()
+            .find(|tab| tab.pane_id == pane)
+            .is_some_and(|tab| tab.pane.read(cx).busy())
     }
 
     /// Applies new settings to the running window.
@@ -240,6 +323,36 @@ impl Workspace {
                 .update(cx, |pane, cx| pane.set_font_size(font_size, cx));
         }
         cx.notify();
+    }
+
+    /// Refreshes the optional container inventory off the UI thread.
+    ///
+    /// The last valid inventory stays visible while the worker runs.
+    /// Only one discovery worker can run at a time.
+    fn refresh_target_inventory(&mut self, cx: &mut Context<Self>) {
+        if self.target_discovery_pending {
+            return;
+        }
+        self.target_discovery_pending = true;
+        let Ok(receiver) = start_discovery() else {
+            self.target_discovery_pending = false;
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let inventory = receiver.recv().await.ok();
+            let _ = this.update(cx, |view, cx| {
+                view.target_discovery_pending = false;
+                if let Some(inventory) = inventory {
+                    view.target_inventory = inventory;
+                }
+                if view.popup == Some(Popup::Targets) {
+                    let count = view.target_inventory.containers.len() + 2;
+                    view.choice = view.choice.min(count.saturating_sub(1));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Sends one settings change to the settings worker.
@@ -292,12 +405,10 @@ impl Workspace {
     }
 
     fn remember_pane(&mut self) {
-        if let Some(pair) = self
-            .splits
-            .iter_mut()
-            .find(|pair| pair.peer(self.active).is_some())
+        if let Some(index) = self.group_index(self.active)
+            && let Some(group) = self.groups.get_mut(index)
         {
-            pair.second_focused = self.active == pair.second;
+            group.focus(self.active);
         }
     }
 
@@ -310,17 +421,17 @@ impl Workspace {
     /// pane lives in another tab of this window. A session that no longer
     /// exists is ignored.
     fn focus_session(&mut self, session: u64, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(index) = self
+        let Some(pane) = self
             .tabs
             .iter()
-            .position(|tab| tab.pane.read(cx).session_id() == Some(session))
+            .find(|tab| tab.pane.read(cx).session_id() == Some(session))
+            .map(|tab| tab.pane_id)
         else {
             return;
         };
-        self.active = index;
-        self.remember_pane();
+        self.activate_pane(pane);
         window.activate_window();
-        self.tabs[index].pane.focus_handle(cx).focus(window, cx);
+        self.tab(pane).pane.focus_handle(cx).focus(window, cx);
         cx.notify();
     }
 
@@ -332,7 +443,10 @@ impl Workspace {
             return;
         };
         let command = frame.command;
-        let tab = &mut self.tabs[self.active];
+        let active = self.active;
+        let Some(tab) = self.tabs.iter_mut().find(|tab| tab.pane_id == active) else {
+            return;
+        };
         if command.status == CommandStatus::Running {
             tab.armed = Some(command.seq);
             return;
@@ -351,29 +465,37 @@ impl Workspace {
         raise_notice(&settings, window.window_handle(), command, cx);
     }
 
+    fn inherited_spec(&self, cx: &Context<Self>) -> LaunchSpec {
+        let pane = self.current().read(cx);
+        // The directory comes from the session state. The check for a
+        // usable directory runs on the worker.
+        let live = pane.cwd();
+        pane.new_tab_spec(Some(live.as_path()))
+    }
+
     fn open_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.reveal = notebook::Reveal::default();
-        let inherited = self.tabs.get(self.active).is_some();
-        let spec = self
-            .tabs
-            .get(self.active)
-            .map(|tab| {
-                let pane = tab.pane.read(cx);
-                // The directory comes from the session state. The
-                // check for a usable directory runs on the worker.
-                let live = pane.cwd();
-                pane.new_tab_spec(Some(live.as_path()))
-            })
-            .unwrap_or_else(|| self.root.clone());
+        let inherited = !self.tabs.is_empty();
+        let spec = if inherited {
+            self.inherited_spec(cx)
+        } else {
+            self.root.clone()
+        };
+        self.open_tab_spec(spec, inherited, window, cx);
+    }
+
+    fn create_tab(
+        &mut self,
+        spec: LaunchSpec,
+        inherited: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> PaneId {
         let preferences = self.preferences_for(&spec, inherited || self.root_directory_fallback);
         let pane = cx.new(|cx| Pane::new_with_preferences(spec, preferences, window, cx));
-        let id = pane.entity_id();
+        let pane_id = PaneId::next();
         let focus = cx.on_focus(&pane.focus_handle(cx), window, move |view, _, cx| {
-            if let Some(index) = view.tabs.iter().position(|tab| tab.pane.entity_id() == id)
-                && view.active != index
-            {
-                view.active = index;
-                view.remember_pane();
+            if view.active != pane_id && view.tabs.iter().any(|tab| tab.pane_id == pane_id) {
+                view.activate_pane(pane_id);
                 cx.notify();
             }
         });
@@ -407,7 +529,7 @@ impl Workspace {
             // Read the current policy for each event. A durable change
             // must also affect panes that were already running.
             let settings = view.notifications.clone();
-            let Some(tab) = view.tabs.iter_mut().find(|tab| tab.pane.entity_id() == id) else {
+            let Some(tab) = view.tabs.iter_mut().find(|tab| tab.pane_id == pane_id) else {
                 return;
             };
             let session = frame.command.session;
@@ -439,163 +561,321 @@ impl Workspace {
                 raise_notice(&settings, handle, command, cx);
             }
         });
-        self.active = self.tabs.len();
         self.tabs.push(Tab {
+            pane_id,
             pane,
             _focus: focus,
             _metadata: metadata,
             last_notice: 0,
             armed: None,
         });
+        pane_id
+    }
+
+    fn open_tab_spec(
+        &mut self,
+        spec: LaunchSpec,
+        inherited: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.reveal = notebook::Reveal::default();
+        let pane = self.create_tab(spec, inherited, window, cx);
+        self.groups.push(PaneGroup::new(TabId::next(), pane));
+        self.activate_pane(pane);
         self.focus_grid(window, cx);
         cx.notify();
     }
 
-    fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn close_pane(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(group_index) = self.group_index(pane) else {
+            return;
+        };
         if self.tabs.len() == 1 {
             window.remove_window();
             return;
         }
-        if index == self.active {
-            self.active = self
-                .peer()
-                .unwrap_or_else(|| (index + 1).min(self.tabs.len() - 1));
+        let was_active = self.active == pane;
+        let removal = self.groups[group_index].remove(pane);
+        if removal == tree::LeafRemoval::Missing {
+            return;
+        }
+        self.tabs.retain(|tab| tab.pane_id != pane);
+        if removal == tree::LeafRemoval::Removed {
+            self.groups.remove(group_index);
+        }
+        if self.zoom.pane() == Some(pane) {
+            self.zoom.clear();
         }
         self.reveal = notebook::Reveal::default();
-        self.tabs.remove(index);
-        self.active = (self.active - usize::from(self.active > index)).min(self.tabs.len() - 1);
-        self.splits = self
-            .splits
-            .drain(..)
-            .filter_map(|split| split.after_close(index))
-            .collect();
+        if was_active {
+            let candidate = self
+                .groups
+                .get(group_index)
+                .or_else(|| {
+                    group_index
+                        .checked_sub(1)
+                        .and_then(|index| self.groups.get(index))
+                })
+                .and_then(|group| {
+                    let leaves = group.tree.leaves();
+                    if leaves.contains(&group.focused) {
+                        Some(group.focused)
+                    } else {
+                        leaves.first().copied()
+                    }
+                });
+            if let Some(candidate) = candidate {
+                self.activate_pane(candidate);
+            }
+        }
         self.focus_grid(window, cx);
         cx.notify();
     }
 
-    fn peer(&self) -> Option<usize> {
-        self.splits.iter().find_map(|s| s.peer(self.active))
+    fn close_group(&mut self, group: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self
+            .groups
+            .iter()
+            .position(|candidate| candidate.id == group)
+        else {
+            return;
+        };
+        let panes = self.groups[index].leaves();
+        if self.tabs.len() == panes.len() {
+            window.remove_window();
+            return;
+        }
+        let was_active = panes.contains(&self.active);
+        self.groups.remove(index);
+        self.tabs.retain(|tab| !panes.contains(&tab.pane_id));
+        if self
+            .zoom
+            .pane()
+            .is_some_and(|zoomed| panes.contains(&zoomed))
+        {
+            self.zoom.clear();
+        }
+        self.reveal = notebook::Reveal::default();
+        if was_active {
+            let candidate = self
+                .groups
+                .get(index)
+                .or_else(|| {
+                    index
+                        .checked_sub(1)
+                        .and_then(|index| self.groups.get(index))
+                })
+                .and_then(|group| {
+                    let leaves = group.tree.leaves();
+                    if leaves.contains(&group.focused) {
+                        Some(group.focused)
+                    } else {
+                        leaves.first().copied()
+                    }
+                });
+            if let Some(candidate) = candidate {
+                self.activate_pane(candidate);
+            }
+        }
+        self.focus_grid(window, cx);
+        cx.notify();
     }
 
     fn split(&mut self, axis: Axis, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(group_index) = self.group_index(self.active) else {
+            return;
+        };
         self.reveal = notebook::Reveal::default();
-        if let Some(index) = self
-            .splits
-            .iter()
-            .position(|s| s.peer(self.active).is_some())
-        {
-            if self.splits[index].axis == axis {
-                // Joining leaves both sessions open as independent tabs.
-                self.splits.remove(index);
-            } else {
-                self.splits[index].axis = axis;
-            }
-        } else {
-            let first = self.active;
-            self.open_tab(window, cx);
-            self.splits.push(Split {
-                first,
-                second: self.active,
-                axis,
-                ratio: 0.5,
-                second_focused: true,
-            });
+        self.zoom.clear();
+        let first = self.active;
+        let spec = self.inherited_spec(cx);
+        let second = self.create_tab(spec, true, window, cx);
+        if !self.groups[group_index].split_at(first, axis, second) {
+            self.tabs.retain(|tab| tab.pane_id != second);
+            return;
         }
+        self.activate_pane(second);
         self.focus_grid(window, cx);
         cx.notify();
+    }
+
+    fn join_panes(&mut self) {
+        let Some(group_index) = self.group_index(self.active) else {
+            return;
+        };
+        let Some(branch) = self.current_branch_id() else {
+            return;
+        };
+        let Some((detached, detached_focused)) = self.groups[group_index].detach_branch(branch)
+        else {
+            return;
+        };
+        self.groups.insert(
+            group_index + 1,
+            PaneGroup {
+                id: TabId::next(),
+                tree: detached,
+                focused: detached_focused,
+            },
+        );
+        self.zoom.clear();
+        self.reveal = notebook::Reveal::default();
+        let active = self.active;
+        self.activate_pane(active);
+    }
+
+    fn toggle_pane_zoom(&mut self) {
+        if self.zoom.is_zoomed() {
+            let zoomed = self.zoom.pane();
+            let restore = self
+                .zoom
+                .leave()
+                .filter(|pane| self.tabs.iter().any(|tab| tab.pane_id == *pane));
+            self.activate_pane(restore.or(zoomed).unwrap_or(self.active));
+        } else {
+            let current = self.active;
+            self.zoom.enter(current, current);
+            self.activate_pane(current);
+        }
+    }
+
+    fn focus_direction(&mut self, direction: FocusDirection, window: &Window) {
+        if self.zoom.is_zoomed() {
+            return;
+        }
+        self.refresh_tree_layout(window);
+        if let Some(target) = directional_target(&self.tree_layout, self.active, direction) {
+            self.activate_pane(target);
+        }
+    }
+
+    fn refresh_tree_layout(&mut self, window: &Window) {
+        let size = window.viewport_size();
+        let bounds = Rect {
+            x: 0.,
+            y: 0.,
+            width: (f32::from(size.width) - GUTTER * 2.).max(0.),
+            height: (f32::from(size.height) - HEADER - STATUS).max(0.),
+        };
+        self.tree_layout = self
+            .current_group()
+            .map(|group| layout_tree(&group.tree, bounds))
+            .unwrap_or_default();
     }
 
     fn resize_split(
         &mut self,
         event: &MouseMoveEvent,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.dragging {
+        let Some(id) = self.dragging else {
             return;
-        }
+        };
         if event.pressed_button != Some(MouseButton::Left) {
-            self.dragging = false;
+            self.dragging = None;
             return;
         }
-        if let Some(split) = self
-            .splits
-            .iter_mut()
-            .find(|s| s.peer(self.active).is_some())
+        let Some(branch) = self.tree_layout.branch(id) else {
+            self.dragging = None;
+            return;
+        };
+        let extent = match branch.axis {
+            Axis::Columns => branch.bounds.width,
+            Axis::Rows => branch.bounds.height,
+        };
+        let available = extent - tree::SPLIT_GAP;
+        if available <= 0. {
+            return;
+        }
+        let pointer = match branch.axis {
+            Axis::Columns => f32::from(event.position.x) - GUTTER - branch.bounds.x,
+            Axis::Rows => f32::from(event.position.y) - HEADER - branch.bounds.y,
+        };
+        let ratio = clamp_ratio(branch.axis, extent, pointer / available);
+        if let Some(group_index) = self.group_index(self.active)
+            && self.groups[group_index].tree.set_branch_ratio(id, ratio)
         {
-            let size = window.viewport_size();
-            let ratio = match split.axis {
-                Axis::Columns => (event.position.x - px(GUTTER)) / (size.width - px(GUTTER * 2.)),
-                Axis::Rows => (event.position.y - px(HEADER)) / (size.height - px(HEADER + STATUS)),
-            };
-            split.ratio = ratio.clamp(0.2, 0.8);
             cx.notify();
         }
     }
 
-    fn sheet(&self, window: &Window, cx: &mut Context<Self>) -> Div {
-        let mut sheet = NotebookSurface::Terminal.sheet();
-        let Some(split) = self.splits.iter().find(|s| s.peer(self.active).is_some()) else {
-            return sheet.child(self.current().clone());
-        };
-        let columns = split.axis == Axis::Columns;
-        let size = window.viewport_size();
-        let space = if columns {
-            size.width - px(GUTTER * 2.)
-        } else {
-            size.height - px(HEADER + STATUS)
-        };
-        let first = (space - px(8.)) * split.ratio;
-        let divider = div()
-            .id("divider")
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
+    fn divider(&self, branch: tree::BranchLayout, cx: &mut Context<Self>) -> Stateful<Div> {
+        let gap = divider_bounds(&branch);
+        let columns = branch.axis == Axis::Columns;
+        div()
+            .id(("split-divider", branch.id.value()))
+            .absolute()
+            .left(px(gap.x))
+            .top(px(gap.y))
+            .w(px(gap.width))
+            .h(px(gap.height))
             .role(Role::Splitter)
-            .aria_label("Resize panes")
-            .when(columns, |d| {
-                d.w(px(8.)).h_full().cursor(CursorStyle::ResizeColumn)
-            })
-            .when(!columns, |d| {
-                d.h(px(8.)).w_full().cursor(CursorStyle::ResizeRow)
-            })
+            .aria_label("Resize split panes")
+            .when(columns, |d| d.cursor(CursorStyle::ResizeColumn))
+            .when(!columns, |d| d.cursor(CursorStyle::ResizeRow))
             .hover(|d| d.bg(rgba(0xffffff22)))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|view, _, window, cx| {
-                    view.dragging = true;
+                cx.listener(move |view, _, window, cx| {
+                    view.dragging = Some(branch.id);
                     window.prevent_default();
                     cx.stop_propagation();
                 }),
             )
             .child(
                 div()
+                    .absolute()
                     .bg(rgb(0x666666))
-                    .when(columns, |d| d.w(px(1.)).h_full())
-                    .when(!columns, |d| d.h(px(1.)).w_full()),
+                    .when(columns, |d| {
+                        d.left(px(tree::SPLIT_GAP / 2. - 0.5))
+                            .top_0()
+                            .w(px(1.))
+                            .h_full()
+                    })
+                    .when(!columns, |d| {
+                        d.left_0()
+                            .top(px(tree::SPLIT_GAP / 2. - 0.5))
+                            .w_full()
+                            .h(px(1.))
+                    }),
+            )
+    }
+
+    fn sheet(&self, _window: &Window, cx: &mut Context<Self>) -> Div {
+        let sheet = NotebookSurface::Terminal.sheet();
+        if let Some(zoomed) = self.zoom.pane()
+            && let Some(tab) = self.tabs.iter().find(|tab| tab.pane_id == zoomed)
+        {
+            return sheet.child(
+                div()
+                    .relative()
+                    .size_full()
+                    .overflow_hidden()
+                    .child(tab.pane.clone()),
             );
-        if !columns {
-            sheet = sheet.flex_col();
         }
-        sheet
-            .child(
+        let mut layer = div().relative().size_full();
+        for (pane, bounds) in &self.tree_layout.panes {
+            let Some(tab) = self.tabs.iter().find(|tab| tab.pane_id == *pane) else {
+                continue;
+            };
+            layer = layer.child(
                 div()
-                    .flex_none()
+                    .absolute()
+                    .left(px(bounds.x))
+                    .top(px(bounds.y))
+                    .w(px(bounds.width))
+                    .h(px(bounds.height))
                     .overflow_hidden()
-                    .when(columns, |d| d.w(first).h_full())
-                    .when(!columns, |d| d.h(first).w_full())
-                    .child(self.tabs[split.first].pane.clone()),
-            )
-            .child(divider)
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .child(self.tabs[split.second].pane.clone()),
-            )
+                    .child(tab.pane.clone()),
+            );
+        }
+        for branch in &self.tree_layout.branches {
+            layer = layer.child(self.divider(*branch, cx));
+        }
+        sheet.child(layer)
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -641,7 +921,7 @@ fn binding_is_default(bindings: &KeyBindings, action: KeyBindingAction) -> bool 
 fn shortcut(
     bindings: &KeyBindings,
     key: &Keystroke,
-    active: usize,
+    active: PaneId,
     alternate: bool,
 ) -> Option<Command> {
     use Command::*;
@@ -683,6 +963,16 @@ fn shortcut(
     // A key without a stored binding keeps its old meaning. The
     // terminal owns the keys that carry Alt or the platform modifier.
     let m = key.modifiers;
+    if m.control && m.shift && !m.alt && !m.platform {
+        match key.key.to_ascii_lowercase().as_str() {
+            "left" => return Some(Focus(FocusDirection::Left)),
+            "right" => return Some(Focus(FocusDirection::Right)),
+            "up" => return Some(Focus(FocusDirection::Up)),
+            "down" => return Some(Focus(FocusDirection::Down)),
+            "z" => return Some(TogglePaneZoom),
+            _ => {}
+        }
+    }
     if m.alt || m.platform {
         return None;
     }
@@ -699,6 +989,14 @@ fn shortcut(
         }
         _ => None,
     }
+}
+
+/// Returns the failure state owned by the active pane.
+fn active_failure(active: PaneId, panes: impl Iterator<Item = (PaneId, bool)>) -> bool {
+    panes
+        .into_iter()
+        .find_map(|(pane, failed)| (pane == active).then_some(failed))
+        .unwrap_or(false)
 }
 
 /// Formats a key binding for the menu.
@@ -735,19 +1033,32 @@ impl Render for Workspace {
             });
             self.blurred = blur;
         }
+        self.refresh_tree_layout(window);
         let width = f32::from(window.viewport_size().width);
         let footer = self.footer(width, cx);
         self.motion.tick(window);
         // Error chrome follows the focused pane's own result. It derives
         // from failure only and fades over 160 ms, or at once when motion
         // is reduced. High contrast keeps the text cue and no wash.
+        let context = if self.high_contrast {
+            None
+        } else {
+            self.current().read(cx).context_tint()
+        };
+        let active = self.active;
         let failed = !self.high_contrast
             && self.error_tint
-            && self
-                .current()
-                .read(cx)
-                .frame()
-                .is_some_and(|frame| frame.command.status == CommandStatus::Failure);
+            && active_failure(
+                active,
+                self.tabs.iter().map(|tab| {
+                    let failed = tab
+                        .pane
+                        .read(cx)
+                        .frame()
+                        .is_some_and(|frame| frame.command.status == CommandStatus::Failure);
+                    (tab.pane_id, failed)
+                }),
+            );
         let target = if failed { 1. } else { 0. };
         if self.error_to != target {
             self.error_from = self.error_wash;
@@ -798,6 +1109,12 @@ impl Render for Workspace {
                     .absolute()
                     .inset_0()
                     .when(blur, |layer| layer.bg(frost_wash(accent))),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .when_some(context, |layer, colour| layer.bg(context_wash(colour))),
             )
             .child(
                 div()
@@ -867,7 +1184,7 @@ fn raise_notice(
 
 #[cfg(test)]
 mod tests {
-    use super::{Axis, Command, Keystroke, Split, shortcut, visible_tabs};
+    use super::{Command, FocusDirection, Keystroke, active_failure, shortcut, tree::PaneId};
     use crate::settings::KeyBindings;
 
     fn default() -> KeyBindings {
@@ -876,18 +1193,19 @@ mod tests {
 
     #[test]
     fn shortcuts_leave_interrupt_and_shell_keys_to_the_pty() {
+        let active = PaneId::next();
         assert_eq!(
             shortcut(
                 &default(),
                 &Keystroke::parse("ctrl-shift-n").unwrap(),
-                1,
+                active,
                 false
             ),
             Some(Command::NewWindow)
         );
         for key in ["ctrl-c", "ctrl-w", "ctrl-t", "ctrl-v", "ctrl-f", "tab"] {
             assert_eq!(
-                shortcut(&default(), &Keystroke::parse(key).unwrap(), 2, false),
+                shortcut(&default(), &Keystroke::parse(key).unwrap(), active, false),
                 None
             );
         }
@@ -895,16 +1213,17 @@ mod tests {
             shortcut(
                 &default(),
                 &Keystroke::parse("ctrl-shift-w").unwrap(),
-                2,
+                active,
                 false
             ),
-            Some(Command::Close(2))
+            Some(Command::Close(active))
         );
     }
 
     #[test]
     fn stored_bindings_replace_the_built_in_shortcuts() {
         let mut bindings = default();
+        let active = PaneId::next();
         bindings.set(
             crate::settings::KeyBindingAction::NewTab,
             Keystroke::parse("ctrl-alt-n").unwrap(),
@@ -913,7 +1232,7 @@ mod tests {
             shortcut(
                 &bindings,
                 &Keystroke::parse("ctrl-alt-n").unwrap(),
-                0,
+                active,
                 false
             ),
             Some(Command::New)
@@ -922,7 +1241,7 @@ mod tests {
             shortcut(
                 &bindings,
                 &Keystroke::parse("ctrl-shift-t").unwrap(),
-                0,
+                active,
                 false
             ),
             None
@@ -933,10 +1252,11 @@ mod tests {
     fn editing_an_action_removes_its_compatibility_aliases() {
         use crate::settings::KeyBindingAction;
 
+        let active = PaneId::next();
         let mut bindings = default();
         for source in ["ctrl-=", "ctrl-shift-=", "ctrl-+", "ctrl-shift-+"] {
             assert_eq!(
-                shortcut(&bindings, &Keystroke::parse(source).unwrap(), 0, false),
+                shortcut(&bindings, &Keystroke::parse(source).unwrap(), active, false),
                 Some(Command::Zoom(1)),
                 "{source}"
             );
@@ -947,7 +1267,7 @@ mod tests {
         );
         for source in ["ctrl-=", "ctrl-shift-=", "ctrl-+", "ctrl-shift-+"] {
             assert_eq!(
-                shortcut(&bindings, &Keystroke::parse(source).unwrap(), 0, false),
+                shortcut(&bindings, &Keystroke::parse(source).unwrap(), active, false),
                 None,
                 "{source}"
             );
@@ -958,14 +1278,14 @@ mod tests {
             Keystroke::parse("ctrl-alt-m").unwrap(),
         );
         assert_eq!(
-            shortcut(&bindings, &Keystroke::parse("f10").unwrap(), 0, false),
+            shortcut(&bindings, &Keystroke::parse("f10").unwrap(), active, false),
             None
         );
         assert_eq!(
             shortcut(
                 &bindings,
                 &Keystroke::parse("ctrl-shift-f10").unwrap(),
-                0,
+                active,
                 false
             ),
             None
@@ -974,55 +1294,67 @@ mod tests {
 
     #[test]
     fn input_method_events_still_match_a_binding() {
+        let active = PaneId::next();
         let mut event = Keystroke::parse("ctrl-shift-t").unwrap();
         event.key_char = Some("т".into());
-        assert_eq!(shortcut(&default(), &event, 0, false), Some(Command::New));
+        assert_eq!(
+            shortcut(&default(), &event, active, false),
+            Some(Command::New)
+        );
     }
 
     #[test]
     fn fullscreen_function_keys_reach_the_application() {
+        let active = PaneId::next();
         for (key, explicit, command) in [
             ("f6", "ctrl-shift-f6", Command::Toolbar),
             ("f10", "ctrl-shift-f10", Command::Show(super::Popup::Menu)),
         ] {
             let plain = Keystroke::parse(key).unwrap();
-            assert_eq!(shortcut(&default(), &plain, 0, false), Some(command));
-            assert_eq!(shortcut(&default(), &plain, 0, true), None);
+            assert_eq!(shortcut(&default(), &plain, active, false), Some(command));
+            assert_eq!(shortcut(&default(), &plain, active, true), None);
             let explicit = Keystroke::parse(explicit).unwrap();
-            assert_eq!(shortcut(&default(), &explicit, 0, true), Some(command));
+            assert_eq!(shortcut(&default(), &explicit, active, true), Some(command));
         }
     }
 
     #[test]
-    fn popup_backdrop_copies_every_visible_pane_in_layout_order() {
-        let split = |axis| Split {
-            first: 1,
-            second: 4,
-            axis,
-            ratio: 0.5,
-            second_focused: false,
-        };
-        assert_eq!(visible_tabs(&[split(Axis::Columns)], 1), vec![1, 4]);
-        assert_eq!(visible_tabs(&[split(Axis::Columns)], 4), vec![1, 4]);
-        assert_eq!(visible_tabs(&[split(Axis::Rows)], 1), vec![1, 4]);
-        assert_eq!(visible_tabs(&[split(Axis::Rows)], 4), vec![1, 4]);
-        assert_eq!(visible_tabs(&[], 2), vec![2]);
-        assert_eq!(visible_tabs(&[split(Axis::Columns)], 3), vec![3]);
+    fn error_tint_belongs_to_the_active_pane() {
+        let first = PaneId::next();
+        let second = PaneId::next();
+        let panes = [(first, false), (second, true)];
+        assert!(!active_failure(first, panes.into_iter()));
+        assert!(active_failure(second, panes.into_iter()));
+
+        let switched = [(second, true), (first, false)];
+        assert!(!active_failure(first, switched.into_iter()));
+        assert!(active_failure(second, switched.into_iter()));
     }
 
     #[test]
-    fn closing_a_neighbor_preserves_split_order() {
-        let split = Split {
-            first: 1,
-            second: 4,
-            axis: Axis::Rows,
-            ratio: 0.6,
-            second_focused: false,
-        };
-        assert_eq!(split.after_close(0).unwrap().peer(0), Some(3));
-        assert_eq!(split.after_close(2).unwrap().peer(3), Some(1));
-        assert!(split.after_close(1).is_none());
-        assert!(split.after_close(4).is_none());
+    fn directional_shortcuts_and_pane_zoom_are_available() {
+        let active = PaneId::next();
+        for (key, direction) in [
+            ("ctrl-shift-left", FocusDirection::Left),
+            ("ctrl-shift-right", FocusDirection::Right),
+            ("ctrl-shift-up", FocusDirection::Up),
+            ("ctrl-shift-down", FocusDirection::Down),
+        ] {
+            assert_eq!(
+                shortcut(&default(), &Keystroke::parse(key).unwrap(), active, false),
+                Some(Command::Focus(direction)),
+                "{key}"
+            );
+        }
+        assert_eq!(
+            shortcut(
+                &default(),
+                &Keystroke::parse("ctrl-shift-z").unwrap(),
+                active,
+                false
+            ),
+            Some(Command::TogglePaneZoom)
+        );
     }
 
     #[test]

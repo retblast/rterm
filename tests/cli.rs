@@ -55,6 +55,7 @@ fn help_prints_usage_and_succeeds() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("Usage: rterm"), "{stdout}");
     assert!(stdout.contains("--profile NAME"), "{stdout}");
+    assert!(stdout.contains("--target TARGET"), "{stdout}");
     assert!(stdout.contains("-e PROGRAM [ARG...]"), "{stdout}");
 }
 
@@ -69,6 +70,17 @@ fn command_line_errors_exit_two() {
         assert_eq!(output.status.code(), Some(2), "{args:?}");
         assert!(!stderr(&output).is_empty(), "{args:?}");
     }
+}
+
+#[test]
+fn unsupported_target_is_reported() {
+    let output = rterm(&["--target", "future:host"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        stderr(&output).contains("not supported"),
+        "{}",
+        stderr(&output)
+    );
 }
 
 #[test]

@@ -14,7 +14,8 @@
 //! font_size = 16
 //! palette = "light"            # dark | light | custom
 //! accent = "#7a9e43"           # or an integer in 0..=16777215
-//! target = "local"             # or a named target (see below)
+//! target = "local"             # or podman:NAME, toolbox:NAME,
+//!                               # distrobox:NAME, ssh:HOST
 //!
 //! [profiles.work.env]
 //! EDITOR = "nvim"
@@ -29,6 +30,7 @@
 //!   `$SHELL`, then `/bin/sh`.
 //! - Profile choice: `--profile`, then `default_profile` from
 //!   settings, then no profile.
+//! - Target: `--target`, then the profile `target`, then the local host.
 //! - Working directory: a CLI directory, then the profile `cwd`,
 //!   then an inherited live directory, then the process directory.
 //! - Environment: profile values override the process environment
@@ -47,17 +49,26 @@
 //! local configuration. Callers must still treat specs as sensitive
 //! in memory.
 //!
-//! Named targets are an extension point. [`LaunchTarget::Named`]
-//! carries a name such as a future SSH or container destination.
-//! Resolution accepts only [`LaunchTarget::Local`] in this version.
-//! A named target fails with
-//! [`LaunchError::UnsupportedTarget`] until a later batch spawns it.
+//! Targets can select a local process, a container client or an SSH
+//! destination. Target chains use `/` between layers. For example,
+//! `ssh:host/podman:web` runs a Podman container on `host` through the
+//! user's SSH client. Unknown target names fail with
+//! [`LaunchError::UnsupportedTarget`].
 //!
 //! This module does not spawn a process and does not depend on the
 //! UI. [`ResolvedLaunch::command`] builds a direct
 //! [`std::process::Command`] for the existing PTY spawn path.
 
 use crate::settings::{FONT_SIZE_MAX, FONT_SIZE_MIN, LoadedSettings, PaletteChoice};
+use target::build_target_command;
+pub use target::{
+    ContainerKind, DiscoveredContainer, DiscoveryIssue, DiscoveryStatus, LaunchTarget,
+    TargetEvidence, TargetFailure, TargetInventory, TargetLayer, TargetPayload, TargetVerification,
+    start_discovery,
+};
+pub(crate) use target::{effective_uid, verify_target};
+
+mod target;
 use std::{
     collections::BTreeMap,
     env,
@@ -77,6 +88,7 @@ Usage: rterm [DIRECTORY]
 Options:
   -h, --help                  Show this help and exit
       --profile NAME          Use the [profiles.NAME] launch profile
+      --target TARGET         Run in a local, container or SSH target
       --working-directory DIR Start in DIR (alias: --cwd)
   -e PROGRAM [ARG...]         Run PROGRAM with literal arguments;
                               all remaining tokens are arguments
@@ -84,102 +96,21 @@ Options:
 A positional DIRECTORY and --working-directory are alternatives.
 Use -- before a directory that starts with a dash. With -e, every
 token after -e is literal, including --help and --.
+
+Targets:
+  local                      Run on this host (the default)
+  podman:NAME                Run in a Podman container
+  toolbox:NAME               Run in a Toolbox container
+  distrobox:NAME             Run in a Distrobox container
+  ssh:HOST                   Run through the user's SSH client
+  ssh:HOST/podman:NAME       Run in a container on an SSH host
 ";
 
 /// The shell used when no program is set and `$SHELL` is empty.
 pub const DEFAULT_SHELL: &str = "/bin/sh";
 
-/// The name of the local launch target.
-pub const LOCAL_TARGET: &str = "local";
-
 const MAX_PROFILE_NAME_LEN: usize = 64;
 const MAX_FONT_ALIAS_LEN: usize = 128;
-const MAX_TARGET_LEN: usize = 256;
-
-/// Where a launched session runs.
-///
-/// `Local` is the only supported target in this version. `Named`
-/// holds a destination name for a later batch. The name is only an
-/// identifier here. It carries no credentials or connection data.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
-pub enum LaunchTarget {
-    /// A process on this host, in a local PTY.
-    #[default]
-    Local,
-    /// A named destination that a later version can resolve.
-    Named(String),
-}
-
-impl LaunchTarget {
-    /// Returns the local target.
-    pub fn local() -> Self {
-        Self::Local
-    }
-
-    /// Builds a named target from a name. Resolution rejects it for
-    /// now. See the module documentation.
-    pub fn named(name: impl Into<String>) -> Self {
-        Self::Named(name.into())
-    }
-
-    /// Returns `local` for the local target. Returns the stored
-    /// name for a named target.
-    pub fn name(&self) -> &str {
-        match self {
-            Self::Local => LOCAL_TARGET,
-            Self::Named(name) => name,
-        }
-    }
-
-    /// Returns true for the local target.
-    pub fn is_local(&self) -> bool {
-        matches!(self, Self::Local)
-    }
-
-    /// Parses `local` and any other valid target name.
-    pub fn from_name(name: &str) -> Result<Self, LaunchError> {
-        validate_target_name(name).map_err(|message| LaunchError::Invalid {
-            field: "target".to_owned(),
-            message,
-        })?;
-        if name == LOCAL_TARGET {
-            Ok(Self::Local)
-        } else {
-            Ok(Self::Named(name.to_owned()))
-        }
-    }
-
-    fn validate(&self) -> Result<(), LaunchError> {
-        match self {
-            Self::Local => Ok(()),
-            Self::Named(name) => {
-                validate_target_name(name).map_err(|message| LaunchError::Invalid {
-                    field: "target".to_owned(),
-                    message,
-                })
-            }
-        }
-    }
-}
-
-impl fmt::Display for LaunchTarget {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.name())
-    }
-}
-
-fn validate_target_name(name: &str) -> Result<(), String> {
-    if name.is_empty() {
-        return Err("target name is empty".to_owned());
-    }
-    if name.len() > MAX_TARGET_LEN {
-        return Err(format!("target name is longer than {MAX_TARGET_LEN} bytes"));
-    }
-    if name.chars().any(|c| c.is_control() || c.is_whitespace()) {
-        return Err("target name contains control or whitespace characters".to_owned());
-    }
-    Ok(())
-}
 
 /// Checks a profile name against the settings rule.
 ///
@@ -279,6 +210,13 @@ pub enum LaunchError {
         /// The target name.
         target: String,
     },
+    /// A target does not support one launch setting.
+    UnsupportedTargetFeature {
+        /// The target name.
+        target: String,
+        /// The unsupported setting.
+        feature: &'static str,
+    },
 }
 
 fn invalid(field: &str, message: impl Into<String>) -> LaunchError {
@@ -325,6 +263,9 @@ impl fmt::Display for LaunchError {
             ),
             Self::UnsupportedTarget { target } => {
                 write!(f, "target {target:?} is not supported yet")
+            }
+            Self::UnsupportedTargetFeature { target, feature } => {
+                write!(f, "target {target:?} does not support {feature}")
             }
         }
     }
@@ -914,7 +855,8 @@ impl LaunchSpec {
     ///
     /// A CLI profile name replaces `profile_name`. A CLI directory
     /// replaces `cwd`. A CLI `-e` program replaces both `program`
-    /// and `args` as one unit. Other fields stay unchanged.
+    /// and `args` as one unit. A CLI target replaces the profile
+    /// target. Other fields stay unchanged.
     pub fn apply_cli(&mut self, cli: &CliLaunch) {
         if let Some(name) = &cli.profile {
             self.profile_name = Some(name.clone());
@@ -925,6 +867,14 @@ impl LaunchSpec {
         if let Some(execute) = &cli.execute {
             self.program = Some(execute.program.clone());
             self.args = execute.args.clone();
+        }
+        if let Some(target) = &cli.target {
+            self.target = target.clone();
+            if !target.is_local() && cli.effective_directory().is_none() {
+                // A local profile directory does not identify a directory
+                // inside a container or on a remote host.
+                self.cwd = None;
+            }
         }
     }
 
@@ -939,13 +889,14 @@ impl LaunchSpec {
     /// Returns a copy for a new tab or split next to a live pane.
     ///
     /// The copy keeps the program, arguments, environment, font,
-    /// palette, accent, profile and target. A given live directory
-    /// replaces `cwd`. The caller passes the live pane directory
-    /// here, as the current new-tab code does. With no live
-    /// directory, the copy keeps the spec directory.
+    /// palette, accent, profile and target. A local session inherits
+    /// the live directory. A container or SSH session keeps its own
+    /// target because a local path does not name a directory there.
     pub fn inherit_for_new_tab(&self, live_cwd: Option<&Path>) -> Self {
         let mut spec = self.clone();
-        if let Some(path) = live_cwd.filter(|path| !path.as_os_str().is_empty()) {
+        if self.target.is_local()
+            && let Some(path) = live_cwd.filter(|path| !path.as_os_str().is_empty())
+        {
             spec.cwd = Some(path.to_path_buf());
         }
         spec
@@ -956,15 +907,21 @@ impl LaunchSpec {
     /// Resolution fills in the default shell, picks and checks the
     /// working directory, and checks that the program exists and
     /// is executable. See [`ResolveContext`] for the fallbacks.
-    /// A named target fails with
+    /// A container or SSH target resolves to its local client command.
+    /// An unknown named target fails with
     /// [`LaunchError::UnsupportedTarget`].
     pub fn resolve(&self, ctx: &ResolveContext) -> Result<ResolvedLaunch, LaunchError> {
         self.validate()?;
-        if let LaunchTarget::Named(name) = &self.target {
-            return Err(LaunchError::UnsupportedTarget {
+        match &self.target {
+            LaunchTarget::Local => self.resolve_local(ctx),
+            LaunchTarget::Named(name) => Err(LaunchError::UnsupportedTarget {
                 target: name.clone(),
-            });
+            }),
+            LaunchTarget::Chain(layers) => self.resolve_target(ctx, layers),
         }
+    }
+
+    fn resolve_local(&self, ctx: &ResolveContext) -> Result<ResolvedLaunch, LaunchError> {
         let cwd = self.resolve_cwd(ctx)?;
         let program = match &self.program {
             Some(program) => program.clone(),
@@ -986,8 +943,59 @@ impl LaunchSpec {
         }
         Ok(ResolvedLaunch {
             profile_name: self.profile_name.clone(),
-            program,
+            program: program.clone(),
             args: self.args.clone(),
+            payload: TargetPayload {
+                program: Some(program),
+                args: self.args.clone(),
+            },
+            cwd,
+            font_family: self.font_family.clone(),
+            font_size: self.font_size,
+            palette: self.palette,
+            accent: self.accent,
+            env: self.env.clone(),
+            target: self.target.clone(),
+        })
+    }
+
+    fn resolve_target(
+        &self,
+        ctx: &ResolveContext,
+        layers: &[TargetLayer],
+    ) -> Result<ResolvedLaunch, LaunchError> {
+        if self.cwd.is_some() {
+            return Err(LaunchError::UnsupportedTargetFeature {
+                target: self.target.name(),
+                feature: "working directories",
+            });
+        }
+        if self.env.keys().any(|key| key != &OsString::from("PATH")) {
+            return Err(LaunchError::UnsupportedTargetFeature {
+                target: self.target.name(),
+                feature: "environment overrides",
+            });
+        }
+        let payload = TargetPayload {
+            program: self.program.clone(),
+            args: self.args.clone(),
+        };
+        let command = build_target_command(layers, &payload, true)?;
+        let cwd = resolve_directory(&ctx.current_dir, &ctx.current_dir, ctx.home_dir.as_deref())?;
+        // The launch environment decides how the local client is found.
+        // Empty and relative PATH entries resolve against the child
+        // working directory.
+        let search_entries = search_entries(ctx, &self.env);
+        if !program_is_located(&command.program, &cwd, &search_entries) {
+            return Err(LaunchError::MissingBinary {
+                program: command.program,
+            });
+        }
+        Ok(ResolvedLaunch {
+            profile_name: self.profile_name.clone(),
+            program: command.program,
+            args: command.args,
+            payload,
             cwd,
             font_family: self.font_family.clone(),
             font_size: self.font_size,
@@ -1193,19 +1201,21 @@ fn program_is_located(program: &OsStr, cwd: &Path, search_entries: &[PathBuf]) -
 
 /// A concrete launch. Every field is ready to spawn.
 ///
-/// `program` and `args` are literal argv values. Give them to the
-/// existing PTY spawn path through [`ResolvedLaunch::command`], or
-/// build a `Command` from [`ResolvedLaunch::argv`] directly. Never
-/// join them into a shell string.
+/// `program` and `args` are the literal argv of the local process. For a
+/// container or SSH target, they name the local client and its literal
+/// arguments. `payload` keeps the target-side program and arguments so
+/// a new tab can inherit the same target without wrapping it twice.
 #[derive(Clone, PartialEq)]
 pub struct ResolvedLaunch {
     /// The profile this launch came from, if any.
     pub profile_name: Option<String>,
-    /// The concrete program. Never empty.
+    /// The concrete local program. Never empty.
     pub program: OsString,
-    /// The literal arguments.
+    /// The literal arguments for the local program.
     pub args: Vec<OsString>,
-    /// The absolute working directory. Canonical and a directory.
+    /// The command payload that runs at the innermost target.
+    pub payload: TargetPayload,
+    /// The absolute local working directory. Canonical and a directory.
     pub cwd: PathBuf,
     /// The terminal font alias override, if set.
     pub font_family: Option<String>,
@@ -1217,7 +1227,7 @@ pub struct ResolvedLaunch {
     pub accent: Option<u32>,
     /// Environment overrides for the launched process.
     pub env: BTreeMap<OsString, OsString>,
-    /// The launch target. Always local in this version.
+    /// The launch target.
     pub target: LaunchTarget,
 }
 
@@ -1244,14 +1254,17 @@ impl ResolvedLaunch {
         command
     }
 
-    /// Returns the specification this launch resolved from, with
-    /// the concrete program and directory filled in.
+    /// Returns the specification this launch resolved from.
+    ///
+    /// A local launch keeps its concrete program and directory. A target
+    /// launch keeps the target-side payload and target chain.
     pub fn to_spec(&self) -> LaunchSpec {
+        let local = self.target.is_local();
         LaunchSpec {
             profile_name: self.profile_name.clone(),
-            program: Some(self.program.clone()),
-            args: self.args.clone(),
-            cwd: Some(self.cwd.clone()),
+            program: self.payload.program.clone(),
+            args: self.payload.args.clone(),
+            cwd: local.then(|| self.cwd.clone()),
             font_family: self.font_family.clone(),
             font_size: self.font_size,
             palette: self.palette,
@@ -1263,8 +1276,9 @@ impl ResolvedLaunch {
 
     /// Returns a spec for a new tab or split from this session.
     ///
-    /// A given live directory replaces the launch directory. With
-    /// no live directory, the copy keeps the launch directory.
+    /// A local session replaces the launch directory with the given live
+    /// directory. A container or SSH session keeps its target and does
+    /// not copy a local path into the remote context.
     pub fn new_tab_spec(&self, live_cwd: Option<&Path>) -> LaunchSpec {
         self.to_spec().inherit_for_new_tab(live_cwd)
     }
@@ -1322,6 +1336,8 @@ pub struct CliLaunch {
     pub working_directory: Option<PathBuf>,
     /// The `-e` command, if given.
     pub execute: Option<ExecuteArgv>,
+    /// The explicit target, if given.
+    pub target: Option<LaunchTarget>,
 }
 
 impl CliLaunch {
@@ -1373,13 +1389,27 @@ fn set_cli_directory(
     Ok(())
 }
 
+fn set_cli_target(cli: &mut CliLaunch, value: &OsStr) -> Result<(), LaunchError> {
+    if value.is_empty() {
+        return Err(LaunchError::EmptyOptionValue { option: "--target" });
+    }
+    let Some(text) = value.to_str() else {
+        return Err(LaunchError::Invalid {
+            field: "target".to_owned(),
+            message: "target name is not valid UTF-8".to_owned(),
+        });
+    };
+    cli.target = Some(LaunchTarget::from_name(text)?);
+    Ok(())
+}
+
 /// Parses command line arguments after the program name.
 ///
 /// Grammar:
 ///
 /// ```text
 /// rterm [DIRECTORY]
-/// rterm [--profile NAME] [--working-directory DIR] [DIRECTORY]
+/// rterm [--profile NAME] [--target TARGET] [--working-directory DIR] [DIRECTORY]
 /// rterm [options] -e PROGRAM [ARG...]
 /// ```
 ///
@@ -1388,7 +1418,7 @@ fn set_cli_directory(
 /// remaining token literally. `--` makes every later token a
 /// positional directory. A token that starts with `-` and is not
 /// an option is an error, so a dash directory needs `--` first.
-/// Repeated `--profile` or `--working-directory` is an error.
+/// Repeated `--profile`, `--target` or `--working-directory` is an error.
 /// Both directory spellings together are an error.
 pub fn parse_cli<I>(args: I) -> Result<CliOutcome, LaunchError>
 where
@@ -1423,16 +1453,17 @@ where
             if text == Some("--profile")
                 || text == Some("--working-directory")
                 || text == Some("--cwd")
+                || text == Some("--target")
             {
-                let canonical: &'static str = if text == Some("--profile") {
-                    "--profile"
-                } else {
-                    "--working-directory"
+                let canonical: &'static str = match text {
+                    Some("--profile") => "--profile",
+                    Some("--target") => "--target",
+                    _ => "--working-directory",
                 };
-                let duplicate = if canonical == "--profile" {
-                    cli.profile.is_some()
-                } else {
-                    cli.working_directory.is_some()
+                let duplicate = match canonical {
+                    "--profile" => cli.profile.is_some(),
+                    "--target" => cli.target.is_some(),
+                    _ => cli.working_directory.is_some(),
                 };
                 if duplicate {
                     return Err(LaunchError::DuplicateOption { option: canonical });
@@ -1440,10 +1471,10 @@ where
                 let Some(value) = args.get(index + 1) else {
                     return Err(LaunchError::MissingOptionValue { option: canonical });
                 };
-                if canonical == "--profile" {
-                    set_cli_profile(&mut cli, value)?;
-                } else {
-                    set_cli_directory(&mut cli, canonical, value)?;
+                match canonical {
+                    "--profile" => set_cli_profile(&mut cli, value)?,
+                    "--target" => set_cli_target(&mut cli, value)?,
+                    _ => set_cli_directory(&mut cli, canonical, value)?,
                 }
                 index += 2;
                 continue;
@@ -1470,6 +1501,12 @@ where
                             });
                         }
                         set_cli_directory(&mut cli, "--working-directory", OsStr::new(value))?;
+                    }
+                    "--target" => {
+                        if cli.target.is_some() {
+                            return Err(LaunchError::DuplicateOption { option: "--target" });
+                        }
+                        set_cli_target(&mut cli, OsStr::new(value))?;
                     }
                     _ => {
                         return Err(LaunchError::UnknownOption {
@@ -1695,6 +1732,16 @@ mod tests {
         let cli = parse_launch(vec![os("--cwd=/elsewhere")]);
         assert_eq!(cli.working_directory, Some(PathBuf::from("/elsewhere")));
         assert_eq!(cli.directory, None);
+        let cli = parse_launch(vec![os("--target=ssh:box")]);
+        assert_eq!(cli.target, Some(LaunchTarget::ssh("box")));
+        let cli = parse_launch(vec![os("--target"), os("podman:web")]);
+        assert_eq!(
+            cli.target,
+            Some(LaunchTarget::Chain(vec![TargetLayer::Container {
+                kind: ContainerKind::Podman,
+                name: "web".into()
+            }]))
+        );
     }
 
     #[test]
@@ -1722,6 +1769,14 @@ mod tests {
             LaunchError::EmptyOptionValue {
                 option: "--working-directory"
             }
+        );
+        assert_eq!(
+            parse_cli(vec![os("--target"), os("ssh:box"), os("--target=ssh:box")]).unwrap_err(),
+            LaunchError::DuplicateOption { option: "--target" }
+        );
+        assert_eq!(
+            parse_cli(vec![os("--target")]).unwrap_err(),
+            LaunchError::MissingOptionValue { option: "--target" }
         );
     }
 
@@ -1930,16 +1985,25 @@ mod tests {
     }
 
     #[test]
-    fn named_target_parses_but_resolution_rejects_it() {
+    fn known_targets_parse_and_unknown_targets_are_rejected() {
         let profiles = profiles("[profiles.ssh]\ntarget = \"ssh:box\"\n");
         let spec = profiles.spec_for("ssh").unwrap();
-        assert_eq!(spec.target, LaunchTarget::named("ssh:box"));
+        assert_eq!(
+            spec.target,
+            LaunchTarget::Chain(vec![TargetLayer::Ssh {
+                destination: "box".into()
+            }])
+        );
         assert_eq!(spec.target.name(), "ssh:box");
         let dir = TestDir::new("named-target");
+        let unknown = LaunchSpec {
+            target: LaunchTarget::from_name("future:box").unwrap(),
+            ..Default::default()
+        };
         assert_eq!(
-            spec.resolve(&ctx(dir.path())).unwrap_err(),
+            unknown.resolve(&ctx(dir.path())).unwrap_err(),
             LaunchError::UnsupportedTarget {
-                target: "ssh:box".to_owned()
+                target: "future:box".to_owned()
             }
         );
         assert_eq!(
@@ -1947,6 +2011,99 @@ mod tests {
             LaunchTarget::Local
         );
         assert!(LaunchTarget::from_name("").is_err());
+    }
+
+    #[test]
+    fn remote_targets_resolve_to_the_local_client_without_losing_the_payload() {
+        let dir = TestDir::new("remote-target");
+        let bin = dir.make_dir("bin");
+        dir.make_executable("bin/ssh");
+        let live = dir.make_dir("live");
+        let mut context = ctx(dir.path());
+        context.path_search = Some(bin.into_os_string());
+        let spec = LaunchSpec {
+            program: Some(os("/bin/sh")),
+            args: vec![os("-l"), os("two words")],
+            target: LaunchTarget::ssh("host"),
+            ..Default::default()
+        };
+        let resolved = spec.resolve(&context).unwrap();
+        assert_eq!(resolved.program, "ssh");
+        assert_eq!(resolved.args[0], "-t");
+        assert_eq!(resolved.args[1], "host");
+        assert!(resolved.args[2].to_string_lossy().contains("'/bin/sh'"));
+        assert_eq!(resolved.payload.program, Some(os("/bin/sh")));
+        assert_eq!(resolved.payload.args, vec![os("-l"), os("two words")]);
+        let inherited = resolved.new_tab_spec(Some(&live));
+        assert_eq!(inherited.target, LaunchTarget::ssh("host"));
+        assert_eq!(inherited.cwd, None);
+        assert_eq!(inherited.program, Some(os("/bin/sh")));
+        assert_eq!(inherited.args, vec![os("-l"), os("two words")]);
+    }
+
+    #[test]
+    fn remote_targets_reject_host_paths_and_environment_values() {
+        let dir = TestDir::new("remote-unsupported");
+        let context = ctx(dir.path());
+        let base = LaunchSpec {
+            target: LaunchTarget::ssh("host"),
+            ..Default::default()
+        };
+        let with_cwd = LaunchSpec {
+            cwd: Some(dir.path().to_path_buf()),
+            ..base.clone()
+        };
+        assert!(matches!(
+            with_cwd.resolve(&context).unwrap_err(),
+            LaunchError::UnsupportedTargetFeature {
+                feature: "working directories",
+                ..
+            }
+        ));
+        let mut with_env = base.clone();
+        with_env.env.insert(os("SECRET_TOKEN"), os("secret-value"));
+        assert!(matches!(
+            with_env.resolve(&context).unwrap_err(),
+            LaunchError::UnsupportedTargetFeature {
+                feature: "environment overrides",
+                ..
+            }
+        ));
+        let mut missing = ctx(dir.path());
+        missing.path_search = Some(os("/nonexistent"));
+        assert_eq!(
+            base.resolve(&missing).unwrap_err(),
+            LaunchError::MissingBinary { program: os("ssh") }
+        );
+    }
+
+    #[test]
+    fn remote_client_lookup_follows_the_launch_path() {
+        let dir = TestDir::new("remote-client-path");
+        dir.make_executable("tools/ssh");
+        let inherited = dir.make_dir("inherited");
+        dir.make_executable("inherited/ssh");
+        let mut context = ctx(dir.path());
+        context.path_search = Some(inherited.into_os_string());
+        let spec = LaunchSpec {
+            target: LaunchTarget::ssh("host"),
+            env: BTreeMap::from([(OsString::from("PATH"), os("tools"))]),
+            ..Default::default()
+        };
+        let resolved = spec.resolve(&context).unwrap();
+        assert_eq!(resolved.program, "ssh");
+        assert_eq!(
+            resolved.env.get(&OsString::from("PATH")).cloned(),
+            Some(os("tools"))
+        );
+
+        let empty_path = LaunchSpec {
+            target: LaunchTarget::ssh("host"),
+            env: BTreeMap::from([(OsString::from("PATH"), OsString::new())]),
+            ..Default::default()
+        };
+        dir.make_executable("ssh");
+        assert!(empty_path.resolve(&context).is_ok());
     }
 
     #[test]
@@ -2415,6 +2572,23 @@ mod tests {
     }
 
     #[test]
+    fn cli_target_overrides_the_profile_target() {
+        let dir = TestDir::new("target-selection");
+        let bin = dir.make_dir("bin");
+        dir.make_executable("bin/ssh");
+        let mut context = ctx(dir.path());
+        context.path_search = Some(bin.into_os_string());
+        let profiles = profiles("[profiles.work]\ntarget = \"ssh:profile-host\"\n");
+        let resolved =
+            resolve_launch(&CliLaunch::default(), &profiles, Some("work"), &context).unwrap();
+        assert_eq!(resolved.target, LaunchTarget::ssh("profile-host"));
+
+        let cli = parse_launch(vec![os("--target"), os("ssh:cli-host")]);
+        let resolved = resolve_launch(&cli, &profiles, Some("work"), &context).unwrap();
+        assert_eq!(resolved.target, LaunchTarget::ssh("cli-host"));
+    }
+
+    #[test]
     fn cli_execute_and_directory_override_the_profile() {
         let dir = TestDir::new("cli-override");
         let profile_dir = dir.make_dir("profile-dir");
@@ -2472,6 +2646,7 @@ mod tests {
             "rterm [DIRECTORY]",
             "-e PROGRAM",
             "--profile",
+            "--target",
             "--working-directory",
         ] {
             assert!(USAGE.contains(needle), "USAGE lacks {needle}");

@@ -101,9 +101,10 @@ impl Workspace {
     pub(super) fn footer(&self, width: f32, cx: &Context<Self>) -> Div {
         let pane = self.current().read(cx);
         let frame = pane.frame().filter(|frame| frame.error.is_none());
+        let context = pane.context_label();
         let path = if frame.is_none() {
             pane.status()
-        } else if self.status.enabled(Directory) {
+        } else if self.status.enabled(Directory) && pane.target_is_local() {
             pane.cwd().display().to_string()
         } else {
             String::new()
@@ -125,6 +126,13 @@ impl Workspace {
             .text_color(rgb(ink))
             .child(
                 div()
+                    .id("target-context")
+                    .aria_label(format!("Terminal context: {context}"))
+                    .flex_none()
+                    .child(context.clone()),
+            )
+            .child(
+                div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
@@ -132,7 +140,7 @@ impl Workspace {
                     .child(path),
             )
             .when(width > 740. && self.peer().is_some(), |d| {
-                d.child(format!("Pane {}", self.active + 1))
+                d.child(format!("Pane {}", self.pane_ordinal(self.active)))
             })
             .when(pane.exited(), |d| d.child("Exited"));
         if let Some(frame) = frame {

@@ -299,6 +299,194 @@ def profile_session(home, _pid, _pointer):
     capture("profile-window")
 
 
+def prepare_target_tools(home):
+    """Install a fake Podman client for the text-only target smoke test."""
+    tools = home / "bin"
+    tools.mkdir(mode=0o700)
+    podman = tools / "podman"
+    podman.write_text(
+        """#!/bin/sh
+kind=$1
+{
+    printf '%s' "$kind"
+    shift
+    for arg in "$@"; do printf '\\t%s' "$arg"; done
+    printf '\\n'
+} >> "$HOME/target-calls"
+case "$kind" in
+    ps)
+        printf 'fake-container\\n'
+        ;;
+    exec)
+        if [ "$1" = "-i" ]; then
+            shift 4
+        else
+            shift 2
+        fi
+        exec "$@"
+        ;;
+    *)
+        exit 64
+        ;;
+esac
+"""
+    )
+    podman.chmod(0o700)
+    return tools
+
+
+def target_session(home, _pid, _pointer):
+    """Check explicit target selection and target inheritance with fake tools."""
+    calls = home / "target-calls"
+
+    def parsed_calls():
+        if not calls.exists():
+            return []
+        return [line.split("\t") for line in calls.read_text().splitlines()]
+
+    def interactive_calls():
+        return [
+            args
+            for args in parsed_calls()
+            if args[:5] == ["exec", "-i", "-t", "fake-container", "--"]
+        ]
+
+    wait_for(
+        lambda: any(args[:1] == ["ps"] for args in parsed_calls()),
+        "container discovery",
+    )
+    key("-k", "F10")
+    key("-k", "Home", "-k", "Down", "-k", "Down", "-k", "Return")
+    key("-k", "Home", "-k", "Down", "-k", "Return")
+    first = wait_for(
+        lambda: interactive_calls()[:1] or None,
+        "explicit container target",
+        15,
+    )[0]
+    shortcut("t")
+    second = wait_for(
+        lambda: interactive_calls()[1:2] or None,
+        "inherited container target",
+        15,
+    )[0]
+    assert first[5:] == second[5:], (first, second)
+    assert first[5] == str(home / "shell"), first
+
+
+def workspace_session(home, _pid, pointer):
+    """Check nested splits, focus movement, zoom and busy close with text only."""
+
+    def shells(count):
+        path = home / "pids"
+        return wait_for(
+            lambda: (
+                [int(pid) for pid in path.read_text().splitlines()]
+                if path.exists() and len(path.read_text().splitlines()) >= count
+                else None
+            ),
+            f"{count} shell sessions",
+        )
+
+    def focus_pid(name):
+        marker = home / name
+        marker.unlink(missing_ok=True)
+        enter(f'echo $$ > "$HOME/{name}"')
+        wait_for(
+            lambda: marker.exists() and marker.stat().st_size,
+            f"focus marker {name}",
+        )
+        return int(marker.read_text())
+
+    def directional(name):
+        key("-M", "ctrl", "-M", "shift", "-k", name)
+
+    def size(name):
+        marker = home / name
+        marker.unlink(missing_ok=True)
+        enter(f'stty size > "$HOME/{name}"')
+        wait_for(lambda: marker.exists() and marker.stat().st_size, f"size {name}")
+        rows, columns = map(int, marker.read_text().split())
+        return rows, columns
+
+    pids = shells(1)
+    assert focus_pid("focus-initial") == pids[0]
+
+    shortcut("d")
+    pids = shells(2)
+    assert focus_pid("focus-split") == pids[1]
+    directional("Left")
+    assert focus_pid("focus-left") == pids[0]
+    directional("Right")
+    assert focus_pid("focus-right") == pids[1]
+
+    shortcut("e")
+    pids = shells(3)
+    assert focus_pid("focus-nested") == pids[2]
+    directional("Up")
+    assert focus_pid("focus-up") == pids[1]
+    directional("Left")
+    assert focus_pid("focus-across") == pids[0]
+    directional("Right")
+    assert focus_pid("focus-down-right") == pids[1]
+    directional("Down")
+    assert focus_pid("focus-down") == pids[2]
+
+    before = size("size-before-zoom")
+    shortcut("z")
+    time.sleep(0.6)
+    zoomed = size("size-zoomed")
+    assert zoomed[1] > before[1], (before, zoomed)
+    shortcut("z")
+    time.sleep(0.6)
+    restored = size("size-restored")
+    assert restored == before, (before, restored)
+    assert focus_pid("focus-after-zoom") == pids[2]
+
+    enter("hold")
+    wait_for(lambda: (home / "held-job").is_file(), "busy nested pane")
+    shortcut("w")
+    time.sleep(0.3)
+    assert Path(f"/proc/{pids[2]}").exists(), "Busy pane closed without confirmation"
+    key("-k", "Escape")
+    time.sleep(0.2)
+    assert Path(f"/proc/{pids[2]}").exists(), "Cancelled close ended the pane"
+
+    shortcut("w")
+    time.sleep(0.2)
+    key("-k", "Down", "-k", "Return")
+    wait_for(lambda: not Path(f"/proc/{pids[2]}").exists(), "confirmed pane close")
+    assert all(Path(f"/proc/{pid}").exists() for pid in pids[:2])
+
+    directional("Right")
+    assert focus_pid("focus-grouped") == pids[1]
+    shortcut("t")
+    pids = shells(4)
+    assert focus_pid("focus-new-tab") == pids[3]
+    key("-M", "ctrl", "-k", "Tab")
+    assert focus_pid("focus-restored-group") == pids[1]
+
+    # The first group starts at the left gutter. Two 116 px pane faces and
+    # the 30 px Alt reveal put the group close button near x=252.
+    pointer.move(100, 24)
+    time.sleep(0.2)
+    with sp.Popen(
+        ["wtype", "-s", "350", "-M", "alt", "-s", "2500", "-m", "alt"]
+    ) as keyboard:
+        time.sleep(0.7)
+        pointer.move(252, 24)
+        pointer.button(True)
+        pointer.button(False)
+        assert keyboard.wait(timeout=4) == 0
+    wait_for(
+        lambda: not Path(f"/proc/{pids[0]}").exists()
+        and not Path(f"/proc/{pids[1]}").exists(),
+        "Alt group close",
+    )
+    assert Path(f"/proc/{pids[3]}").exists()
+
+    print("Nested split focus, zoom, busy close and group close passed")
+
+
 def command_state_session(home, _pid, pointer):
     """Exercise OSC 133 through a real shell without relying on installed hooks."""
     def shells(count):
@@ -1153,6 +1341,9 @@ def session(home, command, fish, ime, check=accept):
     )
     render_node = os.environ.get("WLR_RENDER_DRM_DEVICE")
     env = {k: os.environ[k] for k in keep if k in os.environ}
+    if check is target_session:
+        tools = prepare_target_tools(home)
+        env["PATH"] = f"{tools}:{env['PATH']}"
     os.environ.clear()
     os.environ.update(
         env,
@@ -1275,7 +1466,8 @@ echo focus
                     finally:
                         pointer.connection.close()
                 except Exception:
-                    capture("failure")
+                    if check not in (target_session, workspace_session):
+                        capture("failure")
                     raise
                 finally:
                     client.terminate()
@@ -1293,6 +1485,12 @@ if __name__ == "__main__":
     modes.add_argument("--profile", action="store_true", help="check profile inheritance")
     modes.add_argument(
         "--command-state", action="store_true", help="check per-pane command status"
+    )
+    modes.add_argument(
+        "--targets", action="store_true", help="check text-only target selection and inheritance"
+    )
+    modes.add_argument(
+        "--workspace", action="store_true", help="check text-only split and focus behavior"
     )
     modes.add_argument(
         "--frost", action="store_true", help="check native popup blur and capture fallbacks"
@@ -1328,6 +1526,10 @@ if __name__ == "__main__":
     check = accept
     if args.profile:
         check = profile_session
+    elif args.targets:
+        check = target_session
+    elif args.workspace:
+        check = workspace_session
     elif args.command_state:
         check = command_state_session
         BASHRC += r"""

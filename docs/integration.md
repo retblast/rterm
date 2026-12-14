@@ -22,6 +22,12 @@ fn terminal(cwd: PathBuf, window: &mut Window, cx: &mut App) -> Entity<Pane> {
 durable settings can call `Pane::new_with_preferences` and pass the
 palette, scrollback budgets, font settings and directory fallback.
 
+Set `LaunchSpec::target` to select a container or SSH context. Use
+`LaunchTarget::from_name` for values such as `podman:web` or
+`ssh:host/podman:web`. `Pane::target` returns the configured target and
+`Pane::target_evidence` returns its current evidence. The host can use
+these values for an accessible context label.
+
 Place the entity in a flex container that fills the available space.
 Set its background to `#242424`. Give the parent a minimum height and
 width of zero so the grid can shrink. Clone the entity handle to place it

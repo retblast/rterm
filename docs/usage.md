@@ -32,6 +32,53 @@ fonts for machines without a system configuration.
 The frame requests Wayland background blur when available. Other
 compositors use opaque chrome. The terminal grid stays opaque.
 
+## Containers and SSH
+
+Use `--target` to select a launch context. The menu also has an
+`Open target` action. It lists containers found from Podman, Toolbox and
+Distrobox and accepts an SSH destination.
+
+```sh
+nix run .# -- --target podman:web
+nix run .# -- --target toolbox:fedora
+nix run .# -- --target distrobox:web
+nix run .# -- --target ssh:host
+nix run .# -- --target ssh:host/podman:web
+```
+
+A target chain runs from left to right. The example runs `podman` on
+`host` through SSH. Each layer must be one of these values:
+
+- `local` runs on this host.
+- `podman:NAME` runs in a Podman container.
+- `toolbox:NAME` runs in a Toolbox container.
+- `distrobox:NAME` runs in a Distrobox container.
+- `ssh:HOST` runs through the user's `ssh` client. `user@host` and SSH
+  config aliases work.
+
+rterm does not disable SSH host verification. It uses the normal
+`known_hosts` rules and the user's SSH configuration. An interactive
+launch can ask for a password in the terminal. The short verification
+probe does not ask for a password.
+
+Container discovery runs on a worker thread. A missing client, a failed
+client or a timeout does not block the interface. The target menu shows
+which optional tools were unavailable. The inventory refreshes when the
+menu opens.
+
+New tabs and splits inherit the active target and command payload. A
+local session also inherits its live directory. A container or SSH
+session does not copy a local path into the remote context. Remote
+launches do not accept a host working directory or non-`PATH`
+environment overrides.
+
+The footer reports the target identity and its evidence. `configured`
+means that the destination is selected but the full target chain was
+not verified. `live` means that a bounded probe reached the chain and
+the session is still running. `disconnected` means that the session
+ended. Local root status comes from the launcher's effective user ID.
+It never comes from remote titles or terminal output.
+
 ## Preferences
 
 Open the menu and select Preferences to change the palette, chrome
@@ -136,7 +183,9 @@ response at once. Additional notices are skipped while all four are busy.
 | New tab or close focused pane | Ctrl+Shift+T or Ctrl+Shift+W |
 | Next or previous tab group | Ctrl+Tab or Ctrl+Shift+Tab |
 | Split into columns or rows | Ctrl+Shift+D or Ctrl+Shift+E |
-| Change focus between split panes | Ctrl+Shift+J |
+| Change focus to the nearest split peer | Ctrl+Shift+J |
+| Move focus left, right, up or down | Ctrl+Shift+Arrow |
+| Zoom or restore the focused pane | Ctrl+Shift+Z |
 | Copy or paste | Ctrl+Shift+C or Ctrl+Shift+V |
 | Search backward in scrollback | Ctrl+Shift+F, then Enter to repeat |
 | Scroll one page | Shift+Page Up or Shift+Page Down |
@@ -162,17 +211,25 @@ Clipboard access requires an explicit action. Terminal output cannot
 open a URL or change the system clipboard.
 
 New tabs inherit the active shell directory when procfs permits it.
-A split shares one tab. Select either pane button to focus it. Each
-small close button closes that pane. Hover over the group and hold Alt
-to reveal the button on the right that closes both panes. If either pane
-is busy, rterm asks before closing the pair. Ctrl+Tab moves between tabs
-and restores the last focused pane. Ctrl+Shift+J changes panes.
+A split group shares one notebook tab. The tab contains one button for
+each pane, even when the split layout has several levels. Select a pane
+button to focus it. Each small close button closes only that pane.
+Hover over the group and hold Alt to reveal the button on the right that
+closes every pane in the group. If any pane is busy, rterm asks before
+closing the group. Ctrl+Tab moves between tab groups and restores the
+last focused pane in each group. Ctrl+Shift+J selects the nearest split
+peer. Ctrl+Shift+Arrow moves focus in the visible direction.
 
-Drag the divider to resize the panes. Repeat the split command to return
-to two independent tabs. Use the other split command to rotate the
-divider. Use the menu to change text size for the focused pane. The
-Preferences panel stores high contrast, reduced transparency, reduced
-motion and the other global options in the settings file.
+Each split command creates a branch at the focused pane. Columns and
+rows can be nested in the same group. The menu's `Join panes` action
+detaches the nearest branch into a separate tab group without closing a
+session. Drag a divider to resize its branch. rterm keeps both panes
+at or above the practical minimum size when the window has enough room.
+Ctrl+Shift+Z zooms only the focused pane. The split tree and ratios stay
+unchanged, and the saved pane regains focus when zoom is restored. Use
+the menu to change text size for the focused pane. The Preferences panel
+stores high contrast, reduced transparency, reduced motion and the other
+global options in the settings file.
 
 The terminal asks for confirmation if it sees another foreground process
 group. This check cannot identify every shell builtin or background job.
@@ -206,7 +263,15 @@ nix develop .#smoke -c python3 -u scripts/smoke.py /tmp/rterm-bash-test env -u L
 nix develop .#smoke -c python3 -u scripts/smoke.py --fish /tmp/rterm-fish-test env -u LD_LIBRARY_PATH nix run .# --
 nix develop .#smoke -c python3 -u scripts/smoke.py --keys /tmp/rterm-keys-test env -u LD_LIBRARY_PATH nix run .# --
 nix develop .#smoke -c python3 -u scripts/smoke.py --ime /tmp/rterm-ime-test env -u LD_LIBRARY_PATH nix run .# --
+nix develop .#smoke -c python3 -u scripts/smoke.py --targets /tmp/rterm-targets-test env -u LD_LIBRARY_PATH nix run .# --
+nix develop .#smoke -c python3 -u scripts/smoke.py --workspace /tmp/rterm-workspace-test env -u LD_LIBRARY_PATH nix run .# --
 ```
+
+The `--targets` mode uses fake container clients. It checks explicit target
+selection and new-tab target inheritance through text markers. It does not
+inspect screenshots. The `--workspace` mode also uses text markers. It checks
+nested split focus, directional movement, reversible pane zoom, tab focus
+restoration and busy close confirmation without taking screenshots.
 
 For a debug build, first run `nix develop -c cargo build --locked`.
 Omit the arguments after the output directory to test that build.
