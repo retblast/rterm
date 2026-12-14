@@ -1416,10 +1416,26 @@ mod tests {
     fn spawn_private_bus(path: &std::path::Path) -> (String, BusGuard) {
         use std::io::{BufRead, BufReader};
         let address = format!("unix:path={}", path.display());
+        // A build sandbox has no system session.conf. This bus serves
+        // only the test clients and never activates desktop services.
+        let config = path.with_extension("conf");
+        std::fs::write(
+            &config,
+            r#"<busconfig>
+                <type>session</type>
+                <listen>unix:tmpdir=/tmp</listen>
+                <policy context="default">
+                    <allow send_destination="*"/>
+                    <allow receive_sender="*"/>
+                    <allow own="*"/>
+                </policy>
+            </busconfig>"#,
+        )
+        .unwrap();
         let mut guard = BusGuard(
             std::process::Command::new("dbus-daemon")
                 .args([
-                    "--session",
+                    &format!("--config-file={}", config.display()),
                     "--nofork",
                     &format!("--address={address}"),
                     "--print-address=1",
@@ -1432,7 +1448,8 @@ mod tests {
         BufReader::new(guard.0.stdout.take().unwrap())
             .read_line(&mut ready)
             .unwrap();
-        assert!(ready.trim().starts_with(&address));
+        std::fs::remove_file(config).unwrap();
+        assert!(ready.trim().starts_with(&address), "bus address {ready:?}");
         // Omit the GUID so the client can reconnect after a daemon restart.
         (address, guard)
     }
