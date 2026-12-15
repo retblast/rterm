@@ -8,6 +8,7 @@ mod tree;
 
 use std::{
     cell::RefCell,
+    collections::HashMap,
     sync::{Arc, OnceLock},
     time::Instant,
 };
@@ -16,7 +17,11 @@ use gpui_kit::{prelude::*, *};
 
 use crate::{
     core::{CommandEventKind, CommandState, CommandStatus, Palette},
-    launch::{LaunchSpec, TargetInventory, start_discovery},
+    launch::{LaunchProfiles, LaunchSpec, TargetInventory, start_discovery},
+    layout::{
+        GroupState, LayoutService, MAX_WINDOW_DIMENSION, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
+        PaneState, WindowState, restored_spec,
+    },
     notify,
     pane::{Pane, PanePreferences},
     settings::{
@@ -31,8 +36,8 @@ use controls::{
 use notebook::{GUTTER, HEADER, NotebookSurface, STATUS};
 use popup::{Command, Popup};
 use tree::{
-    Axis, FocusDirection, PaneGroup, PaneId, PaneZoom, Rect, SplitId, TabId, TreeLayout, WindowId,
-    clamp_ratio, directional_target, divider_bounds, layout_tree,
+    Axis, FocusDirection, PaneGroup, PaneId, PaneZoom, Rect, SplitId, SplitTree, TabId, TreeLayout,
+    WindowId, clamp_ratio, directional_target, divider_bounds, layout_tree,
 };
 
 struct Tab {
@@ -92,6 +97,16 @@ struct WindowInfo {
 
 thread_local! {
     static WINDOW_REGISTRY: RefCell<Vec<WindowRegistration>> = const { RefCell::new(Vec::new()) };
+    static LAYOUT_KEYS: RefCell<HashMap<u64, u64>> = RefCell::new(HashMap::new());
+}
+
+pub(crate) struct WorkspaceOptions {
+    pub(crate) root: LaunchSpec,
+    pub(crate) root_directory_fallback: bool,
+    pub(crate) settings: Settings,
+    pub(crate) settings_handle: Option<Arc<SettingsHandle>>,
+    pub(crate) layout_service: Option<Arc<LayoutService>>,
+    pub(crate) layout_key: Option<u64>,
 }
 
 pub struct Workspace {
@@ -123,6 +138,10 @@ pub struct Workspace {
     settings_handle: Option<Arc<SettingsHandle>>,
     settings_error: Option<String>,
     settings_load_error: Option<String>,
+    layout_service: Option<Arc<LayoutService>>,
+    layout_key: Option<u64>,
+    layout_dirty: bool,
+    _window_bounds: Subscription,
     target_inventory: TargetInventory,
     target_discovery_pending: bool,
     error_wash: f32,
@@ -155,49 +174,122 @@ pub fn workspace_with_settings(
     cx: &mut Context<Workspace>,
 ) -> Workspace {
     workspace_with_settings_and_start(
-        root,
-        root_directory_fallback,
-        settings,
-        settings_handle,
+        WorkspaceOptions {
+            root,
+            root_directory_fallback,
+            settings,
+            settings_handle,
+            layout_service: None,
+            layout_key: None,
+        },
         true,
         window,
         cx,
     )
 }
 
-/// Creates an empty workspace for a live group transfer.
-///
-/// The first group arrives before the window renders. No placeholder shell
-/// is started, so detaching a tab does not create a second process.
-pub(crate) fn empty_workspace_with_settings(
-    root: LaunchSpec,
-    root_directory_fallback: bool,
-    settings: Settings,
-    settings_handle: Option<Arc<SettingsHandle>>,
+/// Creates a workspace that shares the application layout writer.
+pub(crate) fn workspace_with_settings_and_layout(
+    options: WorkspaceOptions,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> Workspace {
-    workspace_with_settings_and_start(
-        root,
-        root_directory_fallback,
-        settings,
-        settings_handle,
-        false,
-        window,
-        cx,
-    )
+    workspace_with_settings_and_start(options, true, window, cx)
+}
+
+/// Creates an empty workspace that shares the application layout writer.
+pub(crate) fn empty_workspace_with_settings_and_layout(
+    options: WorkspaceOptions,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Workspace {
+    workspace_with_settings_and_start(options, false, window, cx)
+}
+
+/// Creates a workspace from saved layout state.
+///
+/// Every saved pane starts a fresh local session. The saved command,
+/// environment, process, output, and remote target are not available here.
+pub(crate) fn restored_workspace_with_settings(
+    state: &WindowState,
+    profiles: &LaunchProfiles,
+    options: WorkspaceOptions,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Workspace {
+    let restored = state
+        .groups
+        .iter()
+        .map(|group| {
+            let pane_ids = (0..group.panes.len())
+                .map(|_| PaneId::next())
+                .collect::<Vec<_>>();
+            SplitTree::from_layout_nodes(&group.nodes, &pane_ids)
+                .map(|tree| (group, pane_ids, tree))
+        })
+        .collect::<Option<Vec<_>>>();
+
+    let mut view = workspace_with_settings_and_start(options, false, window, cx);
+    let Some(restored) = restored else {
+        view.open_tab(window, cx);
+        return view;
+    };
+    for (group, pane_ids, tree) in restored {
+        for (pane_state, pane_id) in group.panes.iter().zip(pane_ids.iter().copied()) {
+            let spec = restored_spec(pane_state, profiles);
+            view.create_tab_with_id(pane_id, spec, true, true, window, cx);
+        }
+        let focused = pane_ids
+            .get(group.focused)
+            .copied()
+            .or_else(|| pane_ids.first().copied());
+        let Some(focused) = focused else {
+            continue;
+        };
+        view.groups.push(PaneGroup {
+            id: TabId::next(),
+            tree,
+            focused,
+        });
+    }
+    if view.groups.is_empty() {
+        view.open_tab(window, cx);
+        return view;
+    }
+    let active = view
+        .groups
+        .get(state.active_group)
+        .or_else(|| view.groups.first())
+        .map(|group| group.focused);
+    if let Some(active) = active {
+        view.active = active;
+        view.remember_pane();
+        view.focus_grid(window, cx);
+    }
+    view.layout_dirty = true;
+    view
 }
 
 fn workspace_with_settings_and_start(
-    root: LaunchSpec,
-    root_directory_fallback: bool,
-    settings: Settings,
-    settings_handle: Option<Arc<SettingsHandle>>,
+    options: WorkspaceOptions,
     start_tab: bool,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> Workspace {
+    let WorkspaceOptions {
+        root,
+        root_directory_fallback,
+        settings,
+        settings_handle,
+        layout_service,
+        layout_key,
+    } = options;
     let font_family = settings.font.grid.clone();
+    let layout_dirty = layout_service.is_some();
+    let window_bounds = cx.observe_window_bounds(window, |view, _, cx| {
+        view.layout_dirty = true;
+        cx.notify();
+    });
     let mut view = Workspace {
         window_id: WindowId::next(),
         root,
@@ -228,6 +320,10 @@ fn workspace_with_settings_and_start(
         settings_handle,
         settings_error: None,
         settings_load_error: None,
+        layout_service,
+        layout_key,
+        layout_dirty,
+        _window_bounds: window_bounds,
         target_inventory: TargetInventory::default(),
         target_discovery_pending: false,
         error_wash: 0.,
@@ -275,6 +371,7 @@ fn workspace_with_settings_and_start(
     let weak = cx.weak_entity();
     window.on_window_should_close(cx, move |window, cx| {
         weak.update(cx, |view, cx| {
+            view.persist_layout(window, cx);
             if view.tabs.iter().any(|tab| tab.pane.read(cx).busy()) {
                 view.show(Popup::Confirm(popup::Target::Window), window, cx);
                 false
@@ -294,6 +391,8 @@ pub(crate) fn register_workspace(
     cx: &mut App,
 ) {
     let id = workspace.read(cx).window_key();
+    let layout_key = workspace.read(cx).layout_key();
+    let window_id = window.window_id().as_u64();
     let workspace = workspace.downgrade();
     WINDOW_REGISTRY.with(|registry| {
         let mut registry = registry.borrow_mut();
@@ -304,6 +403,16 @@ pub(crate) fn register_workspace(
             window,
         });
     });
+    if let Some(layout_key) = layout_key {
+        LAYOUT_KEYS.with(|keys| {
+            keys.borrow_mut().insert(window_id, layout_key);
+        });
+    }
+}
+
+/// Removes and returns the layout key for one closed native window.
+pub fn take_layout_key(window_id: u64) -> Option<u64> {
+    LAYOUT_KEYS.with(|keys| keys.borrow_mut().remove(&window_id))
 }
 
 fn unregister_workspace(id: WindowId) {
@@ -348,6 +457,70 @@ impl Workspace {
 
     fn window_key(&self) -> WindowId {
         self.window_id
+    }
+
+    /// Returns the key used by the shared layout writer.
+    pub(crate) fn layout_key(&self) -> Option<u64> {
+        self.layout_key
+    }
+
+    fn capture_layout(&self, window: &Window, cx: &Context<Self>) -> Option<WindowState> {
+        if self.groups.is_empty() {
+            return None;
+        }
+        let size = window.viewport_size();
+        let width = u32::from(size.width.round()).clamp(MIN_WINDOW_WIDTH, MAX_WINDOW_DIMENSION);
+        let height = u32::from(size.height.round()).clamp(MIN_WINDOW_HEIGHT, MAX_WINDOW_DIMENSION);
+        let mut groups = Vec::with_capacity(self.groups.len());
+        for group in &self.groups {
+            let leaves = group.tree.leaves();
+            let mut panes = Vec::with_capacity(leaves.len());
+            for pane_id in &leaves {
+                let tab = self.tabs.iter().find(|tab| tab.pane_id == *pane_id)?;
+                let pane = tab.pane.read(cx);
+                let profile = pane.profile_name().map(str::to_owned);
+                let cwd = if pane.target_is_local() {
+                    let cwd = pane.cwd();
+                    cwd.is_absolute().then_some(cwd)
+                } else {
+                    None
+                };
+                panes.push(PaneState { profile, cwd });
+            }
+            let focused = leaves
+                .iter()
+                .position(|pane| *pane == group.focused)
+                .unwrap_or(0);
+            groups.push(GroupState {
+                focused,
+                panes,
+                nodes: group.tree.layout_nodes(),
+            });
+        }
+        let active_group = self
+            .groups
+            .iter()
+            .position(|group| group.contains(self.active))
+            .unwrap_or(0);
+        Some(WindowState {
+            width,
+            height,
+            active_group,
+            groups,
+        })
+    }
+
+    fn persist_layout(&mut self, window: &Window, cx: &Context<Self>) {
+        if !self.layout_dirty {
+            return;
+        }
+        let Some(state) = self.capture_layout(window, cx) else {
+            return;
+        };
+        if let (Some(service), Some(key)) = (self.layout_service.as_ref(), self.layout_key) {
+            service.update(key, state);
+            self.layout_dirty = false;
+        }
     }
 
     fn tab(&self, pane: PaneId) -> &Tab {
@@ -429,6 +602,7 @@ impl Workspace {
         }
         self.active = pane;
         self.remember_pane();
+        self.layout_dirty = true;
     }
 
     fn current_branch_id(&self) -> Option<SplitId> {
@@ -537,7 +711,12 @@ impl Workspace {
     ///
     /// A launch profile may name its own palette. The profile wins
     /// over the global palette.
-    fn preferences_for(&self, spec: &LaunchSpec, directory_fallback: bool) -> PanePreferences {
+    fn preferences_for(
+        &self,
+        spec: &LaunchSpec,
+        directory_fallback: bool,
+        launch_fallback: bool,
+    ) -> PanePreferences {
         let palette = match spec.palette.unwrap_or(self.settings.palette) {
             PaletteChoice::Dark => &self.settings.dark_palette,
             PaletteChoice::Light => &self.settings.light_palette,
@@ -555,6 +734,7 @@ impl Workspace {
             font_size: self.settings.font.size,
             font_family: self.font_family.clone(),
             directory_fallback,
+            launch_fallback,
         }
     }
 
@@ -657,6 +837,7 @@ impl Workspace {
                 pane.frame().and_then(|f| f.foreground.clone()),
                 pane.frame()
                     .map(|f| (f.command.status, f.command.exit_code, f.command.seq)),
+                pane.cwd(),
             )
         };
         let mut last = get_metadata(pane.read(cx));
@@ -668,6 +849,9 @@ impl Workspace {
             let current = get_metadata(pane.read(cx));
             if last != current {
                 last = current;
+                if pane.read(cx).target_is_local() {
+                    view.layout_dirty = true;
+                }
                 cx.notify();
             }
             let Some(frame) = pane.read(cx).frame() else {
@@ -721,9 +905,29 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> PaneId {
-        let preferences = self.preferences_for(&spec, inherited || self.root_directory_fallback);
-        let pane = cx.new(|cx| Pane::new_with_preferences(spec, preferences, window, cx));
         let pane_id = PaneId::next();
+        self.create_tab_with_id(
+            pane_id,
+            spec,
+            inherited || self.root_directory_fallback,
+            false,
+            window,
+            cx,
+        );
+        pane_id
+    }
+
+    fn create_tab_with_id(
+        &mut self,
+        pane_id: PaneId,
+        spec: LaunchSpec,
+        directory_fallback: bool,
+        launch_fallback: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let preferences = self.preferences_for(&spec, directory_fallback, launch_fallback);
+        let pane = cx.new(|cx| Pane::new_with_preferences(spec, preferences, window, cx));
         let (focus, metadata) = Self::subscribe_tab(pane_id, &pane, window, cx);
         self.tabs.push(Tab {
             pane_id,
@@ -734,7 +938,6 @@ impl Workspace {
             last_notice: 0,
             armed: None,
         });
-        pane_id
     }
 
     fn open_tab_spec(
@@ -773,6 +976,7 @@ impl Workspace {
             self.zoom.clear();
         }
         self.reveal = notebook::Reveal::default();
+        self.layout_dirty = true;
         if was_active {
             let candidate = self
                 .groups
@@ -822,6 +1026,7 @@ impl Workspace {
             self.zoom.clear();
         }
         self.reveal = notebook::Reveal::default();
+        self.layout_dirty = true;
         if was_active {
             let candidate = self
                 .groups
@@ -950,6 +1155,7 @@ impl Workspace {
         self.groups.push(transfer.group);
         self.active = focused;
         self.remember_pane();
+        self.layout_dirty = true;
         self.focus_grid(window, cx);
         cx.notify();
         true
@@ -971,6 +1177,7 @@ impl Workspace {
         let panes = self.groups[index].leaves();
         self.groups.remove(index);
         self.tabs.retain(|tab| !panes.contains(&tab.pane_id));
+        self.layout_dirty = true;
         if self
             .zoom
             .pane()
@@ -1066,12 +1273,16 @@ impl Workspace {
     }
 
     fn detach_group(&mut self, group: TabId, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some((destination_window, destination)) = crate::window::open_empty_with_settings(
-            self.root.clone(),
-            self.settings.clone(),
-            self.root_directory_fallback,
-            cx,
-        ) else {
+        let Some((destination_window, destination)) =
+            crate::window::open_empty_with_settings_and_layout(
+                self.root.clone(),
+                self.settings.clone(),
+                self.root_directory_fallback,
+                self.layout_service.clone(),
+                None,
+                cx,
+            )
+        else {
             self.settings_error = Some("Could not open a new terminal window.".into());
             cx.notify();
             return false;
@@ -1096,12 +1307,14 @@ impl Workspace {
     fn move_group(&mut self, group: TabId, offset: isize) {
         if tree::move_group(&mut self.groups, group, offset) {
             self.reveal = notebook::Reveal::default();
+            self.layout_dirty = true;
         }
     }
 
     fn reorder_group(&mut self, dragged: TabId, target: TabId) {
         if tree::reorder_group(&mut self.groups, dragged, target) {
             self.reveal = notebook::Reveal::default();
+            self.layout_dirty = true;
         }
     }
 
@@ -1184,6 +1397,7 @@ impl Workspace {
         if let Some(group_index) = self.group_index(self.active)
             && self.groups[group_index].tree.set_branch_ratio(id, ratio)
         {
+            self.layout_dirty = true;
             cx.notify();
         }
     }
@@ -1434,6 +1648,7 @@ impl Render for Workspace {
             });
             self.blurred = blur;
         }
+        self.persist_layout(window, cx);
         self.refresh_tree_layout(window);
         let width = f32::from(window.viewport_size().width);
         let footer = self.footer(width, cx);

@@ -1,5 +1,6 @@
 //! Stable identities and the recursive split tree for one workspace.
 
+use crate::layout::{SplitAxis, TreeNode};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The width of the draggable gap between split panes.
@@ -75,6 +76,51 @@ pub(super) enum SplitTree {
     },
 }
 
+fn build_layout_node(
+    index: usize,
+    nodes: &[TreeNode],
+    leaves: &[PaneId],
+    next_leaf: &mut usize,
+    marks: &mut [u8],
+) -> Option<SplitTree> {
+    let node = nodes.get(index)?;
+    if marks.get(index).copied().unwrap_or(2) != 0 {
+        return None;
+    }
+    marks[index] = 1;
+    let tree = match node {
+        TreeNode::Leaf { pane } => {
+            if *pane != *next_leaf {
+                return None;
+            }
+            let pane = *leaves.get(*pane)?;
+            *next_leaf += 1;
+            SplitTree::Leaf(pane)
+        }
+        TreeNode::Branch {
+            axis,
+            ratio,
+            first,
+            second,
+        } => {
+            let first = build_layout_node(*first, nodes, leaves, next_leaf, marks)?;
+            let second = build_layout_node(*second, nodes, leaves, next_leaf, marks)?;
+            SplitTree::Branch {
+                id: SplitId::next(),
+                axis: match axis {
+                    SplitAxis::Columns => Axis::Columns,
+                    SplitAxis::Rows => Axis::Rows,
+                },
+                ratio: ratio.clamp(0.05, 0.95),
+                first: Box::new(first),
+                second: Box::new(second),
+            }
+        }
+    };
+    marks[index] = 2;
+    Some(tree)
+}
+
 impl SplitTree {
     /// Builds a branch with two child trees.
     pub(super) fn branch(axis: Axis, first: SplitTree, second: SplitTree) -> Self {
@@ -92,6 +138,57 @@ impl SplitTree {
         let mut leaves = Vec::new();
         self.collect_leaves(&mut leaves);
         leaves
+    }
+
+    /// Converts the tree to the versioned layout representation.
+    pub(super) fn layout_nodes(&self) -> Vec<TreeNode> {
+        let mut nodes = Vec::new();
+        let mut next_leaf = 0;
+        self.collect_layout_nodes(&mut nodes, &mut next_leaf);
+        nodes
+    }
+
+    fn collect_layout_nodes(&self, nodes: &mut Vec<TreeNode>, next_leaf: &mut usize) {
+        match self {
+            Self::Leaf(_) => {
+                nodes.push(TreeNode::Leaf { pane: *next_leaf });
+                *next_leaf += 1;
+            }
+            Self::Branch {
+                axis,
+                ratio,
+                first,
+                second,
+                ..
+            } => {
+                let index = nodes.len();
+                nodes.push(TreeNode::Branch {
+                    axis: match axis {
+                        Axis::Columns => SplitAxis::Columns,
+                        Axis::Rows => SplitAxis::Rows,
+                    },
+                    ratio: *ratio,
+                    first: 0,
+                    second: 0,
+                });
+                let first_index = nodes.len();
+                first.collect_layout_nodes(nodes, next_leaf);
+                let second_index = nodes.len();
+                second.collect_layout_nodes(nodes, next_leaf);
+                if let TreeNode::Branch { first, second, .. } = &mut nodes[index] {
+                    *first = first_index;
+                    *second = second_index;
+                }
+            }
+        }
+    }
+
+    /// Rebuilds a tree from the versioned layout representation.
+    pub(super) fn from_layout_nodes(nodes: &[TreeNode], leaves: &[PaneId]) -> Option<Self> {
+        let mut marks = vec![0u8; nodes.len()];
+        let mut next_leaf = 0;
+        let tree = build_layout_node(0, nodes, leaves, &mut next_leaf, &mut marks)?;
+        (next_leaf == leaves.len() && marks.iter().all(|mark| *mark == 2)).then_some(tree)
     }
 
     fn collect_leaves(&self, leaves: &mut Vec<PaneId>) {
@@ -766,6 +863,54 @@ mod tests {
             directional_target(&layout, bottom, FocusDirection::Up),
             Some(top)
         );
+    }
+
+    #[test]
+    fn a_mixed_tree_round_trips_through_the_layout_nodes() {
+        let leaves = [pane(), pane(), pane(), pane()];
+        let tree = SplitTree::branch(
+            Axis::Columns,
+            SplitTree::Leaf(leaves[0]),
+            SplitTree::branch(
+                Axis::Rows,
+                SplitTree::Leaf(leaves[1]),
+                SplitTree::branch(
+                    Axis::Columns,
+                    SplitTree::Leaf(leaves[2]),
+                    SplitTree::Leaf(leaves[3]),
+                ),
+            ),
+        );
+        let nodes = tree.layout_nodes();
+        assert_eq!(
+            nodes,
+            vec![
+                TreeNode::Branch {
+                    axis: SplitAxis::Columns,
+                    ratio: 0.5,
+                    first: 1,
+                    second: 2,
+                },
+                TreeNode::Leaf { pane: 0 },
+                TreeNode::Branch {
+                    axis: SplitAxis::Rows,
+                    ratio: 0.5,
+                    first: 3,
+                    second: 4,
+                },
+                TreeNode::Leaf { pane: 1 },
+                TreeNode::Branch {
+                    axis: SplitAxis::Columns,
+                    ratio: 0.5,
+                    first: 5,
+                    second: 6,
+                },
+                TreeNode::Leaf { pane: 2 },
+                TreeNode::Leaf { pane: 3 },
+            ]
+        );
+        let restored = SplitTree::from_layout_nodes(&nodes, &leaves).unwrap();
+        assert_eq!(restored.leaves(), leaves);
     }
 
     #[test]

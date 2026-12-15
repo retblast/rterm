@@ -32,6 +32,35 @@ fonts for machines without a system configuration.
 The frame requests Wayland background blur when available. Other
 compositors use opaque chrome. The terminal grid stays opaque.
 
+## Saved workspace layout
+
+rterm saves the workspace layout under the XDG state directory. The default
+path is `$XDG_STATE_HOME/rterm/layout.toml`. If `XDG_STATE_HOME` is not set,
+the path is `$HOME/.local/state/rterm/layout.toml`. Set `RTERM_LAYOUT_STATE`
+to use a different file for one process.
+
+The saved state contains window dimensions, notebook tab order, split axes
+and ratios, focus, profile names, and local working directories. The file
+uses a versioned schema and an atomic replace. One writer keeps concurrent
+windows in one state file.
+
+```sh
+nix run .#                 # Restore the saved workspace when possible
+nix run .# -- --restore    # Require restoration
+nix run .# -- --no-restore # Start with a fresh workspace
+```
+
+A launch option, such as a directory, profile, target, or `-e` command,
+turns off automatic restoration. `--restore` cannot be combined with a
+launch option.
+
+Restored panes always start fresh local sessions. rterm does not restore
+terminal output, command text, process identifiers, environment values,
+credentials, or remote connections. A deleted profile uses the default
+local shell. A remote profile also starts a local shell. A removed profile
+program falls back to the default shell. A missing working directory falls
+back to the default launch directory.
+
 ## Containers and SSH
 
 Use `--target` to select a launch context. The menu also has an

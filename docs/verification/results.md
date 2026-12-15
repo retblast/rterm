@@ -128,6 +128,36 @@ shells and the job. Confirming it removed all three PIDs. The
 [neighboring tab](native/group-closed.png) still answered with its original PID.
 Both software and hardware runs passed these checks.
 
+## Saved layout restore
+
+The B09 native check used a private home, `XDG_STATE_HOME`, session bus, and
+headless Sway compositor. It created a split, a second notebook group, and a
+second window. It closed one window and confirmed that only that window was
+removed from the shared state. It then ended the application with `SIGKILL`
+and started `rterm --restore` against the same state file.
+
+The restored run created four fresh shell processes with disjoint process
+identifiers. Their working directories matched the saved local directory.
+The state file retained the profile references, split geometry, focus, and
+window order. It did not contain the profile environment value or the text
+of a command run before the restart. The restored shells did not replay that
+command. The text-only result was:
+
+```text
+Fresh multi-window restore, profile references and local cwd passed
+```
+
+The Rust suite covers state round trips, invalid and cyclic split trees,
+shared leaves, unreachable nodes, invalid ratios and indices, concurrent
+window updates, removed windows, non-UTF-8 working directories, profile
+fallbacks, missing profile binaries, unsupported versions, and injected
+atomic rename failures.
+
+The final B09 gate passed rustfmt, strict Clippy, 214 unit tests, 7 CLI
+tests, the path-based flake checks, and the package build. One earlier full
+test run reached a timing-sensitive settings test with a stale expected
+font size. Five focused reruns and the final full run passed that test.
+
 ## Screenshots
 
 | State | Native evidence |

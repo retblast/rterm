@@ -90,12 +90,17 @@ Options:
       --profile NAME          Use the [profiles.NAME] launch profile
       --target TARGET         Run in a local, container or SSH target
       --working-directory DIR Start in DIR (alias: --cwd)
+      --restore               Restore the saved workspace layout
+      --no-restore            Start a fresh workspace
   -e PROGRAM [ARG...]         Run PROGRAM with literal arguments;
                               all remaining tokens are arguments
 
 A positional DIRECTORY and --working-directory are alternatives.
 Use -- before a directory that starts with a dash. With -e, every
 token after -e is literal, including --help and --.
+
+Without launch options, rterm restores the saved workspace. --no-restore
+starts fresh. --restore cannot be combined with a launch option.
 
 Targets:
   local                      Run on this host (the default)
@@ -160,6 +165,11 @@ pub enum LaunchError {
     },
     /// A positional directory and `--working-directory` both appear.
     ConflictingDirectories,
+    /// Restore options conflict with each other or with a launch option.
+    ConflictingRestore {
+        /// A short explanation without user values.
+        message: &'static str,
+    },
     /// `-e` has no program token after it.
     MissingCommand,
     /// An option value is present but empty.
@@ -243,6 +253,7 @@ impl fmt::Display for LaunchError {
                 f,
                 "give either a positional directory or --working-directory, not both"
             ),
+            Self::ConflictingRestore { message } => write!(f, "{message}"),
             Self::MissingCommand => write!(f, "option -e needs a program"),
             Self::EmptyOptionValue { option } => {
                 write!(f, "option {option} has an empty value")
@@ -1322,6 +1333,18 @@ impl fmt::Debug for ExecuteArgv {
     }
 }
 
+/// The command-line policy for saved workspace restoration.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RestorePolicy {
+    /// Restore when the command line has no launch selector.
+    #[default]
+    Auto,
+    /// Restore the saved layout.
+    Enabled,
+    /// Start a fresh workspace.
+    Disabled,
+}
+
 /// Parsed command line choices. Nothing is resolved yet.
 ///
 /// `directory` is the retained positional form. Prefer
@@ -1338,6 +1361,8 @@ pub struct CliLaunch {
     pub execute: Option<ExecuteArgv>,
     /// The explicit target, if given.
     pub target: Option<LaunchTarget>,
+    /// The saved-layout restoration policy.
+    pub restore: RestorePolicy,
 }
 
 impl CliLaunch {
@@ -1349,6 +1374,23 @@ impl CliLaunch {
             (Some(path), _) => Some(path.as_path()),
             (None, Some(path)) => Some(path.as_path()),
             (None, None) => None,
+        }
+    }
+
+    /// Returns true when the command line selects a new launch.
+    pub fn has_launch_selector(&self) -> bool {
+        self.profile.is_some()
+            || self.effective_directory().is_some()
+            || self.execute.is_some()
+            || self.target.is_some()
+    }
+
+    /// Returns true when this start should restore the saved layout.
+    pub fn restore_enabled(&self) -> bool {
+        match self.restore {
+            RestorePolicy::Auto => !self.has_launch_selector(),
+            RestorePolicy::Enabled => true,
+            RestorePolicy::Disabled => false,
         }
     }
 }
@@ -1403,6 +1445,25 @@ fn set_cli_target(cli: &mut CliLaunch, value: &OsStr) -> Result<(), LaunchError>
     Ok(())
 }
 
+fn set_cli_restore(cli: &mut CliLaunch, restore: RestorePolicy) -> Result<(), LaunchError> {
+    match (cli.restore, restore) {
+        (RestorePolicy::Auto, restore) => {
+            cli.restore = restore;
+            Ok(())
+        }
+        (current, requested) if current == requested => Err(LaunchError::DuplicateOption {
+            option: if requested == RestorePolicy::Enabled {
+                "--restore"
+            } else {
+                "--no-restore"
+            },
+        }),
+        _ => Err(LaunchError::ConflictingRestore {
+            message: "give either --restore or --no-restore, not both",
+        }),
+    }
+}
+
 /// Parses command line arguments after the program name.
 ///
 /// Grammar:
@@ -1434,6 +1495,16 @@ where
         if !positional_only {
             if text == Some("-h") || text == Some("--help") {
                 return Ok(CliOutcome::Help);
+            }
+            if text == Some("--restore") {
+                set_cli_restore(&mut cli, RestorePolicy::Enabled)?;
+                index += 1;
+                continue;
+            }
+            if text == Some("--no-restore") {
+                set_cli_restore(&mut cli, RestorePolicy::Disabled)?;
+                index += 1;
+                continue;
             }
             if text == Some("-e") || text == Some("--execute") {
                 let Some(program) = args.get(index + 1) else {
@@ -1537,6 +1608,11 @@ where
     }
     if cli.directory.is_some() && cli.working_directory.is_some() {
         return Err(LaunchError::ConflictingDirectories);
+    }
+    if cli.restore == RestorePolicy::Enabled && cli.has_launch_selector() {
+        return Err(LaunchError::ConflictingRestore {
+            message: "--restore cannot be combined with a launch option",
+        });
     }
     Ok(CliOutcome::Launch(cli))
 }
@@ -1742,6 +1818,46 @@ mod tests {
                 name: "web".into()
             }]))
         );
+    }
+
+    #[test]
+    fn restore_policy_defaults_to_auto_and_respects_launch_selectors() {
+        let cli = parse_launch(Vec::new());
+        assert_eq!(cli.restore, RestorePolicy::Auto);
+        assert!(cli.restore_enabled());
+
+        let cli = parse_launch(vec![os("--no-restore")]);
+        assert_eq!(cli.restore, RestorePolicy::Disabled);
+        assert!(!cli.restore_enabled());
+
+        let cli = parse_launch(vec![os("--profile"), os("work")]);
+        assert!(!cli.restore_enabled());
+
+        let cli = parse_launch(vec![os("/tmp")]);
+        assert!(!cli.restore_enabled());
+
+        let cli = parse_launch(vec![os("-e"), os("/bin/sh")]);
+        assert!(!cli.restore_enabled());
+    }
+
+    #[test]
+    fn explicit_restore_conflicts_with_launch_selectors_and_itself() {
+        assert!(matches!(
+            parse_cli(vec![os("--restore"), os("/tmp")]).unwrap_err(),
+            LaunchError::ConflictingRestore { .. }
+        ));
+        assert!(matches!(
+            parse_cli(vec![os("--restore"), os("--no-restore")]).unwrap_err(),
+            LaunchError::ConflictingRestore { .. }
+        ));
+        assert_eq!(
+            parse_cli(vec![os("--restore"), os("--restore")]).unwrap_err(),
+            LaunchError::DuplicateOption {
+                option: "--restore"
+            }
+        );
+        let cli = parse_launch(vec![os("--restore")]);
+        assert!(cli.restore_enabled());
     }
 
     #[test]

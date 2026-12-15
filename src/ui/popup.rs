@@ -455,7 +455,13 @@ impl Workspace {
                     let live = pane.cwd();
                     pane.new_tab_spec(Some(live.as_path()))
                 };
-                crate::window::open_with_settings(spec, self.settings.clone(), true, cx)
+                crate::window::open_with_settings_and_layout(
+                    spec,
+                    self.settings.clone(),
+                    true,
+                    self.layout_service.clone(),
+                    cx,
+                );
             }
             Select(pane) => self.activate_pane(pane),
             Cycle(reverse) => {

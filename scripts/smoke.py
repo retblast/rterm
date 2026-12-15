@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 import shutil
+import signal
 import socket
 import statistics
 import struct
@@ -12,6 +13,7 @@ import subprocess as sp
 import sys
 import tempfile
 import time
+import tomllib
 from pathlib import Path
 
 # The 1360 × 928 fixture uses a 9 × 21 cell and a 5 px glass border.
@@ -602,6 +604,121 @@ def transfer_session(home, _pid, pointer):
     wait_for((home / "scrollback").is_file, "scrollback after transfer")
 
     print("Live detach, transfer, split tree, scrollback and selection passed")
+
+
+def restore_session(home, pid, _pointer):
+    """Restore fresh local sessions from a private versioned state file."""
+    executable = Path(f"/proc/{pid}/exe").resolve()
+
+    def shell_pids():
+        path = home / "pids"
+        if not path.exists():
+            return []
+        return [int(value) for value in path.read_text().splitlines() if value.isdigit()]
+
+    def shells(count):
+        return wait_for(
+            lambda: shell_pids() if len(shell_pids()) >= count else None,
+            f"{count} shell sessions",
+        )
+
+    def live_shell_pids():
+        return [shell for shell in shell_pids() if Path(f"/proc/{shell}").exists()]
+
+    def saved_state():
+        path = home / "state" / "rterm" / "layout.toml"
+        if not path.exists():
+            return None
+        try:
+            state = tomllib.loads(path.read_text())
+        except (OSError, tomllib.TOMLDecodeError):
+            return None
+        windows = state.get("windows", [])
+        panes = sum(
+            len(group.get("panes", []))
+            for window in windows
+            for group in window.get("groups", [])
+        )
+        if state.get("version") != 1 or len(windows) != 2 or panes != 4:
+            return None
+        return state
+
+    shells(1)
+    shortcut("d")
+    shells(2)
+    shortcut("t")
+    shells(3)
+    shortcut("n")
+    shells(4)
+    # Closing one of two windows removes only that window from the shared
+    # state. A new window then receives a fresh runtime key.
+    shortcut("w")
+    wait_for(lambda: len(live_shell_pids()) == 3, "closed-window shell exit")
+    shortcut("n")
+    shells(4)
+    state = wait_for(saved_state, "two-window layout state", 15)
+    text = (home / "state" / "rterm" / "layout.toml").read_text()
+    assert "layout-secret" not in text
+    assert "replay-command" not in text
+    assert all(
+        pane.get("profile") == "saved"
+        for window in state["windows"]
+        for group in window["groups"]
+        for pane in group["panes"]
+    )
+
+    # A restored shell must be fresh. It must not replay the command that
+    # existed before the restart.
+    enter("echo replay-command > \"$HOME/replayed\"")
+    replayed = home / "replayed"
+    wait_for(replayed.is_file, "command before restart")
+    replayed.unlink()
+    old_pids = shell_pids()
+
+    os.kill(pid, signal.SIGKILL)
+    os.waitpid(pid, 0)
+    wait_for(lambda: not Path(f"/proc/{pid}").exists(), "first application exit")
+    log = (output / "restored-client.log").open("wb")
+    restored = sp.Popen(
+        [executable, "--restore"],
+        cwd=home / "work",
+        env={**os.environ, "NO_COLOR": "1"},
+        stdout=log,
+        stderr=log,
+    )
+    try:
+        def mapped():
+            nodes = sway("-t", "get_tree").get("nodes", [])
+
+            def visit(node):
+                if node.get("pid") == restored.pid:
+                    return True
+                return any(visit(child) for child in node.get("nodes", []))
+
+            return any(visit(node) for node in nodes)
+
+        wait_for(mapped, "restored application", 30)
+        new_pids = wait_for(
+            lambda: shell_pids() if len(shell_pids()) >= len(old_pids) + 4 else None,
+            "four restored shell sessions",
+            30,
+        )
+        fresh = new_pids[len(old_pids) :]
+        assert set(fresh).isdisjoint(old_pids), (old_pids, fresh)
+        assert all(
+            Path(f"/proc/{shell}/cwd").resolve() == (home / "work").resolve()
+            for shell in fresh
+        )
+        assert not replayed.exists(), "The saved layout replayed a command"
+        print("Fresh multi-window restore, profile references and local cwd passed")
+    finally:
+        restored.terminate()
+        try:
+            restored.wait(timeout=5)
+        except sp.TimeoutExpired:
+            restored.kill()
+            restored.wait(timeout=5)
+        log.close()
 
 
 def command_state_session(home, _pid, pointer):
@@ -1469,6 +1586,7 @@ def session(home, command, fish, ime, check=accept):
         XDG_RUNTIME_DIR=str(runtime),
         SHELL=str(wrapper),
         XDG_CONFIG_HOME=str(home / ".config"),
+        XDG_STATE_HOME=str(home / "state"),
         LANG="C.UTF-8",
         WLR_BACKENDS="headless",
         WLR_RENDERER="gles2" if render_node else "pixman",
@@ -1498,6 +1616,16 @@ program = {json.dumps(str(program))}
 args = ["", "-x", "two words"]
 [profiles.check.env]
 PROFILE_VALUE = "profile value"
+""")
+    if check is restore_session:
+        config = home / ".config" / "rterm" / "config.toml"
+        config.parent.mkdir(parents=True)
+        config.write_text(f"""version = 1
+default_profile = "saved"
+[profiles.saved]
+program = {json.dumps(str(wrapper))}
+[profiles.saved.env]
+LAYOUT_SECRET = "layout-secret"
 """)
     if check is command_state_session:
         helper = home / "fake-notify"
@@ -1550,8 +1678,14 @@ echo focus
                 assert sway("-t", "get_outputs")[0]["name"] == "HEADLESS-1"
                 with (output / "client.log").open("wb") as log:
                     # Simulate a launcher that disables its own coloured output.
+                    arguments = list(command)
+                    if Path(arguments[0]).exists():
+                        arguments[0] = str(Path(arguments[0]).resolve())
+                    if check is not restore_session:
+                        arguments.append(home / "work")
                     client = sp.Popen(
-                        [*command, home / "work"],
+                        arguments,
+                        cwd=home / "work",
                         env={**os.environ, "NO_COLOR": "1"},
                         stdout=log,
                         stderr=log,
@@ -1613,6 +1747,9 @@ if __name__ == "__main__":
         "--transfer", action="store_true", help="check live group transfer between windows"
     )
     modes.add_argument(
+        "--restore", action="store_true", help="check fresh multi-window layout restoration"
+    )
+    modes.add_argument(
         "--frost", action="store_true", help="check native popup blur and capture fallbacks"
     )
     modes.add_argument(
@@ -1652,6 +1789,8 @@ if __name__ == "__main__":
         check = workspace_session
     elif args.transfer:
         check = transfer_session
+    elif args.restore:
+        check = restore_session
     elif args.command_state:
         check = command_state_session
         BASHRC += r"""

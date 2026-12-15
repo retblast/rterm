@@ -42,6 +42,9 @@ pub struct PanePreferences {
     /// longer exists. This keeps a new tab usable after the directory
     /// of the source pane was removed.
     pub directory_fallback: bool,
+    /// Use the default shell when a restored profile program no longer
+    /// exists. The fallback starts a fresh local session.
+    pub launch_fallback: bool,
 }
 
 impl Default for PanePreferences {
@@ -54,6 +57,7 @@ impl Default for PanePreferences {
             font_size: 15.0,
             font_family: "monospace".into(),
             directory_fallback: false,
+            launch_fallback: false,
         }
     }
 }
@@ -137,6 +141,7 @@ impl Pane {
             scrollback_bytes: preferences.scrollback_bytes,
         };
         let directory_fallback = preferences.directory_fallback;
+        let launch_fallback = preferences.launch_fallback;
         let start = cx.background_spawn({
             let default_font = default_font.clone();
             async move {
@@ -151,6 +156,25 @@ impl Pane {
                         match fallback.resolve(&context) {
                             Ok(launch) if directory_fallback && launch_spec.target.is_local() => {
                                 launch
+                            }
+                            Err(_) if launch_fallback && launch_spec.target.is_local() => {
+                                // A restored profile may name a program that
+                                // was removed. Start the default shell instead.
+                                // Keep a valid saved directory. If that
+                                // directory also disappeared, retry from the
+                                // default launch directory.
+                                let shell = crate::layout::default_shell_fallback(&launch_spec);
+                                match shell.resolve(&context) {
+                                    Ok(launch) => launch,
+                                    Err(_) => {
+                                        let shell =
+                                            crate::layout::default_shell_fallback(&fallback);
+                                        match shell.resolve(&context) {
+                                            Ok(launch) => launch,
+                                            Err(_) => return Err(error.to_string()),
+                                        }
+                                    }
+                                }
                             }
                             _ => return Err(error.to_string()),
                         }
@@ -295,6 +319,11 @@ impl Pane {
             .as_ref()
             .and_then(|s| s.cwd.clone())
             .unwrap_or_else(|| self.directory.clone())
+    }
+
+    /// Returns the launch profile reference for this pane.
+    pub fn profile_name(&self) -> Option<&str> {
+        self.spec.profile_name.as_deref()
     }
 
     /// Returns the configured target for this pane.

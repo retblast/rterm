@@ -56,6 +56,8 @@ fn help_prints_usage_and_succeeds() {
     assert!(stdout.contains("Usage: rterm"), "{stdout}");
     assert!(stdout.contains("--profile NAME"), "{stdout}");
     assert!(stdout.contains("--target TARGET"), "{stdout}");
+    assert!(stdout.contains("--restore"), "{stdout}");
+    assert!(stdout.contains("--no-restore"), "{stdout}");
     assert!(stdout.contains("-e PROGRAM [ARG...]"), "{stdout}");
 }
 
@@ -70,6 +72,13 @@ fn command_line_errors_exit_two() {
         assert_eq!(output.status.code(), Some(2), "{args:?}");
         assert!(!stderr(&output).is_empty(), "{args:?}");
     }
+}
+
+#[test]
+fn conflicting_restore_options_are_reported() {
+    let output = rterm(&["--restore", "--no-restore"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stderr(&output).contains("--restore"), "{}", stderr(&output));
 }
 
 #[test]
