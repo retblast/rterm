@@ -27,6 +27,12 @@ palette = "dark"
 ui = "system-ui"
 grid = "monospace"
 size = 15.0
+ligatures = false
+fallbacks = ["Noto Sans CJK SC"]
+
+[font.features]
+liga = 0
+kern = 1
 
 [history]
 max_lines = 10000
@@ -100,6 +106,9 @@ session.
 | `font.size` | Live | The panes keep their zoom offset. A profile size stays unchanged. |
 | `font.ui` | Next application start | The font face loads at start. |
 | `font.grid` | Next application start | The font face loads at start. |
+| `font.ligatures` | Next application start | The font features load at start. |
+| `font.features` | Next application start | The font features load at start. |
+| `font.fallbacks` | Next application start | The font faces load at start. |
 | `palette` | Next session | A session keeps its colours. |
 | `palettes.dark`, `palettes.light`, `palettes.custom` | Next session | A session keeps its colours. |
 | `history.max_lines` | Next session | A running session keeps its history. |
@@ -109,6 +118,44 @@ A settings change never truncates the history of a running session. The
 scrollback budgets apply to new sessions only. Set either limit to zero
 to disable that history budget. The accepted line limit is 1,000,000. The
 accepted byte limit is 4 GiB.
+
+## Font features and fallbacks
+
+The terminal font accepts OpenType features and extra families.
+
+```toml
+[font]
+ligatures = false
+fallbacks = ["Noto Sans CJK SC", "Noto Color Emoji"]
+
+[font.features]
+liga = 0
+kern = 1
+```
+
+A feature tag is four ASCII letters or digits. The value is the feature
+value, where zero turns the feature off. The values in `[font.features]`
+win over `font.ligatures`.
+
+Ligatures stay off by default. A terminal grid keeps one character in
+one cell. The terminal turns `calt`, `liga`, `dlig` and `hlig` off when
+`font.ligatures` is false. With `font.ligatures` set to true, the
+terminal turns `calt` and `liga` on. A ligature merges the characters of
+several cells into one glyph. The glyph keeps the cells of the
+characters it replaces, so the text after it starts in the right cell.
+
+The fallback families are tried after the terminal font, in order. They
+are Fontconfig aliases or family names. A family that Fontconfig cannot
+resolve stays as written. The text system ignores a family it cannot
+load, so a typo does not stop the terminal font.
+
+The grid always places the text on the cell grid. The cursor, the
+selection and the hit test use the cells, so they stay correct with
+ligatures, wide characters, emoji, combining marks and a fractional
+scale.
+
+The font features and the fallback families load at the next application
+start, like the font family itself.
 
 ## Writing the file
 

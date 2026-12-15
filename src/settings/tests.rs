@@ -538,6 +538,34 @@ fn save_writes_known_keys_and_keeps_unknown_keys() {
 }
 
 #[test]
+fn the_font_features_and_fallbacks_are_kept() {
+    let dir = TestDir::new("font-features");
+    let store = store_at(&dir);
+    write_config(
+        &dir,
+        "version = 1\n[font]\nligatures = true\nfallbacks = [\"Noto Sans CJK SC\"]\n\n[font.features]\nliga = 0\nkern = 1\n",
+    );
+    let settings = load_clean(&store);
+    assert!(settings.font.ligatures);
+    assert_eq!(settings.font.fallbacks, vec!["Noto Sans CJK SC".to_owned()]);
+    assert_eq!(settings.font.features.get("liga"), Some(&0));
+    assert_eq!(settings.font.features.get("kern"), Some(&1));
+    // The values survive a save.
+    store.save(&settings).unwrap();
+    assert_eq!(load_clean(&store), settings);
+}
+
+#[test]
+fn an_invalid_feature_tag_is_rejected() {
+    let dir = TestDir::new("font-feature-tag");
+    let store = store_at(&dir);
+    write_config(&dir, "version = 1\n[font.features]\nligaa = 1\n");
+    assert!(store.load().is_err());
+    // The file stays untouched.
+    assert!(read_config(&dir).contains("ligaa"));
+}
+
+#[test]
 fn two_writers_do_not_lose_updates() {
     let dir = TestDir::new("two-writers");
     let first = SettingsStore::new(dir.config());

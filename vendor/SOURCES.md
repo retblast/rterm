@@ -16,5 +16,21 @@ layers. Compare the following files with that revision when updating GPUI.
 - gpui-pre-wgpu/src/wgpu_renderer.rs
 
 Keep both patches together. A mismatch can produce invalid render passes.
+
+The shaper change matches the same revision. It gives every ASCII character
+its own cell when a run is shaped with a fixed cell width, so a ligature
+keeps the cells of the characters it replaces. Compare the following file
+with that revision when updating GPUI.
+
+- gpui-pre/src/text_system/line_layout.rs
+
+The local patches live next to the sources:
+
+- scripts/reference-renderer.patch
+- scripts/reference-shaper.patch
+
+Run `scripts/reference.py` to reverse both patches in a temporary tree and
+compare the result with the pinned bytes.
+
 The upstream source revision in the Cargo manifests is
 `f816e1f9263e3a8ef63c4baaa02e1441ce1c6038`.

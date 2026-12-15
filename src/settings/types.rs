@@ -5,6 +5,7 @@
 
 use gpui_kit::Keystroke;
 use std::{
+    collections::BTreeMap,
     error::Error,
     fmt::{self, Display},
     path::PathBuf,
@@ -169,6 +170,23 @@ pub struct FontSettings {
     pub grid: String,
     /// The terminal font size, in points.
     pub size: f32,
+    /// Turn on the ligature features of the terminal font.
+    ///
+    /// A terminal grid keeps one character in one cell. A ligature
+    /// merges characters into one glyph, so the glyph reaches into the
+    /// next cell. The grid stays correct, but the text looks wider.
+    pub ligatures: bool,
+    /// OpenType feature tags for the terminal font.
+    ///
+    /// A tag is four ASCII letters or digits. The value is the feature
+    /// value, where zero turns the feature off. These values win over
+    /// the ligature setting.
+    pub features: BTreeMap<String, u32>,
+    /// Extra families for characters that the terminal font lacks.
+    ///
+    /// The names are Fontconfig aliases or family names. They are
+    /// tried in order, after the terminal font.
+    pub fallbacks: Vec<String>,
 }
 
 impl Default for FontSettings {
@@ -177,6 +195,9 @@ impl Default for FontSettings {
             ui: "system-ui".to_owned(),
             grid: "monospace".to_owned(),
             size: 15.0,
+            ligatures: false,
+            features: BTreeMap::new(),
+            fallbacks: Vec::new(),
         }
     }
 }
@@ -829,6 +850,12 @@ impl Settings {
     pub fn validate(&self) -> Result<(), SettingsError> {
         validate_font_alias(&self.font.ui, "font.ui")?;
         validate_font_alias(&self.font.grid, "font.grid")?;
+        for tag in self.font.features.keys() {
+            validate_feature_tag(tag)?;
+        }
+        for (index, alias) in self.font.fallbacks.iter().enumerate() {
+            validate_font_alias(alias, &format!("font.fallbacks[{index}]"))?;
+        }
         if !self.font.size.is_finite() || !(FONT_SIZE_MIN..=FONT_SIZE_MAX).contains(&self.font.size)
         {
             return Err(SettingsError::invalid(
@@ -960,6 +987,20 @@ fn validate_font_alias(alias: &str, field: &str) -> Result<(), SettingsError> {
     Ok(())
 }
 
+/// Checks one OpenType feature tag.
+///
+/// A tag is four ASCII letters or digits. The tag space of OpenType
+/// has room for digits, so the check keeps them.
+fn validate_feature_tag(tag: &str) -> Result<(), SettingsError> {
+    if tag.len() != 4 || !tag.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return Err(SettingsError::invalid(
+            "font.features",
+            format!("feature tag {tag:?} must be four ASCII letters or digits"),
+        ));
+    }
+    Ok(())
+}
+
 fn validate_profile_name(name: &str) -> Result<(), SettingsError> {
     let valid = !name.is_empty()
         && name.len() <= 64
@@ -990,6 +1031,12 @@ pub enum ResetTarget {
     FontGrid,
     /// Reset `font.size`.
     FontSize,
+    /// Reset `font.ligatures`.
+    FontLigatures,
+    /// Reset `font.features`.
+    FontFeatures,
+    /// Reset `font.fallbacks`.
+    FontFallbacks,
     /// Reset `high_contrast`.
     HighContrast,
     /// Reset `reduce_motion`.
@@ -1036,6 +1083,12 @@ pub enum SettingsUpdate {
     SetFontGrid(String),
     /// Set the font size.
     SetFontSize(f32),
+    /// Set the ligature setting of the terminal font.
+    SetFontLigatures(bool),
+    /// Replace the OpenType features of the terminal font.
+    SetFontFeatures(BTreeMap<String, u32>),
+    /// Replace the fallback families of the terminal font.
+    SetFontFallbacks(Vec<String>),
     /// Set `high_contrast`.
     SetHighContrast(bool),
     /// Set `reduce_motion`.

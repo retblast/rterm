@@ -19,6 +19,9 @@ RENDERER_FILES = (
     "gpui-pre-wgpu/src/wgpu_renderer.rs",
 )
 RENDERER_PATCH = ROOT / "scripts/reference-renderer.patch"
+SHAPER_FILES = ("gpui-pre/src/text_system/line_layout.rs",)
+SHAPER_PATCH = ROOT / "scripts/reference-shaper.patch"
+PATCH_GROUPS = ((RENDERER_FILES, RENDERER_PATCH), (SHAPER_FILES, SHAPER_PATCH))
 
 
 class Preview(HTMLParser):
@@ -80,40 +83,45 @@ def main():
         assert cursor < len(local), f"Drift in shared block at rshell line {ref}"
         cursor += count
 
-    # The renderer carries one explicit, reviewable local patch. Reverse that
-    # patch in a temporary tree, then compare the result with the pinned
-    # bytes. This keeps the pin meaningful while allowing the bounded blur
-    # extension to live next to the renderer it uses.
-    patch_text = RENDERER_PATCH.read_text()
-    touched = set(re.findall(r"^diff --git a/(\S+) b/\S+$", patch_text, re.MULTILINE))
-    expected = {"vendor/" + name for name in RENDERER_FILES}
-    assert touched <= expected, f"Unexpected renderer patch paths: {touched - expected}"
-    assert touched, "The renderer patch must declare its changed files"
+    # The renderer and the shaper carry one explicit, reviewable local patch
+    # each. Reverse those patches in a temporary tree, then compare the
+    # result with the pinned bytes. This keeps the pin meaningful while
+    # allowing the local extensions to live next to the code they change.
+    for files, patch_path in PATCH_GROUPS:
+        patch_text = patch_path.read_text()
+        touched = set(re.findall(r"^diff --git a/(\S+) b/\S+$", patch_text, re.MULTILINE))
+        expected = {"vendor/" + name for name in files}
+        assert touched <= expected, f"Unexpected patch paths: {touched - expected}"
+        assert touched, "Every patch must declare its changed files"
     with tempfile.TemporaryDirectory(prefix=".reference-", dir=ROOT) as temporary:
         temporary = Path(temporary)
-        for name in RENDERER_FILES:
-            destination = temporary / "vendor" / name
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            destination.write_bytes((ROOT / "vendor" / name).read_bytes())
+        for files, _ in PATCH_GROUPS:
+            for name in files:
+                destination = temporary / "vendor" / name
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_bytes((ROOT / "vendor" / name).read_bytes())
         relative = temporary.relative_to(ROOT)
-        subprocess.run(
-            [
-                "git",
-                "apply",
-                "--reverse",
-                "--unidiff-zero",
-                f"--directory={relative}",
-                str(RENDERER_PATCH),
-            ],
-            cwd=ROOT,
-            check=True,
-        )
-        for name in RENDERER_FILES:
-            path = "vendor/" + name
-            restored = temporary / path
-            assert restored.read_bytes() == pinned(path), f"Drift in {name}"
+        for _, patch_path in PATCH_GROUPS:
+            subprocess.run(
+                [
+                    "git",
+                    "apply",
+                    "--reverse",
+                    "--unidiff-zero",
+                    f"--directory={relative}",
+                    str(patch_path),
+                ],
+                cwd=ROOT,
+                check=True,
+            )
+        for files, _ in PATCH_GROUPS:
+            for name in files:
+                path = "vendor/" + name
+                restored = temporary / path
+                assert restored.read_bytes() == pinned(path), f"Drift in {path}"
     print("Preview SHA-256", hashlib.sha256(html.encode()).hexdigest())
-    print(f"{len(refs)} ids, {len(blocks)} shared blocks and 5 renderer files verified")
+    checked = sum(len(files) for files, _ in PATCH_GROUPS)
+    print(f"{len(refs)} ids, {len(blocks)} shared blocks and {checked} vendor files verified")
 
 
 if __name__ == "__main__":

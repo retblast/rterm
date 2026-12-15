@@ -573,6 +573,56 @@ fn settings_from_table(table: &toml::Table, path: &Path) -> Result<Settings, Set
                 other => return Err(type_error(path, "font.size", "number", other)),
             };
         }
+        if let Some(value) = opt_bool(font, "ligatures", "font.ligatures", path)? {
+            settings.font.ligatures = value;
+        }
+        if let Some(fallbacks) = font.get("fallbacks") {
+            settings.font.fallbacks = match fallbacks {
+                toml::Value::Array(items) => {
+                    let mut parsed = Vec::with_capacity(items.len());
+                    for (index, item) in items.iter().enumerate() {
+                        match item {
+                            toml::Value::String(text) => parsed.push(text.trim().to_owned()),
+                            other => {
+                                return Err(type_error(
+                                    path,
+                                    &format!("font.fallbacks[{index}]"),
+                                    "string",
+                                    other,
+                                ));
+                            }
+                        }
+                    }
+                    parsed
+                }
+                other => {
+                    return Err(type_error(
+                        path,
+                        "font.fallbacks",
+                        "array of strings",
+                        other,
+                    ));
+                }
+            };
+        }
+        if let Some(features) = opt_table(font, "features", "font.features", path)? {
+            for (tag, value) in features {
+                let number = match value {
+                    toml::Value::Integer(value) => u32::try_from(*value).ok(),
+                    toml::Value::Boolean(value) => Some(u32::from(*value)),
+                    _ => None,
+                };
+                let Some(number) = number else {
+                    return Err(type_error(
+                        path,
+                        &format!("font.features.{tag}"),
+                        "integer or boolean",
+                        value,
+                    ));
+                };
+                settings.font.features.insert(tag.clone(), number);
+            }
+        }
     }
     if let Some(value) = opt_bool(table, "high_contrast", "high_contrast", path)? {
         settings.high_contrast = value;
@@ -798,7 +848,7 @@ fn apply_reset(table: &mut toml::Table, target: ResetTarget) {
             ] {
                 table.remove(key);
             }
-            for key in ["ui", "grid", "size"] {
+            for key in ["ui", "grid", "size", "ligatures", "features", "fallbacks"] {
                 remove_from(table, "font", key);
             }
             for key in ["max_lines", "max_bytes"] {
@@ -814,6 +864,9 @@ fn apply_reset(table: &mut toml::Table, target: ResetTarget) {
         ResetTarget::FontUi => remove_from(table, "font", "ui"),
         ResetTarget::FontGrid => remove_from(table, "font", "grid"),
         ResetTarget::FontSize => remove_from(table, "font", "size"),
+        ResetTarget::FontLigatures => remove_from(table, "font", "ligatures"),
+        ResetTarget::FontFeatures => remove_from(table, "font", "features"),
+        ResetTarget::FontFallbacks => remove_from(table, "font", "fallbacks"),
         ResetTarget::HighContrast => {
             table.remove("high_contrast");
         }
@@ -872,6 +925,31 @@ fn apply_update(table: &mut toml::Table, update: &SettingsUpdate) -> Result<(), 
         ),
         SettingsUpdate::SetFontSize(value) => {
             set_in(table, "font", "size", toml::Value::Float(f64::from(*value)))
+        }
+        SettingsUpdate::SetFontLigatures(value) => {
+            set_in(table, "font", "ligatures", toml::Value::Boolean(*value))
+        }
+        SettingsUpdate::SetFontFeatures(features) => {
+            let mut values = toml::Table::new();
+            for (tag, value) in features {
+                values.insert(tag.clone(), toml::Value::Integer(i64::from(*value)));
+            }
+            set_in(table, "font", "features", toml::Value::Table(values));
+            Ok(())
+        }
+        SettingsUpdate::SetFontFallbacks(fallbacks) => {
+            set_in(
+                table,
+                "font",
+                "fallbacks",
+                toml::Value::Array(
+                    fallbacks
+                        .iter()
+                        .map(|alias| toml::Value::String(alias.clone()))
+                        .collect(),
+                ),
+            );
+            Ok(())
         }
         SettingsUpdate::SetHighContrast(value) => {
             set_top(table, "high_contrast", toml::Value::Boolean(*value));
@@ -975,6 +1053,18 @@ fn rewrite_known(table: &mut toml::Table, settings: &Settings) -> Result<(), Set
         &SettingsUpdate::SetFontGrid(settings.font.grid.clone()),
     )?;
     apply_update(table, &SettingsUpdate::SetFontSize(settings.font.size))?;
+    apply_update(
+        table,
+        &SettingsUpdate::SetFontLigatures(settings.font.ligatures),
+    )?;
+    apply_update(
+        table,
+        &SettingsUpdate::SetFontFeatures(settings.font.features.clone()),
+    )?;
+    apply_update(
+        table,
+        &SettingsUpdate::SetFontFallbacks(settings.font.fallbacks.clone()),
+    )?;
     apply_update(
         table,
         &SettingsUpdate::SetHighContrast(settings.high_contrast),

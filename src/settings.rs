@@ -19,6 +19,11 @@
 //! ui = "system-ui"
 //! grid = "monospace"
 //! size = 15.0
+//! ligatures = false
+//! fallbacks = ["Noto Sans CJK SC"]
+//!
+//! [font.features]
+//! liga = 0
 //!
 //! [history]
 //! max_lines = 10000

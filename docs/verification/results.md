@@ -220,6 +220,33 @@ Ghostty library, but a row that covers the whole screen with one link
 still pays one lookup per cell. The native run does not measure this
 yet.
 
+## Typography
+
+The B12 change has no build or native evidence yet. The code review covers
+the feature rules, the fallback list, the settings round trip and the
+fixed-cell shaping.
+
+The planned gate is rustfmt, strict Clippy with denied warnings, the
+workspace tests, the path-based flake checks, the package build, and the
+native smoke run.
+
+The added tests cover the ligature rules, the user features that win
+over the ligature setting, the settings round trip of the new font
+keys, and the refusal of an invalid feature tag. These tests have not
+run yet.
+
+The shaper change lives in the vendored GPUI. It gives every ASCII
+character its own cell when a run is shaped with a fixed cell width, so
+a ligature keeps the cells of the characters it replaces. The local
+patch is kept in `scripts/reference-shaper.patch`, and
+`scripts/reference.py` reverses it and compares the result with the
+pinned rshell bytes. That check passes with six vendor files.
+
+The cursor, the selection and the hit test use the cells, so they stay
+correct with ligatures, wide characters and combining marks. The native
+run does not compare the glyph positions yet, so the visual result is
+unproven.
+
 ## Screenshots
 
 | State | Native evidence |

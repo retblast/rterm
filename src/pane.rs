@@ -254,7 +254,7 @@ impl Pane {
                     pane.evidence = evidence;
                     pane.launch = Some(launch);
                     pane.session = Some(session);
-                    pane.font = font(family);
+                    pane.font = crate::fonts::grid_font(family);
                     cx.notify()
                 })
                 .is_err()
@@ -292,7 +292,7 @@ impl Pane {
             notice: None,
             hover_link: None,
             pending: None,
-            font: font(default_font.clone()),
+            font: crate::fonts::grid_font(default_font.clone()),
             font_size: base_font_size,
             base_font_size,
             geometry: Geometry::default(),
