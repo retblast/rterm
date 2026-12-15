@@ -236,8 +236,8 @@ controls while those programs run.
 Click a pane to focus it. Drag to select. Double-click a word or
 triple-click a row. Hold Shift to select in an application that uses
 mouse reporting. Ctrl+C goes to the foreground application.
-Clipboard access requires an explicit action. Terminal output cannot
-open a URL or change the system clipboard.
+Clipboard access requires an explicit action. Terminal output never
+opens a URL or changes the system clipboard on its own.
 
 New tabs inherit the active shell directory when procfs permits it.
 A split group shares one notebook tab. The tab contains one button for
@@ -309,6 +309,51 @@ owner-only, and rterm removes it after the editor command exits. Use an
 editor that does not detach from its parent, such as `code --wait` or
 `vim`, so the file stays until you finish reading it. The export holds
 logical lines without soft wraps and keeps one final newline.
+
+## Links and file drops
+
+The grid marks the links in its output. A link is an OSC 8 destination
+from the program, or a plain text address that rterm detects in the
+row. The text of a link keeps the colour of the cell. Only the
+underline marks it.
+
+| Action | Input |
+| --- | --- |
+| See the destination of a link | Move the pointer over the link |
+| Open a link | Ctrl+click the link, then Enter |
+| Cancel a link | Escape |
+| Drop files into the shell | Drag files from a file manager |
+
+The hint at the bottom of the pane shows the real destination of the
+link under the pointer. It is the OSC 8 destination, not the text that
+the program printed, so a program cannot hide the target behind
+friendly text. Ctrl+click opens a panel with the same destination.
+Enter opens it with the desktop opener and Escape closes the panel.
+The opener receives the destination as one argument, so no shell runs
+it.
+
+Only `http`, `https` and `mailto` destinations open. A destination with
+another scheme, with a space, with a control character or without a
+host is refused. A refused destination is not marked as a link, so the
+pointer never suggests it.
+
+An application that uses mouse reporting still receives ordinary
+clicks. A Ctrl+click on a link is deliberate, so the application does
+not receive that click.
+
+Dropping files on a pane inserts the paths as literal shell arguments.
+Each path is quoted on its own, so a space or a quote in a file name
+stays inside its argument. The text is pasted into the session. It is
+never sent as a command, and rterm never runs the dropped file. A
+remote session refuses a drop, because a local path does not name a
+file on the remote host.
+
+Text with a line break or a control character waits for a review. The
+panel shows the exact text with the control characters written out, so
+the user sees what the terminal inserts before it reaches the shell.
+The same review covers a paste from the clipboard, because a program
+that reads raw input can act on a line break. Enter inserts the text
+and Escape cancels it.
 
 ## Development
 

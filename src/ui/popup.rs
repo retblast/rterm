@@ -572,7 +572,7 @@ impl Workspace {
                 return;
             }
             Copy => self.current().update(cx, |pane, cx| pane.copy(cx)),
-            Paste => self.current().update(cx, |pane, cx| pane.paste(cx)),
+            Paste => self.current().update(cx, |pane, cx| pane.paste(window, cx)),
             CopyOutput => self.current().update(cx, |pane, cx| pane.copy_output(cx)),
             SelectOutput => self.current().update(cx, |pane, cx| pane.select_output(cx)),
             ExportScrollback => self

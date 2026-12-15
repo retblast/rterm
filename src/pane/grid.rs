@@ -237,7 +237,11 @@ impl Pane {
                         .iter()
                         .map(|c| c.text.as_str())
                         .collect::<String>();
-                    if !text.trim().is_empty() || cell.underline || cell.strike {
+                    if !text.trim().is_empty()
+                        || cell.underline
+                        || cell.strike
+                        || cell.link.is_some()
+                    {
                         let mut font = self.font.clone();
                         if cell.bold {
                             font.weight = FontWeight::BOLD
@@ -250,9 +254,14 @@ impl Pane {
                             font,
                             color: rgb(fg).into(),
                             background_color: None,
-                            underline: cell.underline.then(|| UnderlineStyle {
-                                thickness: px(1.),
-                                ..Default::default()
+                            // A link keeps the colour of the cell. The
+                            // underline marks the destination without
+                            // changing the terminal output.
+                            underline: (cell.underline || cell.link.is_some()).then(|| {
+                                UnderlineStyle {
+                                    thickness: px(1.),
+                                    ..Default::default()
+                                }
                             }),
                             strikethrough: cell.strike.then(|| StrikethroughStyle {
                                 thickness: px(1.),
@@ -312,6 +321,19 @@ fn same_run(a: &Cell, b: &Cell) -> bool {
     b.text.len() == 1
         && (a.fg, a.bg, a.bold, a.italic, a.underline, a.strike)
             == (b.fg, b.bg, b.bold, b.italic, b.underline, b.strike)
+        && same_link(a, b)
+}
+
+/// Returns true when two cells belong to the same link.
+///
+/// The cells of one link share one value, so the comparison only reads
+/// the pointer.
+fn same_link(a: &Cell, b: &Cell) -> bool {
+    match (&a.link, &b.link) {
+        (None, None) => true,
+        (Some(left), Some(right)) => Arc::ptr_eq(left, right),
+        _ => false,
+    }
 }
 
 #[cfg(test)]

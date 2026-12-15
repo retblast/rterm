@@ -66,6 +66,19 @@ impl Default for PanePreferences {
     }
 }
 
+/// An action that waits for the user to confirm it.
+///
+/// The terminal never opens a link or inserts text from outside the
+/// session without a deliberate step. The panel shows the exact
+/// destination or the exact text.
+#[derive(Clone, Debug)]
+enum Pending {
+    /// Open a link after the user confirms the destination.
+    Link(String),
+    /// Insert text after the user reviews it.
+    Insert(String),
+}
+
 pub struct Pane {
     focus: FocusHandle,
     _focus_listener: Option<Subscription>,
@@ -81,8 +94,12 @@ pub struct Pane {
     evidence: TargetEvidence,
     local_uid: Option<u32>,
     error: Option<String>,
-    /// Last scrollback export failure. Shown in the status strip.
-    export_error: Option<String>,
+    /// The last failure shown in the status strip.
+    notice: Option<String>,
+    /// The destination of the link under the pointer.
+    hover_link: Option<String>,
+    /// A confirmation that waits for the user.
+    pending: Option<Pending>,
     font: Font,
     font_size: i32,
     base_font_size: i32,
@@ -272,7 +289,9 @@ impl Pane {
             evidence: initial_evidence,
             local_uid,
             error: None,
-            export_error: None,
+            notice: None,
+            hover_link: None,
+            pending: None,
             font: font(default_font.clone()),
             font_size: base_font_size,
             base_font_size,
@@ -392,7 +411,7 @@ impl Pane {
         self.snapshot.as_deref()
     }
     pub fn status(&self) -> String {
-        if let Some(error) = &self.export_error {
+        if let Some(error) = &self.notice {
             return error.clone();
         }
         let Some(frame) = &self.snapshot else {
@@ -419,14 +438,108 @@ impl Pane {
             }
         }
     }
-    pub fn paste(&mut self, cx: &mut Context<Self>) {
-        if let Some(session) = &self.session
-            && let Some(text) = cx.read_from_clipboard().and_then(|c| c.text())
-        {
+    pub fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.session.is_none() {
+            return;
+        }
+        let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) else {
+            return;
+        };
+        // Text with a line break or a control character can act on a
+        // program that reads raw input. The user reviews it first.
+        if crate::links::dangerous(&text) {
+            self.pending = Some(Pending::Insert(text));
+            // The review needs the keyboard, so the pane takes the focus.
+            self.focus.focus(window, cx);
+            cx.notify();
+            return;
+        }
+        self.insert_text(text, cx);
+    }
+    /// Returns the destination of the link under a cell.
+    fn link_at(&self, pos: Position) -> Option<&str> {
+        let frame = self.snapshot.as_ref()?;
+        let row = frame.lines.get(pos.row)?;
+        let cell = row.get(pos.col)?;
+        cell.link.as_deref()
+    }
+    /// Waits for the user to confirm a link destination.
+    ///
+    /// The destination is checked again, because the session output is
+    /// untrusted. The panel shows the real destination, not the text that
+    /// the program printed.
+    fn request_link(&mut self, uri: String, cx: &mut Context<Self>) {
+        let allowed = crate::links::destination(&uri).map(str::to_owned);
+        let Some(uri) = allowed else {
+            self.notice = Some("The link destination is not allowed.".into());
+            cx.notify();
+            return;
+        };
+        self.pending = Some(Pending::Link(uri));
+        cx.notify();
+    }
+    /// Runs the confirmation that waits for the user.
+    fn confirm(&mut self, cx: &mut Context<Self>) {
+        let Some(pending) = self.pending.take() else {
+            return;
+        };
+        match pending {
+            Pending::Link(uri) => self.open_link(uri, cx),
+            Pending::Insert(text) => self.insert_text(text, cx),
+        }
+        cx.notify();
+    }
+    /// Opens a link destination with the desktop opener.
+    ///
+    /// The opener runs outside the UI thread. It receives one argument,
+    /// so no shell can run it.
+    fn open_link(&mut self, uri: String, cx: &mut Context<Self>) {
+        self.notice = None;
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { crate::links::open(&uri) })
+                .await;
+            let _ = this.update(cx, |pane, cx| {
+                pane.notice = result.err().map(|error| error.to_string());
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    /// Inserts text into the session as a paste.
+    ///
+    /// The text never reaches the shell as a command. The session encodes
+    /// it as a bracketed paste.
+    fn insert_text(&mut self, text: String, cx: &mut Context<Self>) {
+        if let Some(session) = &self.session {
             session.paste(text);
             self.selection = None;
-            cx.notify()
+            cx.notify();
         }
+    }
+    /// Handles files that were dropped on the terminal.
+    ///
+    /// The paths become literal shell arguments. The text is pasted into
+    /// the session, so it never runs as a command. Text with a control
+    /// character waits for a review first.
+    fn drop_paths(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
+        let local = self.target_is_local();
+        let files: Vec<PathBuf> = paths.paths().to_vec();
+        let Some(text) = crate::links::drop_text(&files, local) else {
+            if !local {
+                self.notice = Some("Files cannot be dropped into a remote session.".into());
+                cx.notify();
+            }
+            return;
+        };
+        if crate::links::dangerous(&text) {
+            self.pending = Some(Pending::Insert(text));
+            // The review needs the keyboard, so the pane takes the focus.
+            self.focus.focus(window, cx);
+            cx.notify();
+            return;
+        }
+        self.insert_text(text, cx);
     }
     pub fn zoom(&mut self, delta: i32, cx: &mut Context<Self>) {
         self.font_size = if delta == 0 {
@@ -497,14 +610,14 @@ impl Pane {
     pub fn export_scrollback(&mut self, cx: &mut Context<Self>) {
         let Some(session) = &self.session else { return };
         let receiver = session.export_scrollback();
-        self.export_error = None;
+        self.notice = None;
         cx.notify();
         cx.spawn(async move |this, cx| {
             let text = match receiver.recv().await {
                 Ok(Some(text)) => text,
                 Ok(None) => {
                     let _ = this.update(cx, |pane, cx| {
-                        pane.export_error = Some("Could not read the scrollback.".into());
+                        pane.notice = Some("Could not read the scrollback.".into());
                         cx.notify();
                     });
                     return;
@@ -514,7 +627,7 @@ impl Pane {
             // The file write and the editor start stay off the GPUI thread.
             let result = cx.background_spawn(async move { export_text(&text) }).await;
             let _ = this.update(cx, |pane, cx| {
-                pane.export_error = result.err().map(|error| error.to_string());
+                pane.notice = result.err().map(|error| error.to_string());
                 cx.notify();
             });
         })
@@ -589,6 +702,21 @@ impl Pane {
         if m.platform {
             return;
         }
+        // A pending confirmation owns the keys. Nothing reaches the shell
+        // until the user accepts or cancels it.
+        if self.pending.is_some() {
+            match k.key.as_str() {
+                "enter" if !m.control && !m.alt => self.confirm(cx),
+                "escape" => {
+                    self.pending = None;
+                    cx.notify();
+                }
+                _ => {}
+            }
+            cx.stop_propagation();
+            window.prevent_default();
+            return;
+        }
         if let Some(session) = &self.session {
             if m.shift
                 && !m.control
@@ -622,6 +750,17 @@ impl Pane {
     fn down(&mut self, e: &MouseDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(w, cx);
         let p = self.geometry.position(e.position);
+        // A control click opens a link. The application mouse mode does
+        // not see that click, because the link action is deliberate.
+        let link = if e.button == MouseButton::Left && e.modifiers.control {
+            self.link_at(p).map(str::to_owned)
+        } else {
+            None
+        };
+        if let Some(uri) = link {
+            self.request_link(uri, cx);
+            return;
+        }
         if self.mouse(p, button(e.button), 0, e.modifiers.shift) {
             self.reported = Some(e.button);
         } else if e.button == MouseButton::Left {
@@ -656,6 +795,12 @@ impl Pane {
             }
         } else {
             self.mouse(p, e.pressed_button.map_or(0, button), 2, e.modifiers.shift);
+        }
+        // The hint shows the destination of the link under the pointer.
+        let hover = self.link_at(p).map(str::to_owned);
+        if hover != self.hover_link {
+            self.hover_link = hover;
+            cx.notify()
         }
     }
     fn scroll(&mut self, e: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -842,8 +987,15 @@ impl Focusable for Pane {
     }
 }
 impl Render for Pane {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let entity = cx.entity();
+        // The hint disappears when the pointer leaves the pane.
+        if self.hover_link.is_some()
+            && let Some(bounds) = self.bounds
+            && !bounds.contains(&window.mouse_position())
+        {
+            self.hover_link = None;
+        }
         let label = match self.snapshot.as_deref().map(|frame| frame.command) {
             Some(command) => match command.status {
                 CommandStatus::Failure => match command.exit_code {
@@ -867,12 +1019,17 @@ impl Render for Pane {
             .aria_label(label)
             .on_key_down(cx.listener(Self::key))
             .on_mouse_move(cx.listener(Self::motion))
-            .on_scroll(cx.listener(Self::scroll));
+            .on_scroll(cx.listener(Self::scroll))
+            .on_drop::<ExternalPaths>(cx.listener(Self::drop_paths));
         for button in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] {
             grid = grid
                 .on_mouse_down(button, cx.listener(Self::down))
                 .on_mouse_up(button, cx.listener(Self::up))
                 .on_mouse_up_out(button, cx.listener(Self::up));
+        }
+        // The pointer shows a link as a choice.
+        if self.hover_link.is_some() {
+            grid = grid.cursor(CursorStyle::PointingHand);
         }
         if let Some(err) = self.error.as_ref() {
             return grid
@@ -880,7 +1037,7 @@ impl Render for Pane {
                 .text_color(rgb(0xe4e4e0))
                 .child(format!("Could not start the terminal session. {err}"));
         }
-        grid.child(
+        let mut content = grid.child(
             canvas(
                 |_, _, _| (),
                 move |bounds, _, window, cx| {
@@ -893,8 +1050,75 @@ impl Render for Pane {
                 },
             )
             .size_full(),
-        )
+        );
+        if let Some(pending) = self.pending.clone() {
+            content = content.child(pending_panel(&pending));
+        } else if let Some(link) = self.hover_link.clone() {
+            content = content.child(link_hint(&link));
+        }
+        content
     }
+}
+
+/// The hint that shows the destination of the link under the pointer.
+///
+/// The destination is shown as it is. A program can print text that
+/// looks like a link, so the user reads the real target before opening
+/// it.
+fn link_hint(uri: &str) -> Div {
+    div()
+        .absolute()
+        .bottom(px(8.))
+        .left(px(10.))
+        .right(px(10.))
+        .px(px(8.))
+        .py(px(4.))
+        .rounded(px(8.))
+        .bg(rgb(0x1b1b1b))
+        .text_color(rgb(0xe4e4e0))
+        .text_size(px(12.))
+        .child(uri.to_owned())
+}
+
+/// The panel that waits for the user to confirm an action.
+///
+/// The panel shows the exact destination or the exact text. A control
+/// character appears as text, so the user sees what the terminal does.
+fn pending_panel(pending: &Pending) -> Div {
+    let (title, detail, hint) = match pending {
+        Pending::Link(uri) => (
+            "Open link",
+            uri.clone(),
+            "Enter opens the link. Escape cancels.",
+        ),
+        Pending::Insert(text) => (
+            "Insert text",
+            crate::links::preview(text),
+            "Enter inserts the text. Escape cancels.",
+        ),
+    };
+    div()
+        .absolute()
+        .bottom(px(12.))
+        .left(px(12.))
+        .right(px(12.))
+        .p(px(10.))
+        .rounded(px(10.))
+        .bg(rgb(0x1b1b1b))
+        .border_1()
+        .border_color(rgb(0x505050))
+        .text_color(rgb(0xe4e4e0))
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+        .child(div().text_size(px(12.)).child(detail))
+        .child(
+            div()
+                .text_size(px(11.))
+                .text_color(rgb(0x9aa0a6))
+                .child(hint),
+        )
 }
 
 #[cfg(test)]

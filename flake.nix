@@ -91,7 +91,7 @@
           Terminal=false
           EOF
           wrapProgram "$out/bin/rterm" \
-            --suffix PATH : "${lib.makeBinPath [ pkgs.libnotify ]}" \
+            --suffix PATH : "${lib.makeBinPath [ pkgs.libnotify pkgs.xdg-utils ]}" \
             --set RTERM_SHELL_INTEGRATION_DIR "$out/share/rterm/shell-integration" \
             --run 'if [[ -z "$FONTCONFIG_FILE" && ! -r /etc/fonts/fonts.conf ]]; then export FONTCONFIG_FILE=${fonts}; fi'
         '';

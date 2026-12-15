@@ -15,10 +15,18 @@ typedef struct {
 	GhosttyMouseEvent event;
 	GhosttySizeReportSize size;
 	GhosttyBuffer text;
+	GhosttyBuffer link;
 	GhosttyBuffer replies;
 	GhosttyColorRgb foreground;
 	GhosttyColorRgb background;
 	GhosttyColorRgb cursor;
+	// The viewport row and column of the cell that is read next.
+	uint16_t cell_row;
+	uint16_t cell_col;
+	// The number of rows read in the current frame.
+	uint16_t row_count;
+	// True when the current row holds at least one hyperlink.
+	bool row_links;
 	bool overflow;
 } Vt;
 
@@ -61,6 +69,7 @@ void rt_free(Vt *vt) {
 	if (vt->render) ghostty_render_state_free(vt->render);
 	if (vt->term) ghostty_terminal_free(vt->term);
 	free(vt->text.ptr);
+	free(vt->link.ptr);
 	free(vt);
 }
 
@@ -83,7 +92,10 @@ Vt *rt_new(uint16_t cols, uint16_t rows) {
 	if (!vt) return NULL;
 	vt->text.ptr = malloc(32);
 	vt->text.cap = 32;
+	vt->link.ptr = malloc(32);
+	vt->link.cap = 32;
 	if (!vt->text.ptr ||
+	    !vt->link.ptr ||
 	    ghostty_terminal_new(NULL, &vt->term, cols, rows) ||
 	    ghostty_render_state_new(NULL, &vt->render) ||
 	    ghostty_render_state_row_iterator_new(NULL, &vt->rows) ||
@@ -188,6 +200,8 @@ bool rt_update(Vt *vt, Frame *frame) {
 	GET(DIRTY, &dirty);
 	frame->full = dirty == GHOSTTY_RENDER_STATE_DIRTY_FULL;
 	GET(ROW_ITERATOR, &vt->rows);
+	// The rows of this frame start at the first viewport row again.
+	vt->row_count = 0;
 	CHECK(ghostty_render_state_set(vt->render, GHOSTTY_RENDER_STATE_OPTION_DIRTY,
 		&(GhosttyRenderStateDirty){GHOSTTY_RENDER_STATE_DIRTY_FALSE}));
 	return true;
@@ -197,12 +211,27 @@ bool rt_row(Vt *vt, bool *dirty) {
 	if (!ghostty_render_state_row_iterator_next(vt->rows)) return false;
 	CHECK(ghostty_render_state_row_get(vt->rows, GHOSTTY_RENDER_STATE_ROW_DATA_DIRTY, dirty));
 	CHECK(ghostty_render_state_row_get(vt->rows, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS, &vt->cells));
+	// The cells of this row follow this call. A row without a hyperlink
+	// never needs a cell lookup. When the row does not report its state,
+	// every cell is checked.
+	vt->cell_col = 0;
+	vt->cell_row = vt->row_count;
+	vt->row_count++;
+	vt->row_links = true;
+	GhosttyRow raw;
+	if (ghostty_render_state_row_get(vt->rows, GHOSTTY_RENDER_STATE_ROW_DATA_RAW, &raw) == GHOSTTY_SUCCESS) {
+		bool has_links = false;
+		if (ghostty_row_get(raw, GHOSTTY_ROW_DATA_HYPERLINK, &has_links) == GHOSTTY_SUCCESS) {
+			vt->row_links = has_links;
+		}
+	}
 	CHECK(ghostty_render_state_row_set(vt->rows, GHOSTTY_RENDER_STATE_ROW_OPTION_DIRTY, &(bool){false}));
 	return true;
 }
 
 typedef struct {
 	GhosttyString text;
+	GhosttyString link;
 	uint32_t fg, bg;
 	bool bold, italic, underline, strike;
 } Cell;
@@ -244,6 +273,32 @@ bool rt_cell(Vt *vt, Cell *out) {
 		CHECK(ghostty_cell_get(raw, GHOSTTY_CELL_DATA_WIDE, &wide));
 		out->text = (GhosttyString){(const uint8_t *)" ", wide != GHOSTTY_CELL_WIDE_SPACER_TAIL};
 	}
+	// The destination of an OSC 8 link. A cell without a hyperlink has
+	// an empty destination.
+	out->link = (GhosttyString){0};
+	if (vt->row_links) {
+		GhosttyPoint point = {
+			.tag = GHOSTTY_POINT_TAG_VIEWPORT,
+			.value.coordinate = {vt->cell_col, vt->cell_row},
+		};
+		GhosttyGridRef ref = GHOSTTY_INIT_SIZED(GhosttyGridRef);
+		if (ghostty_terminal_grid_ref(vt->term, point, &ref) == GHOSTTY_SUCCESS) {
+			size_t len = 0;
+			GhosttyResult link = ghostty_grid_ref_hyperlink_uri(&ref, vt->link.ptr, vt->link.cap, &len);
+			if (link == GHOSTTY_OUT_OF_SPACE) {
+				uint8_t *ptr = realloc(vt->link.ptr, len);
+				if (ptr) {
+					vt->link.ptr = ptr;
+					vt->link.cap = len;
+					link = ghostty_grid_ref_hyperlink_uri(&ref, vt->link.ptr, vt->link.cap, &len);
+				}
+			}
+			if (link == GHOSTTY_SUCCESS) {
+				out->link = (GhosttyString){vt->link.ptr, len};
+			}
+		}
+	}
+	vt->cell_col++;
 	return true;
 }
 

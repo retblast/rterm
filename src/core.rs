@@ -37,6 +37,12 @@ pub struct Cell {
     pub italic: bool,
     pub underline: bool,
     pub strike: bool,
+    /// The destination of the link that covers this cell.
+    ///
+    /// The value is an OSC 8 destination or a detected text link. The
+    /// terminal refuses a destination with an unsupported scheme, so the
+    /// value is always a destination that the pane may open.
+    pub link: Option<Arc<str>>,
 }
 
 /// Linux foreground process group leader. RSS excludes other group members.

@@ -48,6 +48,7 @@ struct Frame {
 #[repr(C)]
 struct RawCell {
     text: Bytes,
+    link: Bytes,
     fg: u32,
     bg: u32,
     bold: bool,
@@ -551,9 +552,18 @@ impl Vt {
                 continue;
             }
             let mut cells = Vec::with_capacity(self.size.cols as usize);
+            // The destination of the previous cell. A run of cells shares
+            // one value, so the grid can compare the runs by pointer.
+            let mut link_text = String::new();
+            let mut link: Option<Arc<str>> = None;
             for _ in 0..self.size.cols {
                 let mut cell = RawCell::default();
                 check(unsafe { rt_cell(vt, &mut cell) })?;
+                let uri = unsafe { cell.link.copy() };
+                if uri != link_text {
+                    link_text = uri;
+                    link = crate::links::destination(&link_text).map(|uri| Arc::<str>::from(uri));
+                }
                 cells.push(Cell {
                     text: unsafe { cell.text.copy() },
                     fg: cell.fg,
@@ -562,12 +572,68 @@ impl Vt {
                     italic: cell.italic,
                     underline: cell.underline,
                     strike: cell.strike,
+                    link: link.clone(),
                 });
             }
+            detect_links(&mut cells);
             *line = Arc::new(cells);
         }
         Ok(())
     }
+}
+
+/// Assigns the detected text links to the cells of one row.
+///
+/// A cell with an OSC 8 destination keeps that destination. The text of
+/// one row is scanned once, and only the rows with a link pay for the
+/// column map.
+fn detect_links(cells: &mut [Cell]) {
+    let text: String = cells.iter().map(|cell| cell.text.as_str()).collect();
+    let detected = crate::links::detect(&text);
+    if detected.is_empty() {
+        return;
+    }
+    // The column of every character of the row. The detected links use
+    // byte offsets, so the offsets are counted in characters first.
+    let mut columns = Vec::with_capacity(text.chars().count());
+    for (index, cell) in cells.iter().enumerate() {
+        for _ in 0..cell.text.chars().count() {
+            columns.push(index);
+        }
+    }
+    for link in detected {
+        let Some(start) = char_index(&text, link.start) else {
+            continue;
+        };
+        let Some(end) = char_index(&text, link.end) else {
+            continue;
+        };
+        // The end offset is exclusive, so the last character of the link
+        // is the one before it.
+        let Some(&first) = columns.get(start) else {
+            continue;
+        };
+        let Some(&last) = columns.get(end.saturating_sub(1)) else {
+            continue;
+        };
+        if last < first {
+            continue;
+        }
+        let shared: Arc<str> = Arc::from(link.uri.as_str());
+        for cell in &mut cells[first..=last] {
+            if cell.link.is_none() {
+                cell.link = Some(shared.clone());
+            }
+        }
+    }
+}
+
+/// Returns the index of the character at a byte offset.
+///
+/// The offset must sit on a character boundary. None means that the
+/// offset is not a boundary of the text.
+fn char_index(text: &str, byte: usize) -> Option<usize> {
+    text.get(..byte).map(|prefix| prefix.chars().count())
 }
 
 impl Drop for Vt {

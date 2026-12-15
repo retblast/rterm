@@ -192,6 +192,34 @@ is a test defect, not a product defect. The product group close already
 removes every shell in the group, and the harness proves that with the
 group close check.
 
+## Links and drops
+
+The B11 change has no build or native evidence yet. The code review covers
+the OSC 8 destination read, the plain text detection, the scheme rules,
+the shell quoting, the drop path and the confirmation panel.
+
+The planned gate is rustfmt, strict Clippy with denied warnings, the
+workspace tests, the path-based flake checks, the package build, and the
+native smoke run.
+
+The added tests cover the allowed schemes, the refused schemes, a
+malformed destination, a detected text link, the trailing punctuation of
+a link, the literal quoting of a path, a quote inside a path, the
+refusal of a drop in a remote session, the danger check, and the
+control character preview. The core test writes an OSC 8 sequence and
+reads the destination of the cells. These tests have not run yet.
+
+The open questions are the desktop opener, which the package now finds
+through `xdg-utils`, and the native pointer path, which the smoke run
+does not cover yet.
+
+The OSC 8 read costs one viewport grid lookup per cell of a row that
+holds a hyperlink. A row without a hyperlink skips the lookup through
+the row flag. The lookup uses the fast viewport path of the pinned
+Ghostty library, but a row that covers the whole screen with one link
+still pays one lookup per cell. The native run does not measure this
+yet.
+
 ## Screenshots
 
 | State | Native evidence |

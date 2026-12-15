@@ -41,6 +41,43 @@ fn fragmented_graphemes_attributes_and_replies() {
 }
 
 #[test]
+fn hyperlinks_and_text_links_are_read_from_the_row() {
+    // The wide terminal keeps the test text on one row.
+    let mut vt = Vt::new(Size::new(48, 6, 1, 1)).unwrap();
+    let mut frame = Snapshot::default();
+    // An OSC 8 link with an allowed destination.
+    vt.write(b"\x1b]8;;https://example.com/a\x1b\\link\x1b]8;;\x1b\\ out")
+        .unwrap();
+    vt.update(&mut frame).unwrap();
+    assert_eq!(
+        frame.lines[0][0].link.as_deref(),
+        Some("https://example.com/a")
+    );
+    assert_eq!(
+        frame.lines[0][3].link.as_deref(),
+        Some("https://example.com/a")
+    );
+    assert_eq!(frame.lines[0][4].link, None);
+    // A destination with a refused scheme is not a link.
+    vt.write(b"\r\n\x1b]8;;file:///etc/passwd\x1b\\bad\x1b]8;;\x1b\\")
+        .unwrap();
+    vt.update(&mut frame).unwrap();
+    assert_eq!(frame.lines[1][0].link, None);
+    // A row that does not change keeps its link.
+    assert_eq!(
+        frame.lines[0][0].link.as_deref(),
+        Some("https://example.com/a")
+    );
+    // A plain text link is detected in the row.
+    vt.write(b"\r\nplain https://example.com/x text").unwrap();
+    vt.update(&mut frame).unwrap();
+    let row = &frame.lines[2];
+    assert_eq!(row[6].link.as_deref(), Some("https://example.com/x"));
+    assert_eq!(row[26].link.as_deref(), Some("https://example.com/x"));
+    assert_eq!(row[27].link, None);
+}
+
+#[test]
 fn modes_and_resize() {
     let mut vt = terminal();
     assert_eq!(vt.key("up", "", 0).unwrap(), b"\x1b[A");

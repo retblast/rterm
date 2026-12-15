@@ -3,6 +3,7 @@ pub mod core;
 pub mod fonts;
 pub mod launch;
 pub mod layout;
+pub mod links;
 pub mod notify;
 pub mod pane;
 pub mod settings;
