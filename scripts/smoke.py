@@ -47,6 +47,7 @@ flood() { bash --noprofile --norc -c 'echo $$ > "$HOME/writer"; exec yes streami
 afterload() { touch "$HOME/afterload"; }
 resumed() { touch "$HOME/resumed"; }
 peer() { echo "$$" > "$HOME/peer"; }
+closing() { echo "$$" > "$HOME/closing"; }
 original() { echo "$$" > "$HOME/original"; }
 cliptext() { printf '\e[2J\e[Hcopied\n'; }
 copied() { touch "$HOME/pasted"; }
@@ -1351,6 +1352,13 @@ def notebook(home, pointer):
     capture("drag")
     shortcut("e")
     capture("rows")
+    # The rows split creates a new branch and focuses it. That pane owns
+    # the busy session that the close prompt stops, so record its shell.
+    enter("closing")
+    wait_for((home / "closing").is_file, "closing shell")
+    closing_pid = int((home / "closing").read_text())
+    peer_pid = int((home / "peer").read_text())
+    assert closing_pid != peer_pid
     enter("flood")
     writer = home / "writer"
     wait_for(lambda: writer.is_file() and writer.stat().st_size, "output writer")
@@ -1368,8 +1376,11 @@ def notebook(home, pointer):
     capture("busy-split")
     key("-k", "Down", "-k", "Return")
     wait_for(lambda: not Path(f"/proc/{second}").exists(), "writer exit")
-    child_pid = int((home / "peer").read_text())
-    wait_for(lambda: not Path(f"/proc/{child_pid}").exists(), "peer exit")
+    wait_for(
+        lambda: not Path(f"/proc/{closing_pid}").exists(), "closing shell exit"
+    )
+    # The other split keeps its own shell.
+    assert Path(f"/proc/{peer_pid}").exists(), "Closing a pane stopped a peer pane"
     key("-k", "F6")
     key("-k", "Return")
     shells(3)
