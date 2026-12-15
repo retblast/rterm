@@ -395,25 +395,163 @@ fn directory_changes_follow_the_shell() {
 }
 
 #[test]
+fn history_rows_keep_soft_wrap_flags() {
+    let mut vt = Vt::new(Size::new(80, 8, 1, 1)).unwrap();
+    vt.write(
+        b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaNEEDLE\n",
+    )
+    .unwrap();
+    let mut frame = Snapshot::default();
+    vt.update(&mut frame).unwrap();
+    let mut buf = Vec::new();
+    let rows = vt.history_rows(0, 2, &mut buf).unwrap();
+    assert_eq!(rows.len(), 3);
+    assert!(rows[0].wrapped);
+    assert!(!rows[1].wrapped);
+    assert_eq!(rows[0].text, format!("{}NE", "a".repeat(78)));
+    assert_eq!(rows[1].text, "EDLE");
+    assert_eq!(rows[2].text, "");
+}
+
+#[test]
 fn search_reveals_older_rows_and_wraps() {
     let session = shell(
         "echo '界MATCH match'; for ((i=0;i<1400;++i)); do echo $i; done; echo 'last match'; read -r x",
     );
     wait(&session, |s| text(s).contains("last match"));
-    session.search("Match".into());
+    let options = SearchOptions::default();
+    session.search("Match".into(), options, SearchDirection::Previous);
     wait(&session, |s| {
         s.hit.is_some_and(|(_, start, end)| (start, end) == (5, 9))
     });
-    session.search("Match".into());
+    session.search("Match".into(), options, SearchDirection::Previous);
     wait(&session, |s| s.hit == Some((0, 8, 12)));
-    session.search("Match".into());
+    session.search("Match".into(), options, SearchDirection::Previous);
     wait(&session, |s| s.hit == Some((0, 2, 6)));
-    session.search("Match".into());
+    session.search("Match".into(), options, SearchDirection::Previous);
     wait(&session, |s| {
         s.hit.is_some_and(|(_, start, end)| (start, end) == (5, 9))
     });
-    session.search(String::new());
-    wait(&session, |s| s.hit.is_none());
+    session.search(String::new(), options, SearchDirection::Previous);
+    wait(&session, |s| s.hit.is_none() && s.hits.is_empty());
+}
+
+/// Concatenates the highlighted cells. A logical match that crosses a
+/// soft wrap spans one hit per physical row.
+fn hit_text(frame: &Snapshot) -> String {
+    frame
+        .hits
+        .iter()
+        .map(|&(row, start, end)| {
+            frame
+                .lines
+                .get(row)
+                .and_then(|line| line.get(start..=end))
+                .map(|cells| {
+                    cells
+                        .iter()
+                        .map(|cell| cell.text.as_str())
+                        .collect::<String>()
+                })
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
+#[test]
+fn search_maps_wrapped_unicode_matches_to_physical_rows() {
+    // 78 characters put the marker across the wrap at 80 columns.
+    let session = shell("printf 'a%.0s' {1..78}; printf 'NEEDLE\\n'; read -r x");
+    // The grid holds the marker across two rows, so the joined text is
+    // the only place where the whole word appears.
+    wait(&session, |s| text(s).replace('\n', "").contains("NEEDLE"));
+    let options = SearchOptions::default();
+    session.search("NEEDLE".into(), options, SearchDirection::Previous);
+    let frame = wait(&session, |s| !s.searching && !s.hits.is_empty());
+    assert_eq!(hit_text(&frame), "NEEDLE");
+    assert_eq!(frame.hits.len(), 2, "{:?}", frame.hits);
+
+    // Reflow with a narrower grid must keep the same logical match.
+    session.resize(40, 8);
+    wait(&session, |s| {
+        s.lines.first().is_some_and(|row| row.len() == 40)
+    });
+    let frame = wait(&session, |s| !s.searching && !s.hits.is_empty());
+    assert_eq!(hit_text(&frame), "NEEDLE");
+    assert!(frame.hits.len() >= 2, "{:?}", frame.hits);
+}
+
+#[test]
+fn search_reports_invalid_expressions_without_moving_the_viewport() {
+    let session = shell("echo 'literal ( text'; read -r x");
+    wait(&session, |s| text(s).contains("literal"));
+    let regex = SearchOptions {
+        case_sensitive: false,
+        regex: true,
+    };
+    session.search("(unclosed".into(), regex, SearchDirection::Previous);
+    let failed = wait(&session, |s| s.search_error.is_some());
+    assert!(failed.hit.is_none() && failed.hits.is_empty());
+
+    // The same text stays searchable as a literal pattern.
+    let literal = SearchOptions::default();
+    session.search("literal ( text".into(), literal, SearchDirection::Previous);
+    let found = wait(&session, |s| s.search_error.is_none() && s.hit.is_some());
+    assert_eq!(hit_text(&found), "literal ( text");
+}
+
+#[test]
+fn search_drops_matches_that_pruning_removed() {
+    let mut command = Command::new("bash");
+    command
+        .args([
+            "--noprofile",
+            "--norc",
+            "-c",
+            "echo old-marker; for ((i=0;i<400;++i)); do echo line-$i; done; \
+             echo new-marker; read -r x",
+        ])
+        .env_remove("BASH_ENV");
+    let options = SessionOptions {
+        scrollback_lines: 64,
+        scrollback_bytes: 1024 * 1024,
+        ..Default::default()
+    };
+    let session = Session::spawn_command_with(command, 80, 8, &options).unwrap();
+    wait(&session, |s| text(s).contains("new-marker"));
+
+    let search = SearchOptions::default();
+    session.search("old-marker".into(), search, SearchDirection::Previous);
+    let frame = wait(&session, |s| !s.searching);
+    assert!(frame.hits.is_empty(), "{:?}", frame.hits);
+
+    session.search("new-marker".into(), search, SearchDirection::Previous);
+    let frame = wait(&session, |s| !s.searching && !s.hits.is_empty());
+    assert_eq!(hit_text(&frame), "new-marker");
+}
+
+#[test]
+fn search_reaches_an_old_marker_in_a_large_history() {
+    let session = shell(
+        "echo top-needle; for ((i=0;i<9000;++i)); do echo line-$i; done; \
+         echo bottom-needle; read -r x",
+    );
+    wait(&session, |s| text(s).contains("bottom-needle"));
+    let options = SearchOptions::default();
+    session.search("top-needle".into(), options, SearchDirection::Previous);
+    let frame = wait(&session, |s| !s.searching && !s.hits.is_empty());
+    assert_eq!(hit_text(&frame), "top-needle");
+}
+
+#[test]
+fn export_returns_logical_lines_without_trailing_blank_rows() {
+    let session = shell("printf 'first-line\\nsecond'; read -r x");
+    wait(&session, |s| text(s).contains("second"));
+    let text = session.export_scrollback().recv_blocking().unwrap();
+    let text = text.expect("scrollback");
+    assert!(text.contains("first-line\nsecond"), "{text:?}");
+    assert!(text.ends_with('\n'));
+    assert!(!text.ends_with("\n\n"), "{text:?}");
 }
 
 #[test]
@@ -422,7 +560,8 @@ fn exited_session_keeps_searchable_output_until_close() {
     let last = wait(&session, |s| s.exited);
     assert!(last.cursor.is_none());
     assert!(text(&last).contains("end"));
-    session.search("start".into());
+    let options = SearchOptions::default();
+    session.search("start".into(), options, SearchDirection::Previous);
     let first = wait(&session, |s| s.hit.is_some());
     assert!(text(&first).contains("start"));
     session.scroll(0);

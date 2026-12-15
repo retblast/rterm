@@ -216,7 +216,7 @@ response at once. Additional notices are skipped while all four are busy.
 | Move focus left, right, up or down | Ctrl+Shift+Arrow |
 | Zoom or restore the focused pane | Ctrl+Shift+Z |
 | Copy or paste | Ctrl+Shift+C or Ctrl+Shift+V |
-| Search backward in scrollback | Ctrl+Shift+F, then Enter to repeat |
+| Search the scrollback | Ctrl+Shift+F, then Enter for an older result |
 | Scroll one page | Shift+Page Up or Shift+Page Down |
 | Larger, smaller or default text | Ctrl++ or Ctrl+- or Ctrl+0 |
 | Focus the toolbar | F6 or Ctrl+Shift+F6 |
@@ -273,8 +273,42 @@ replacement shell.
 The terminal asks for confirmation if it sees another foreground process
 group. This check cannot identify every shell builtin or background job.
 When a shell exits, the final screen and history remain available until
-you close the tab. Search ignores case and works within a physical row.
-It does not match a string that spans a line wrap.
+you close the tab.
+
+## Search and export
+
+Ctrl+Shift+F opens the find panel for the focused pane. The panel keeps
+the query and the match modes while it stays open. Closing the panel
+clears the highlight.
+
+The search reads logical lines. A match that spans a soft wrap is
+highlighted on every physical row that holds part of it. Wide
+characters and combining marks keep their cell positions.
+
+| Action | Input |
+| --- | --- |
+| Search the scrollback | Ctrl+Shift+F |
+| Select an older result | Enter or Up in the find panel |
+| Select a newer result | Shift+Enter or Down in the find panel |
+| Match upper and lower case as different | The `Aa` button |
+| Treat the query as a regular expression | The `.*` button |
+| Export the scrollback | `Export scrollback` in the menu |
+
+Typing in the find panel starts a new scan. The scan runs on the
+session worker in bounded chunks, so the grid keeps drawing while a
+large history is read. A new query replaces the running scan. A query
+that is not a valid regular expression reports the error under the
+field and leaves the previous result untouched.
+
+The export writes the retained history and the visible screen to a
+private temporary file. It then opens that file with the command in
+`VISUAL`, or with the command in `EDITOR` when `VISUAL` is unset. The
+command line is split into literal arguments. No shell runs it, so
+quotes and spaces stay inside the argument they belong to. The file is
+owner-only, and rterm removes it after the editor command exits. Use an
+editor that does not detach from its parent, such as `code --wait` or
+`vim`, so the file stays until you finish reading it. The export holds
+logical lines without soft wraps and keeps one final newline.
 
 ## Development
 

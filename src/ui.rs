@@ -126,6 +126,9 @@ pub struct Workspace {
     choice: usize,
     scroll: ScrollHandle,
     query: String,
+    /// Search modes chosen in the find popup.
+    search_case: bool,
+    search_regex: bool,
     motion: Motion,
     high_contrast: bool,
     reduce_transparency: bool,
@@ -308,6 +311,8 @@ fn workspace_with_settings_and_start(
         choice: 0,
         scroll: ScrollHandle::new(),
         query: String::new(),
+        search_case: false,
+        search_regex: false,
         motion: Motion::with_reduced(settings.reduce_motion),
         high_contrast: settings.high_contrast,
         reduce_transparency: settings.reduce_transparency,
@@ -838,6 +843,7 @@ impl Workspace {
                 pane.frame()
                     .map(|f| (f.command.status, f.command.exit_code, f.command.seq)),
                 pane.cwd(),
+                pane.search_error(),
             )
         };
         let mut last = get_metadata(pane.read(cx));

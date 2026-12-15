@@ -8,6 +8,7 @@ mod vt;
 
 pub use command::{CommandEvent, CommandEventKind, CommandState, CommandStatus, duration_text};
 pub use history::Direction;
+pub use search::{SearchDirection, SearchOptions};
 /// Inclusive start row, start column, end row and end column in the viewport.
 pub type OutputSelection = (usize, usize, usize, usize);
 
@@ -63,6 +64,13 @@ pub struct Snapshot {
     pub cwd: Option<PathBuf>,
     /// Viewport row, start column and inclusive end column.
     pub hit: Option<(usize, usize, usize)>,
+    /// Every visible row of the selected logical match. A match that spans
+    /// a soft wrap has one entry per physical row.
+    pub hits: Vec<(usize, usize, usize)>,
+    /// A rejected search pattern, shown next to the search field.
+    pub search_error: Option<String>,
+    /// True while a search scan is still reading history.
+    pub searching: bool,
     pub exited: bool,
     pub busy: bool,
     pub foreground: Option<Process>,
@@ -189,7 +197,7 @@ enum Input {
     Paste(Vec<u8>),
     Resize(Size),
     Scroll(i32),
-    Search(String),
+    Search(SearchRequest),
     Key(String, String, u8),
     Focus(bool),
     Mouse(u16, u16, u8, u8),
@@ -200,6 +208,16 @@ enum Input {
     SelectOutput(async_channel::Sender<Option<OutputSelection>>),
     /// Move the viewport to the previous or next prompt.
     JumpPrompt(Direction),
+    /// Ask the worker for the complete scrollback as logical lines.
+    ExportScrollback(async_channel::Sender<Option<String>>),
+}
+
+/// One search request. The worker compiles the pattern and scans in
+/// bounded chunks, so a new request can replace an unfinished one.
+struct SearchRequest {
+    query: String,
+    options: SearchOptions,
+    direction: SearchDirection,
 }
 
 impl Input {
@@ -207,7 +225,7 @@ impl Input {
         match self {
             Self::Bytes(bytes) | Self::Paste(bytes) => bytes.len(),
             Self::Key(name, text, _) => name.len() + text.len(),
-            Self::Search(query) => query.len(),
+            Self::Search(request) => request.query.len(),
             _ => 0,
         }
     }
@@ -382,9 +400,24 @@ impl Session {
         self.enqueue(Input::Scroll(delta));
     }
 
-    /// Search backward by physical row. Repeat to wrap. Empty clears the hit.
-    pub fn search(&self, query: String) {
-        self.enqueue(Input::Search(query));
+    /// Starts or continues a search. A changed query or mode starts a new
+    /// scan. The same query walks to the next result. An empty query
+    /// clears the highlight.
+    pub fn search(&self, query: String, options: SearchOptions, direction: SearchDirection) {
+        self.enqueue(Input::Search(SearchRequest {
+            query,
+            options,
+            direction,
+        }));
+    }
+
+    /// Request the complete scrollback as logical lines. The worker owns
+    /// the terminal, so it answers on the returned channel. None means the
+    /// formatter failed.
+    pub fn export_scrollback(&self) -> async_channel::Receiver<Option<String>> {
+        let (reply, receiver) = async_channel::bounded(1);
+        self.enqueue(Input::ExportScrollback(reply));
+        receiver
     }
 
     /// Request the text of the last command output. The worker owns the
@@ -506,23 +539,35 @@ impl Worker {
             match input {
                 Input::Resize(size) => {
                     if self.size != size {
-                        self.search.clear();
                         vt.resize(size)?;
                         if let Some(pty) = pty {
                             pty.resize(size)?;
                         }
                         self.size = size;
+                        // Reflow moves both rows and byte offsets. Rebuild
+                        // the results against the new grid.
+                        if self.search.after_resize(vt).is_err() {
+                            self.search.fail(vt, "Could not read the scrollback.");
+                        }
                         dirty = true;
                     }
                 }
                 Input::Scroll(delta) => {
-                    self.search.clear();
                     vt.scroll(delta);
                     dirty = true;
                 }
-                Input::Search(query) => {
-                    self.search.start(query, vt)?;
+                Input::Search(request) => {
+                    let result =
+                        self.search
+                            .start(request.query, request.options, request.direction, vt);
+                    if result.is_err() {
+                        self.search.fail(vt, "Could not read the scrollback.");
+                    }
                     dirty = true;
+                }
+                Input::ExportScrollback(reply) => {
+                    let text = self.scrollback_text(vt);
+                    let _ = reply.try_send(text);
                 }
                 Input::CopyOutput(reply) => {
                     // A formatter error (e.g. an oversized range) must not
@@ -553,7 +598,7 @@ impl Worker {
                         _ => unreachable!(),
                     };
                     if !bytes.is_empty() {
-                        self.search.clear();
+                        self.search.clear(vt);
                         self.pending.extend(bytes);
                         // Corroboration only. The byte still goes to the
                         // foreground application unchanged.
@@ -569,6 +614,18 @@ impl Worker {
         Ok(dirty)
     }
 
+    /// Formats the complete scrollback for an explicit export. Trailing
+    /// blank rows are dropped, and one final newline is kept.
+    fn scrollback_text(&mut self, vt: &mut Vt) -> Option<String> {
+        let mut buffer = Vec::new();
+        let text = vt.scrollback(&mut buffer).ok()?;
+        let mut text = text.trim_end_matches(['\n', '\r']).to_owned();
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        Some(text)
+    }
+
     // Reap the child before publishing the exit. Keep only the VT and
     // the wake pipe until the last handle to the pane goes away.
     fn finalize(&mut self, mut vt: Vt) -> io::Result<()> {
@@ -579,10 +636,14 @@ impl Worker {
         let mut buf = [0; 8192];
         loop {
             while self.search.active() {
-                self.search.step(&mut vt, self.size)?;
+                if self.search.step(&mut vt).is_err() {
+                    self.search.fail(&mut vt, "Could not read the scrollback.");
+                }
             }
             vt.update(&mut self.frame)?;
-            self.search.annotate(&vt, &mut self.frame)?;
+            if self.search.annotate(&mut vt, &mut self.frame).is_err() {
+                self.search.fail(&mut vt, "Could not read the scrollback.");
+            }
             self.frame.cursor = None;
             self.publish();
             loop {
@@ -608,9 +669,8 @@ impl Worker {
         loop {
             dirty |= self.input(&mut vt, Some(&pty))?;
             if self.search.active() {
-                if self.search.step(&mut vt, self.size).is_err() {
-                    self.frame.error = Some("Cannot read scrollback".into());
-                    self.search.clear();
+                if self.search.step(&mut vt).is_err() {
+                    self.search.fail(&mut vt, "Could not read the scrollback.");
                 }
                 dirty |= !self.search.active();
             }
@@ -632,7 +692,9 @@ impl Worker {
             }
             if dirty && now >= next_frame {
                 vt.update(&mut self.frame)?;
-                self.search.annotate(&vt, &mut self.frame)?;
+                if self.search.annotate(&mut vt, &mut self.frame).is_err() {
+                    self.search.fail(&mut vt, "Could not read the scrollback.");
+                }
                 let busy = pty.busy();
                 if busy != self.frame.busy {
                     self.frame.foreground = pty.foreground();

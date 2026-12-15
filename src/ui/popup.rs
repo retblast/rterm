@@ -12,7 +12,7 @@ use super::{
     },
 };
 use crate::{
-    core::Direction,
+    core::{Direction, SearchDirection, SearchOptions},
     launch::LaunchTarget,
     pane::Pane,
     settings::{
@@ -65,6 +65,9 @@ pub(super) enum Command {
     Paste,
     CopyOutput,
     SelectOutput,
+    ExportScrollback,
+    ToggleSearchCase,
+    ToggleSearchRegex,
     Prompt(Direction),
     Notify,
     Zoom(i32),
@@ -293,8 +296,30 @@ impl Workspace {
 
     fn clear_query(&mut self, cx: &mut Context<Self>) {
         self.query.clear();
+        self.search_case = false;
+        self.search_regex = false;
+        let options = self.search_options();
+        self.current().update(cx, |pane, cx| {
+            pane.search(String::new(), options, SearchDirection::Previous, cx)
+        });
+    }
+
+    /// Current search modes chosen in the find popup.
+    fn search_options(&self) -> SearchOptions {
+        SearchOptions {
+            case_sensitive: self.search_case,
+            regex: self.search_regex,
+        }
+    }
+
+    /// Sends the typed query to the focused pane. A new query starts a
+    /// scan; the same query walks to the next result.
+    fn run_search(&mut self, direction: SearchDirection, cx: &mut Context<Self>) {
+        let query = self.query.clone();
+        let options = self.search_options();
         self.current()
-            .update(cx, |pane, cx| pane.search(String::new(), cx));
+            .update(cx, |pane, cx| pane.search(query, options, direction, cx));
+        cx.notify();
     }
 
     fn target_candidates(&self) -> Vec<LaunchTarget> {
@@ -427,11 +452,10 @@ impl Workspace {
             self.show(Popup::Prefix(pane), window, cx);
             return;
         }
-        if popup == Some(Popup::Search) {
-            self.clear_query(cx);
-        }
-        if popup != Some(Popup::Preferences)
-            || !matches!(
+        // Both search mode chips keep the find popup open. Every other
+        // command closes it and clears the query.
+        let keep = match popup {
+            Some(Popup::Preferences) => matches!(
                 command,
                 Toggle(_)
                     | Zoom(_)
@@ -441,8 +465,14 @@ impl Workspace {
                     | Palette(_)
                     | Notice(_)
                     | ResetShortcuts
-            )
-        {
+            ),
+            Some(Popup::Search) => matches!(command, ToggleSearchCase | ToggleSearchRegex),
+            _ => false,
+        };
+        if popup == Some(Popup::Search) && !keep {
+            self.clear_query(cx);
+        }
+        if !keep {
             self.popup = None;
         }
         match command {
@@ -545,6 +575,17 @@ impl Workspace {
             Paste => self.current().update(cx, |pane, cx| pane.paste(cx)),
             CopyOutput => self.current().update(cx, |pane, cx| pane.copy_output(cx)),
             SelectOutput => self.current().update(cx, |pane, cx| pane.select_output(cx)),
+            ExportScrollback => self
+                .current()
+                .update(cx, |pane, cx| pane.export_scrollback(cx)),
+            ToggleSearchCase => {
+                self.search_case = !self.search_case;
+                self.run_search(SearchDirection::Previous, cx);
+            }
+            ToggleSearchRegex => {
+                self.search_regex = !self.search_regex;
+                self.run_search(SearchDirection::Previous, cx);
+            }
             Prompt(direction) => self
                 .current()
                 .update(cx, |pane, cx| pane.jump_prompt(direction, cx)),
@@ -703,6 +744,12 @@ impl Workspace {
                         "Find",
                         shortcut(&bindings.search),
                         Icon::Search,
+                    ),
+                    row(
+                        ExportScrollback,
+                        "Export scrollback",
+                        String::new(),
+                        Icon::Copy,
                     ),
                     row(
                         Show(Popup::Preferences),
@@ -1092,7 +1139,19 @@ impl Workspace {
             cx.notify();
         } else if popup == Popup::Search {
             match name {
-                "enter" => (),
+                "enter" | "up" => {
+                    let direction = if key.modifiers.shift {
+                        SearchDirection::Next
+                    } else {
+                        SearchDirection::Previous
+                    };
+                    self.run_search(direction, cx);
+                    return;
+                }
+                "down" => {
+                    self.run_search(SearchDirection::Next, cx);
+                    return;
+                }
                 "backspace" => {
                     self.query.pop();
                 }
@@ -1109,8 +1168,7 @@ impl Workspace {
                 }
                 _ => return,
             }
-            let query = self.query.clone();
-            self.current().update(cx, |pane, cx| pane.search(query, cx));
+            self.run_search(SearchDirection::Previous, cx);
             cx.notify();
         } else {
             let rows = self.rows(popup, cx);
@@ -1284,6 +1342,57 @@ impl Workspace {
                     ))
                     .child(div().w(px(1.)).h(px(15.)).bg(rgb(0x344351))),
             );
+            if popup == Popup::Search {
+                if let Some(error) = self.current().read(cx).search_error() {
+                    panel = panel.child(
+                        div()
+                            .px(px(10.))
+                            .pt(px(5.))
+                            .text_size(px(11.))
+                            .text_color(rgb(0x8b1e2d))
+                            .child(error),
+                    );
+                }
+                let mode = |active: bool, label: &'static str| {
+                    div()
+                        .px(px(7.))
+                        .h(px(22.))
+                        .flex()
+                        .items_center()
+                        .rounded(px(7.))
+                        .text_size(px(11.))
+                        .bg(rgb(if active { 0x254864 } else { 0xffffff }))
+                        .text_color(rgb(if active { 0xffffff } else { 0x0b1720 }))
+                        .child(label)
+                };
+                panel = panel.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .px(px(4.))
+                        .pt(px(6.))
+                        .child(self.button(
+                            Command::ToggleSearchCase,
+                            "Match case",
+                            mode(self.search_case, "Aa"),
+                            cx,
+                        ))
+                        .child(self.button(
+                            Command::ToggleSearchRegex,
+                            "Regular expression",
+                            mode(self.search_regex, ".*"),
+                            cx,
+                        ))
+                        .child(
+                            div()
+                                .ml_auto()
+                                .text_size(px(10.))
+                                .text_color(rgb(0x344351))
+                                .child("Enter older · Shift+Enter newer"),
+                        ),
+                );
+            }
         } else {
             let confirm = matches!(popup, Popup::Confirm(_));
             if confirm {

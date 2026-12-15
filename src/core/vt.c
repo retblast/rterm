@@ -323,11 +323,13 @@ size_t rt_mouse(Vt *vt, uint16_t x, uint16_t y, uint8_t button, uint8_t action,
 }
 
 // Plain text of a screen rectangle. The start column lets a caller skip a
-// prompt or echoed input that shares the first row. Search uses column 0.
-// The two selection references and formatter borrow the terminal only for
-// the duration of this call.
+// prompt or echoed input that shares the first row. Search uses column 0
+// and keeps trailing cells, because a soft wrap continues them. The trim
+// flag keeps physical rows; unwrap joins soft wraps for export. The two
+// selection references and formatter borrow the terminal only for the
+// duration of this call.
 size_t rt_history_from(Vt *vt, uint16_t first_x, uint32_t first, uint16_t last_x, uint32_t last,
-                       uint8_t *buf, size_t cap) {
+                       uint8_t *buf, size_t cap, bool trim, bool unwrap) {
 	GhosttySelection sel = GHOSTTY_INIT_SIZED(GhosttySelection);
 	sel.start.size = sel.end.size = sizeof(GhosttyGridRef);
 	GhosttyPoint start = {.tag = GHOSTTY_POINT_TAG_SCREEN, .value.coordinate = {first_x, first}};
@@ -336,7 +338,8 @@ size_t rt_history_from(Vt *vt, uint16_t first_x, uint32_t first, uint16_t last_x
 	    ghostty_terminal_grid_ref(vt->term, end, &sel.end)) return SIZE_MAX;
 	GhosttyFormatterTerminalOptions options = GHOSTTY_INIT_SIZED(GhosttyFormatterTerminalOptions);
 	options.emit = GHOSTTY_FORMATTER_FORMAT_PLAIN;
-	options.trim = true;
+	options.trim = trim;
+	options.unwrap = unwrap;
 	options.selection = &sel;
 	GhosttyFormatter fmt;
 	if (ghostty_formatter_terminal_new(NULL, &fmt, vt->term, options)) return SIZE_MAX;
@@ -351,6 +354,29 @@ bool rt_position(Vt *vt, size_t *total, size_t *offset) {
 	CHECK(ghostty_terminal_get(vt->term, GHOSTTY_TERMINAL_DATA_SCROLLBAR, &bar));
 	*total = bar.total;
 	*offset = bar.offset;
+	return true;
+}
+
+// Mark the physical rows that continue into the next row. The search uses
+// these flags to join soft-wrapped rows without losing their cell mapping.
+bool rt_wrap_flags(Vt *vt, uint32_t first, uint32_t last, uint8_t *out) {
+	for (uint32_t y = first; y <= last; y++) {
+		GhosttyPoint point = {.tag = GHOSTTY_POINT_TAG_SCREEN, .value.coordinate = {0, y}};
+		GhosttyGridRef ref;
+		if (ghostty_terminal_grid_ref(vt->term, point, &ref) != GHOSTTY_SUCCESS) {
+			out[y - first] = 0;
+			continue;
+		}
+		GhosttyRow row;
+		if (ghostty_grid_ref_row(&ref, &row) != GHOSTTY_SUCCESS) {
+			out[y - first] = 0;
+			continue;
+		}
+		bool wrapped = false;
+		if (ghostty_row_get(row, GHOSTTY_ROW_DATA_WRAP, &wrapped) != GHOSTTY_SUCCESS)
+			wrapped = false;
+		out[y - first] = wrapped;
+	}
 	return true;
 }
 

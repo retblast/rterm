@@ -158,6 +158,40 @@ tests, the path-based flake checks, and the package build. One earlier full
 test run reached a timing-sensitive settings test with a stale expected
 font size. Five focused reruns and the final full run passed that test.
 
+## Search and export
+
+The B10 gate passed rustfmt, strict Clippy with denied warnings, 225
+library tests, 7 CLI tests, the path-based flake checks, and the package
+build. The added tests cover an invalid expression, a pruned history, a
+match that spans a soft wrap with wide characters, a match after a resize,
+a large history, the logical-line export, the literal editor arguments,
+and the owner-only temporary file.
+
+The native smoke run searched a 100000 line history in the live
+application. The run typed `98432`, and the capture showed the matched
+row highlighted in the grid. The run then stopped at a later check.
+
+That later check was a stale harness expectation. `Ctrl+Shift+D` and
+`Ctrl+Shift+E` each create a new split branch, as documented in the
+usage guide. The harness ran its peer marker in the second pane, created
+a third pane, and then asserted that the second pane stopped when the
+third pane closed. The product stopped the third pane, which is correct.
+The same run failed at the previous commit `24cc808`, so the failure
+predates B10. The harness now records the shell of the pane it closes,
+asserts that this shell stops, and asserts that the peer pane keeps its
+own shell.
+
+## Harness defect
+
+The split group phase of the harness still uses fixed tab strip
+coordinates from the earlier single pair layout. It fails after the
+close check above. The current strip holds two groups, one inactive with
+two panes and one active with one pane. The harness must read the pane
+button positions from the strip instead of using fixed coordinates. This
+is a test defect, not a product defect. The product group close already
+removes every shell in the group, and the harness proves that with the
+group close check.
+
 ## Screenshots
 
 | State | Native evidence |

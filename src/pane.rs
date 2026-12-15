@@ -2,7 +2,10 @@
 mod grid;
 mod ime;
 use crate::{
-    core::{CommandStatus, Direction, Palette, Session, SessionOptions, Snapshot},
+    core::{
+        CommandStatus, Direction, Palette, SearchDirection, SearchOptions, Session, SessionOptions,
+        Snapshot,
+    },
     launch::{
         LaunchSpec, LaunchTarget, ResolveContext, ResolvedLaunch, TargetEvidence, TargetLayer,
     },
@@ -11,6 +14,7 @@ use crate::{
 use gpui_kit::{prelude::*, *};
 use grid::{Geometry, Position, Selection};
 use std::{
+    io::{self, Write},
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -77,6 +81,8 @@ pub struct Pane {
     evidence: TargetEvidence,
     local_uid: Option<u32>,
     error: Option<String>,
+    /// Last scrollback export failure. Shown in the status strip.
+    export_error: Option<String>,
     font: Font,
     font_size: i32,
     base_font_size: i32,
@@ -266,6 +272,7 @@ impl Pane {
             evidence: initial_evidence,
             local_uid,
             error: None,
+            export_error: None,
             font: font(default_font.clone()),
             font_size: base_font_size,
             base_font_size,
@@ -385,6 +392,9 @@ impl Pane {
         self.snapshot.as_deref()
     }
     pub fn status(&self) -> String {
+        if let Some(error) = &self.export_error {
+            return error.clone();
+        }
         let Some(frame) = &self.snapshot else {
             return self.error.clone().unwrap_or_else(|| "Starting…".into());
         };
@@ -458,12 +468,57 @@ impl Pane {
             None => self.spec.inherit_for_new_tab(live_cwd),
         }
     }
-    pub fn search(&mut self, query: String, cx: &mut Context<Self>) {
+    /// Starts or continues a search in this pane. A changed query or mode
+    /// starts a new scan. The same query walks to the next result.
+    pub fn search(
+        &mut self,
+        query: String,
+        options: SearchOptions,
+        direction: SearchDirection,
+        cx: &mut Context<Self>,
+    ) {
         self.selection = None;
         if let Some(session) = &self.session {
-            session.search(query)
+            session.search(query, options, direction);
         }
         cx.notify()
+    }
+    /// Returns the rejected search pattern, if the last pattern did not
+    /// compile.
+    pub fn search_error(&self) -> Option<String> {
+        self.snapshot
+            .as_ref()
+            .and_then(|frame| frame.search_error.clone())
+    }
+    /// Exports the scrollback to a private temporary file and opens it in
+    /// the editor named by `VISUAL` or `EDITOR`. The file is removed after
+    /// the editor exits. The request is explicit; nothing is written until
+    /// this method runs.
+    pub fn export_scrollback(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = &self.session else { return };
+        let receiver = session.export_scrollback();
+        self.export_error = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let text = match receiver.recv().await {
+                Ok(Some(text)) => text,
+                Ok(None) => {
+                    let _ = this.update(cx, |pane, cx| {
+                        pane.export_error = Some("Could not read the scrollback.".into());
+                        cx.notify();
+                    });
+                    return;
+                }
+                Err(_) => return,
+            };
+            // The file write and the editor start stay off the GPUI thread.
+            let result = cx.background_spawn(async move { export_text(&text) }).await;
+            let _ = this.update(cx, |pane, cx| {
+                pane.export_error = result.err().map(|error| error.to_string());
+                cx.notify();
+            });
+        })
+        .detach();
     }
     /// Copy the output of the last command. The worker owns the terminal
     /// and answers with the text. None means the history is gone.
@@ -699,6 +754,88 @@ fn button(b: MouseButton) -> u8 {
         _ => 0,
     }
 }
+
+/// Splits an editor command into literal arguments. No shell is involved,
+/// so quotes and spaces stay in the argument they belong to.
+fn editor_argv(value: &str) -> io::Result<Vec<String>> {
+    shlex::split(value)
+        .filter(|argv| !argv.is_empty())
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "VISUAL or EDITOR is not a valid command line.",
+            )
+        })
+}
+
+/// Creates an owner-only file with a unique name under the temporary
+/// directory.
+fn private_temp_file() -> io::Result<(PathBuf, std::fs::File)> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let directory = std::env::temp_dir();
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_nanos());
+    let base = format!("rterm-scrollback-{}-{stamp}", std::process::id());
+    for attempt in 0..16 {
+        let path = directory.join(format!("{base}-{attempt}.txt"));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+        {
+            Ok(file) => return Ok((path, file)),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "Could not create a private temporary file.",
+    ))
+}
+
+/// Writes the scrollback to a private file and starts the editor. The file
+/// is removed when the editor exits, or when it cannot start.
+fn export_text(text: &str) -> io::Result<()> {
+    let editor = std::env::var("VISUAL")
+        .or_else(|_| std::env::var("EDITOR"))
+        .map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "Set VISUAL or EDITOR to export the scrollback.",
+            )
+        })?;
+    let argv = editor_argv(&editor)?;
+    let (path, mut file) = private_temp_file()?;
+    let written = file
+        .write_all(text.as_bytes())
+        .and_then(|_| file.sync_all());
+    drop(file);
+    if let Err(error) = written {
+        let _ = std::fs::remove_file(&path);
+        return Err(error);
+    }
+    match std::process::Command::new(&argv[0])
+        .args(&argv[1..])
+        .arg(&path)
+        .spawn()
+    {
+        Ok(mut child) => {
+            std::thread::spawn(move || {
+                let _ = child.wait();
+                let _ = std::fs::remove_file(&path);
+            });
+            Ok(())
+        }
+        Err(error) => {
+            let _ = std::fs::remove_file(&path);
+            Err(error)
+        }
+    }
+}
+
 impl Focusable for Pane {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
@@ -762,8 +899,39 @@ impl Render for Pane {
 
 #[cfg(test)]
 mod tests {
-    use super::{Pane, context_label_for, context_tint_for, target_evidence_for};
+    use super::{
+        Pane, context_label_for, context_tint_for, editor_argv, private_temp_file,
+        target_evidence_for,
+    };
     use crate::launch::{LaunchTarget, TargetEvidence};
+
+    #[test]
+    fn editor_commands_split_into_literal_arguments() {
+        assert_eq!(
+            editor_argv("kate --new-session").unwrap(),
+            ["kate", "--new-session"]
+        );
+        assert_eq!(
+            editor_argv("\"my editor\" --wait").unwrap(),
+            ["my editor", "--wait"]
+        );
+        assert!(editor_argv("   ").is_err());
+        assert!(editor_argv("'unterminated").is_err());
+    }
+
+    #[test]
+    fn private_export_files_are_owner_only_and_unique() {
+        use std::os::unix::fs::PermissionsExt;
+        let (first, first_file) = private_temp_file().unwrap();
+        let (second, second_file) = private_temp_file().unwrap();
+        assert_ne!(first, second);
+        let mode = first_file.metadata().unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        drop(first_file);
+        drop(second_file);
+        std::fs::remove_file(first).unwrap();
+        std::fs::remove_file(second).unwrap();
+    }
 
     #[test]
     fn pane_font_sizes_use_the_settings_limits() {

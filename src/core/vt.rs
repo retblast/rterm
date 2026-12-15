@@ -72,6 +72,7 @@ unsafe extern "C" {
     fn rt_scroll(vt: Handle, delta: i32);
     fn rt_scroll_to(vt: Handle, row: usize);
     fn rt_position(vt: Handle, total: *mut usize, offset: *mut usize) -> bool;
+    fn rt_wrap_flags(vt: Handle, first: u32, last: u32, out: *mut u8) -> bool;
     fn rt_history_from(
         vt: Handle,
         first_x: u16,
@@ -80,6 +81,8 @@ unsafe extern "C" {
         last: u32,
         buf: *mut u8,
         cap: usize,
+        trim: bool,
+        unwrap: bool,
     ) -> usize;
     fn rt_write(vt: Handle, data: *const u8, len: usize, out: *mut u8, cap: usize) -> usize;
     fn rt_update(vt: Handle, frame: *mut Frame) -> bool;
@@ -116,6 +119,18 @@ unsafe extern "C" {
 /// reference list. References follow their cell through reflow and report
 /// no value once the cell leaves the retained history.
 pub(super) type Tracked = usize;
+
+/// Largest text buffer for one search chunk or output range.
+const MAX_HISTORY_TEXT: usize = 8 * 1024 * 1024;
+/// Largest text buffer for an explicit scrollback export.
+const MAX_EXPORT_TEXT: usize = 64 * 1024 * 1024;
+
+/// One physical history row and its soft-wrap state.
+pub(super) struct HistoryRow {
+    pub text: String,
+    /// True when the next physical row continues this row.
+    pub wrapped: bool,
+}
 
 pub(super) struct Vt {
     handle: NonNull<c_void>,
@@ -280,13 +295,65 @@ impl Vt {
         Ok((total, offset))
     }
 
-    pub fn history<'a>(
+    /// Reads physical history rows and their soft-wrap flags.
+    ///
+    /// The formatter returns one row per newline. It may omit empty rows
+    /// at the end of the range, so missing rows are restored as blank
+    /// physical rows.
+    pub fn history_rows(
         &mut self,
         first: usize,
         last: usize,
-        buf: &'a mut Vec<u8>,
-    ) -> io::Result<&'a str> {
-        self.history_from(0, first, self.last_column(), last, buf)
+        buf: &mut Vec<u8>,
+    ) -> io::Result<Vec<HistoryRow>> {
+        let text = self
+            .history_range(
+                0,
+                first,
+                self.last_column(),
+                last,
+                false,
+                false,
+                MAX_HISTORY_TEXT,
+                buf,
+            )?
+            .to_owned();
+        let mut rows = text.split('\n');
+        let count = last.saturating_sub(first).saturating_add(1);
+        let mut wrapped = vec![0u8; count];
+        check(unsafe {
+            rt_wrap_flags(
+                self.handle.as_ptr(),
+                first as u32,
+                last as u32,
+                wrapped.as_mut_ptr(),
+            )
+        })?;
+        Ok((0..count)
+            .map(|index| HistoryRow {
+                text: rows.next().unwrap_or_default().to_owned(),
+                wrapped: wrapped[index] != 0,
+            })
+            .collect())
+    }
+
+    /// Formats the complete scrollback as logical plain-text lines.
+    /// Soft wraps are joined and one line ends at each explicit newline.
+    pub fn scrollback<'a>(&mut self, buf: &'a mut Vec<u8>) -> io::Result<&'a str> {
+        let (total, _) = self.position()?;
+        if total == 0 {
+            return Ok("");
+        }
+        self.history_range(
+            0,
+            0,
+            self.last_column(),
+            total - 1,
+            true,
+            true,
+            MAX_EXPORT_TEXT,
+            buf,
+        )
     }
 
     pub fn last_column(&self) -> u16 {
@@ -303,6 +370,33 @@ impl Vt {
         last: usize,
         buf: &'a mut Vec<u8>,
     ) -> io::Result<&'a str> {
+        self.history_range(
+            first_x,
+            first,
+            last_x,
+            last,
+            true,
+            false,
+            MAX_HISTORY_TEXT,
+            buf,
+        )
+    }
+
+    /// Plain text of a screen rectangle. The trim flag keeps physical rows
+    /// for search; unwrap joins soft wraps for export. `limit` bounds the
+    /// text allocation; a larger result is an error.
+    #[allow(clippy::too_many_arguments)]
+    fn history_range<'a>(
+        &mut self,
+        first_x: u16,
+        first: usize,
+        last_x: u16,
+        last: usize,
+        trim: bool,
+        unwrap: bool,
+        limit: usize,
+        buf: &'a mut Vec<u8>,
+    ) -> io::Result<&'a str> {
         loop {
             let len = unsafe {
                 rt_history_from(
@@ -313,12 +407,14 @@ impl Vt {
                     last as u32,
                     buf.as_mut_ptr(),
                     buf.len(),
+                    trim,
+                    unwrap,
                 )
             };
             if len <= buf.len() {
                 return str::from_utf8(&buf[..len]).map_err(io::Error::other);
             }
-            check(len <= 8 * 1024 * 1024)?;
+            check(len <= limit)?;
             buf.resize(len, 0);
         }
     }

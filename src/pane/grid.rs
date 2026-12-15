@@ -161,11 +161,20 @@ impl Pane {
         let width = self.geometry.width;
         let height = self.geometry.height;
         let font_size = px(self.font_size as f32);
-        let selection = self.selection.or_else(|| {
-            frame.hit.map(|(row, start, end)| {
-                Selection::new(Position { row, col: start }, Position { row, col: end })
-            })
-        });
+        // A search result can span several physical rows. The first and
+        // last rows are partial; a user selection takes precedence.
+        let hits: &[(usize, usize, usize)] = if self.selection.is_some() {
+            &[]
+        } else {
+            &frame.hits
+        };
+        let highlighted = |row: usize, col: usize| {
+            self.selection
+                .is_some_and(|selection| selection.contains(Position { row, col }))
+                || hits
+                    .iter()
+                    .any(|&(hit_row, start, end)| hit_row == row && col >= start && col <= end)
+        };
         let focused = self.focus.is_focused(w);
         let foreground = frame.theme_foreground;
         let background = frame.theme_background;
@@ -180,8 +189,7 @@ impl Pane {
                 while x < row.len().min(cols as usize) {
                     let cell = &row[x];
                     let caret = frame.cursor == Some((x, y)) && !frame.exited;
-                    let selected =
-                        selection.is_some_and(|s| s.contains(Position { row: y, col: x }));
+                    let selected = highlighted(y, x);
                     let (fg, bg) = if caret && focused && frame.cursor_style == 1 {
                         (background, cursor_color)
                     } else if selected {
@@ -194,7 +202,7 @@ impl Pane {
                     if !caret && !selected && cell.text.len() == 1 {
                         while end < row.len().min(cols as usize)
                             && frame.cursor != Some((end, y))
-                            && !selection.is_some_and(|s| s.contains(Position { row: y, col: end }))
+                            && !highlighted(y, end)
                             && same_run(cell, &row[end])
                         {
                             end += 1

@@ -59,7 +59,7 @@ The batch numbers identify work, not a requirement to serialize all tasks.
 | B07 | Implemented | `src/ui.rs`, `src/ui/notebook.rs`, `src/ui/popup.rs` | Nested splits, focus, resizing and pane zoom |
 | B08 | Implemented | `src/ui/notebook.rs`, `src/ui/{popup,tree}.rs`, `src/window.rs` | Keyboard overview, title prefixes, drag and keyboard reorder, live window transfer |
 | B09 | Implemented | Workspace tree, window and profile modules | Versioned atomic state, fresh local restore, profile and cwd fallbacks, multi-window crash recovery |
-| B10 | Planned | `src/core/{search.rs,vt.c,vt.rs}`, `src/pane.rs` | Wrapped Unicode matches, large history and export |
+| B10 | Implemented | `src/core/{search.rs,vt.c,vt.rs}`, `src/pane.rs` | Wrapped Unicode matches, large history and export |
 | B11 | Planned | `src/pane.rs`, `src/pane/grid.rs`, `src/core/vt.c` | Explicit link activation and safe drops |
 | B12 | Planned | `src/fonts.rs`, `src/pane/grid.rs` | Fixed cell geometry across font and scale changes |
 | B13 | Planned | `src/core/{vt.c,vt.rs}`, `src/pane/grid.rs` | Bounded Kitty image decoding and placement |
