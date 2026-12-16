@@ -128,6 +128,185 @@ fn scrollback_stays_anchored_and_alternate_screen_restores() {
     assert!(text(&frame).contains("seven"));
 }
 
+/// A Kitty graphics sequence that transmits one image and places it.
+///
+/// The image uses the direct medium, so the terminal never reads a file
+/// of the host. The cursor does not move after the placement.
+fn kitty_transmit(id: u32, format: u32, width: u32, height: u32, payload: &str) -> String {
+    format!("\x1b_Ga=T,t=d,f={format},s={width},v={height},i={id},c=2,r=1,C=1;{payload}\x1b\\")
+}
+
+#[test]
+fn a_direct_image_is_stored_and_placed() {
+    let mut vt = terminal();
+    let mut frame = Snapshot::default();
+    vt.write(kitty_transmit(1, 24, 1, 1, "ECAw").as_bytes())
+        .unwrap();
+    vt.update(&mut frame).unwrap();
+    assert_eq!(frame.graphics.images.len(), 1);
+    let image = &frame.graphics.images[0];
+    assert_eq!(image.id, 1);
+    assert_eq!(image.width, 1);
+    assert_eq!(image.height, 1);
+    // The stored pixels are red, green, blue and alpha.
+    assert_eq!(&image.pixels[..], &[0x10, 0x20, 0x30, 0xff][..]);
+    assert_eq!(frame.graphics.placements.len(), 1);
+    let placement = &frame.graphics.placements[0];
+    assert_eq!(placement.image_id, 1);
+    assert_eq!(placement.cols, 2);
+    assert_eq!(placement.rows, 1);
+    assert_eq!(placement.col, 0);
+    assert_eq!(placement.row, 0);
+    assert!(placement.visible);
+}
+
+#[test]
+fn a_png_image_is_decoded() {
+    let mut vt = terminal();
+    let mut frame = Snapshot::default();
+    // A two by two PNG with a red and a green pixel per row.
+    let payload = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEElEQVR4nGP4z8DwHwohFABFzAf5Zsv/OQAAAABJRU5ErkJggg==";
+    vt.write(kitty_transmit(1, 100, 2, 2, payload).as_bytes())
+        .unwrap();
+    vt.update(&mut frame).unwrap();
+    assert_eq!(frame.graphics.images.len(), 1);
+    let image = &frame.graphics.images[0];
+    assert_eq!((image.width, image.height), (2, 2));
+    assert_eq!(
+        &image.pixels[..],
+        &[
+            0xff, 0x00, 0x00, 0xff, 0x00, 0xff, 0x00, 0xff, 0xff, 0x00, 0x00, 0xff, 0x00, 0xff,
+            0x00, 0xff,
+        ][..]
+    );
+}
+
+#[test]
+fn a_malformed_image_is_refused() {
+    let mut vt = terminal();
+    let mut frame = Snapshot::default();
+    // The payload is not base64.
+    vt.write(kitty_transmit(1, 24, 1, 1, "!!!!").as_bytes())
+        .unwrap();
+    vt.update(&mut frame).unwrap();
+    assert!(frame.graphics.images.is_empty());
+    // The payload has the wrong length for the size of the image.
+    vt.write(kitty_transmit(2, 24, 1, 1, "ECAwQFBg").as_bytes())
+        .unwrap();
+    vt.update(&mut frame).unwrap();
+    assert!(frame.graphics.images.is_empty());
+    assert!(frame.graphics.placements.is_empty());
+}
+
+#[test]
+fn a_file_transfer_is_refused() {
+    let mut vt = terminal();
+    let mut frame = Snapshot::default();
+    // The file medium reads the host file system, so the terminal
+    // refuses it.
+    vt.write(b"\x1b_Ga=T,t=f,f=24,s=1,v=1,i=1,c=2,r=1;ECAw\x1b\\")
+        .unwrap();
+    vt.update(&mut frame).unwrap();
+    assert!(frame.graphics.images.is_empty());
+    assert!(frame.graphics.placements.is_empty());
+}
+
+#[test]
+fn an_oversized_transfer_is_dropped() {
+    let mut vt = terminal();
+    let mut frame = Snapshot::default();
+    let payload = "A".repeat(graphics::CHUNK_LIMIT + 1);
+    let sequence = format!("\x1b_Ga=T,t=d,f=24,s=1,v=1,i=1,c=2,r=1;{payload}\x1b\\");
+    vt.write(sequence.as_bytes()).unwrap();
+    vt.update(&mut frame).unwrap();
+    assert!(frame.graphics.images.is_empty());
+    assert!(frame.graphics.placements.is_empty());
+}
+
+#[test]
+fn a_deleted_image_is_released() {
+    let mut vt = terminal();
+    let mut frame = Snapshot::default();
+    vt.write(kitty_transmit(1, 24, 1, 1, "ECAw").as_bytes())
+        .unwrap();
+    vt.update(&mut frame).unwrap();
+    assert_eq!(frame.graphics.images.len(), 1);
+    vt.write(b"\x1b_Ga=d,d=I,i=1\x1b\\").unwrap();
+    vt.update(&mut frame).unwrap();
+    assert!(frame.graphics.images.is_empty());
+    assert!(frame.graphics.placements.is_empty());
+}
+
+#[test]
+fn a_replaced_image_changes_the_pixels() {
+    let mut vt = terminal();
+    let mut frame = Snapshot::default();
+    vt.write(kitty_transmit(1, 24, 1, 1, "ECAw").as_bytes())
+        .unwrap();
+    vt.update(&mut frame).unwrap();
+    let first = frame.graphics.images[0].generation;
+    vt.write(kitty_transmit(1, 24, 1, 1, "QFBg").as_bytes())
+        .unwrap();
+    vt.update(&mut frame).unwrap();
+    assert_eq!(frame.graphics.images.len(), 1);
+    let image = &frame.graphics.images[0];
+    // The generation changes, so a cached texture becomes stale.
+    assert_ne!(image.generation, first);
+    assert_eq!(&image.pixels[..], &[0x40, 0x50, 0x60, 0xff][..]);
+}
+
+#[test]
+fn a_scrolled_image_leaves_the_viewport() {
+    let mut vt = terminal();
+    let mut frame = Snapshot::default();
+    vt.write(kitty_transmit(1, 24, 1, 1, "ECAw").as_bytes())
+        .unwrap();
+    vt.update(&mut frame).unwrap();
+    assert!(frame.graphics.placements.iter().any(|p| p.visible));
+    // The screen scrolls the image out of the viewport.
+    vt.write("\r\n".repeat(20).as_bytes()).unwrap();
+    vt.update(&mut frame).unwrap();
+    assert!(frame.graphics.placements.iter().all(|p| !p.visible));
+}
+
+#[test]
+fn a_resized_terminal_keeps_the_image() {
+    let mut vt = terminal();
+    let mut frame = Snapshot::default();
+    vt.write(kitty_transmit(1, 24, 1, 1, "ECAw").as_bytes())
+        .unwrap();
+    vt.update(&mut frame).unwrap();
+    assert_eq!(frame.graphics.images.len(), 1);
+    vt.resize(Size::new(40, 8, 7, 13)).unwrap();
+    vt.update(&mut frame).unwrap();
+    // The image stays in the storage after a resize.
+    assert_eq!(frame.graphics.images.len(), 1);
+    // Every placement still refers to an image of the snapshot.
+    for placement in frame.graphics.placements.iter() {
+        assert!(frame.graphics.has_image(placement.image_id));
+    }
+}
+
+#[test]
+fn the_alternate_screen_has_its_own_images() {
+    let mut vt = terminal();
+    let mut frame = Snapshot::default();
+    vt.write(kitty_transmit(1, 24, 1, 1, "ECAw").as_bytes())
+        .unwrap();
+    vt.update(&mut frame).unwrap();
+    assert_eq!(frame.graphics.images.len(), 1);
+    // The alternate screen has its own storage.
+    vt.write(b"\x1b[?1049h").unwrap();
+    vt.update(&mut frame).unwrap();
+    assert!(frame.alternate);
+    assert!(frame.graphics.images.is_empty());
+    // The image returns with the primary screen.
+    vt.write(b"\x1b[?1049l").unwrap();
+    vt.update(&mut frame).unwrap();
+    assert!(!frame.alternate);
+    assert_eq!(frame.graphics.images.len(), 1);
+}
+
 fn shell(script: &str) -> Session {
     let mut command = Command::new("bash");
     command

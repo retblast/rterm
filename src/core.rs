@@ -1,12 +1,14 @@
 //! A session has one PTY owner. It publishes immutable snapshots and at
 //! most one pending change notification, independent of UI frame rate.
 mod command;
+pub mod graphics;
 mod history;
 mod pty;
 mod search;
 mod vt;
 
 pub use command::{CommandEvent, CommandEventKind, CommandState, CommandStatus, duration_text};
+pub use graphics::{Graphics, Image, Placement};
 pub use history::Direction;
 pub use search::{SearchDirection, SearchOptions};
 /// Inclusive start row, start column, end row and end column in the viewport.
@@ -86,6 +88,8 @@ pub struct Snapshot {
     /// Recent lifecycle transitions, oldest first. Bounded; never holds
     /// command text.
     pub command_events: Arc<[CommandEvent]>,
+    /// The images and the placements of the screen.
+    pub graphics: Graphics,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

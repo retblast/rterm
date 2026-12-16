@@ -12,8 +12,10 @@ use crate::{
     settings::{FONT_SIZE_MAX, FONT_SIZE_MIN},
 };
 use gpui_kit::{prelude::*, *};
-use grid::{Geometry, Position, Selection};
+use grid::{Geometry, ImageTexture, Position, Selection};
 use std::{
+    cell::RefCell,
+    collections::HashMap,
     io::{self, Write},
     path::{Path, PathBuf},
     sync::Arc,
@@ -111,6 +113,8 @@ pub struct Pane {
     reported: Option<MouseButton>,
     preedit: String,
     wheel: f32,
+    /// The textures of the images of the session.
+    images: RefCell<HashMap<u32, ImageTexture>>,
 }
 
 impl Pane {
@@ -303,8 +307,21 @@ impl Pane {
             reported: None,
             preedit: String::new(),
             wheel: 0.,
+            images: RefCell::new(HashMap::new()),
         }
     }
+    /// Release the textures of the images of the session.
+    ///
+    /// The app owns the textures of the windows. They are released when
+    /// the pane goes away, so a closed pane does not keep the pixels of
+    /// an image alive.
+    pub fn release_images(&mut self, cx: &mut App) {
+        let mut images = self.images.borrow_mut();
+        for (_, texture) in images.drain() {
+            cx.drop_image(texture.image, None);
+        }
+    }
+
     fn focus_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let focused = self.focus.is_focused(window) && window.is_window_active();
         if self.focused != focused {

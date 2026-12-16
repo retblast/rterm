@@ -247,6 +247,55 @@ correct with ligatures, wide characters and combining marks. The native
 run does not compare the glyph positions yet, so the visual result is
 unproven.
 
+## Graphics
+
+The B13 change has no build or native evidence yet. The code review covers
+the limits of the protocol, the transfer media, the PNG decoder, the
+placement geometry and the texture cache.
+
+The planned gate is rustfmt, strict Clippy with denied warnings, the
+workspace tests, the path-based flake checks, the package build, and the
+native smoke run.
+
+The Kitty graphics API of the pinned Ghostty library was read before the
+feature was enabled. The library supports the protocol at build time. The
+adapter sets a storage limit of 64 MiB for the decoded images of a
+session and a transfer limit of 4 MiB for one buffered escape sequence.
+The file, temporary file and shared memory media stay disabled, so a
+program cannot read a file of the host through the terminal. The decoder
+of the library produces red, green, blue and alpha pixels, and the
+adapter copies them into a buffer of the library.
+
+The PNG decoder lives in the Rust side. It decodes into a thread-local
+buffer, the adapter copies the pixels into a buffer of the library, and
+the buffer is released at once. The decoder refuses an image that is
+larger than 4096 pixels per side or larger than 32 MiB of pixels.
+
+The added tests cover the stored pixels of a direct transfer, the decoded
+pixels of a PNG, a payload that is not base64, a payload with the wrong
+length, a transfer that uses the file medium, a transfer that is larger
+than the limit, a deleted image, a replaced image, an image that scrolls
+out of the viewport, a resize, and the separate storage of the alternate
+screen. The unit tests of the pure rules cover the limits, the pixel
+formats, the crop of an image and the destination rectangle. These tests
+have not run yet.
+
+The placement geometry comes from the render information of the library,
+so the position, the grid size and the source rectangle follow a scroll
+or a resize. The pane keeps one texture per image and releases it when
+the image leaves the screen or when the pane closes. The texture is
+uploaded as blue, green, red and alpha bytes, which is the order the
+atlas of the renderer expects. The native run does not show an image
+yet, so the visual result is unproven.
+
+The pane paints the images in the same three layers as the renderer of
+the library. An image with a z-index below the lower limit sits under
+the cell backgrounds, an image with a negative z-index sits over the
+backgrounds and under the text, and an image with a z-index of zero or
+more sits over the text. The cursor is painted after every image, so an
+image never hides it. The placements of a layer are painted from the
+lowest z-index to the highest.
+
 ## Screenshots
 
 | State | Native evidence |

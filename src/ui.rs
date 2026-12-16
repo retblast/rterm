@@ -934,6 +934,12 @@ impl Workspace {
     ) {
         let preferences = self.preferences_for(&spec, directory_fallback, launch_fallback);
         let pane = cx.new(|cx| Pane::new_with_preferences(spec, preferences, window, cx));
+        // The textures of the images live in the windows of the app.
+        // They are released when the pane goes away.
+        cx.observe_release(&pane, |pane, cx| {
+            pane.release_images(cx);
+        })
+        .detach();
         let (focus, metadata) = Self::subscribe_tab(pane_id, &pane, window, cx);
         self.tabs.push(Tab {
             pane_id,

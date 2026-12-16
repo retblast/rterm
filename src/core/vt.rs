@@ -1,7 +1,9 @@
 //! This adapter never crosses the worker thread boundary. Each C call
 //! borrows its arguments synchronously. No Ghostty pointer enters a snapshot.
-use super::{Cell, SessionOptions, Size, Snapshot, rgb_bytes};
+use super::{Cell, SessionOptions, Size, Snapshot, graphics, rgb_bytes};
 use std::{
+    cell::RefCell,
+    collections::HashMap,
     ffi::{CString, c_void},
     io,
     ptr::NonNull,
@@ -57,8 +59,26 @@ struct RawCell {
     strike: bool,
 }
 
+/// One placement of an image, as read from the terminal.
+#[derive(Default, Clone, Copy)]
+#[repr(C)]
+struct RawPlacement {
+    image_id: u32,
+    placement_id: u32,
+    z: i32,
+    source_x: u32,
+    source_y: u32,
+    source_width: u32,
+    source_height: u32,
+    cols: u32,
+    rows: u32,
+    col: i32,
+    row: i32,
+    visible: bool,
+}
+
 unsafe extern "C" {
-    fn rt_new(cols: u16, rows: u16) -> Handle;
+    fn rt_new(cols: u16, rows: u16, storage_limit: u64, chunk_limit: usize) -> Handle;
     fn rt_free(vt: Handle);
     fn rt_configure(
         vt: Handle,
@@ -114,6 +134,16 @@ unsafe extern "C" {
     fn rt_track(vt: Handle, x: u16, y: u32, out: *mut *mut c_void) -> bool;
     fn rt_tracked_point(reference: *mut c_void, x: *mut u16, row: *mut u32) -> bool;
     fn rt_tracked_free(reference: *mut c_void);
+    fn rt_placements(vt: Handle, out: *mut RawPlacement, cap: usize) -> usize;
+    fn rt_image_info(
+        vt: Handle,
+        image_id: u32,
+        width: *mut u32,
+        height: *mut u32,
+        format: *mut u8,
+        generation: *mut u64,
+    ) -> bool;
+    fn rt_image_pixels(vt: Handle, image_id: u32, buf: *mut u8, cap: usize) -> usize;
 }
 
 /// A tracked cell reference. The index points into the owning terminal's
@@ -141,6 +171,13 @@ pub(super) struct Vt {
     tracked: Vec<*mut c_void>,
     /// Free slot indices.
     free: Vec<usize>,
+    /// The decoded images of the terminal, by image number. The value
+    /// holds the generation of the stored pixels.
+    images: HashMap<u32, (u64, Arc<graphics::Image>)>,
+    /// The buffer for the pixels of one image.
+    pixels: Vec<u8>,
+    /// The buffer for the placements of one frame.
+    placements: Vec<RawPlacement>,
 }
 
 fn check(ok: bool) -> io::Result<()> {
@@ -158,14 +195,24 @@ impl Vt {
     }
 
     pub fn with_options(size: Size, options: &SessionOptions) -> io::Result<Self> {
-        let handle = NonNull::new(unsafe { rt_new(size.cols, size.rows) })
-            .ok_or_else(|| io::Error::other("could not allocate terminal"))?;
+        let handle = NonNull::new(unsafe {
+            rt_new(
+                size.cols,
+                size.rows,
+                graphics::STORAGE_LIMIT,
+                graphics::CHUNK_LIMIT,
+            )
+        })
+        .ok_or_else(|| io::Error::other("could not allocate terminal"))?;
         let terminal = Self {
             handle,
             size,
             replies: vec![0; 256 * 1024],
             tracked: Vec::new(),
             free: Vec::new(),
+            images: HashMap::new(),
+            pixels: Vec::new(),
+            placements: Vec::new(),
         };
         // The colours and the scrollback budgets belong to the session.
         // They are set before any terminal output arrives.
@@ -524,6 +571,136 @@ impl Vt {
         Ok(out)
     }
 
+    /// Read the Kitty graphics of the active screen.
+    ///
+    /// The terminal owns the images. The pixels are copied into the
+    /// snapshot, so the snapshot never borrows a terminal pointer.
+    pub fn graphics(&mut self) -> io::Result<graphics::Graphics> {
+        if self.placements.len() < graphics::MAX_PLACEMENTS {
+            self.placements
+                .resize(graphics::MAX_PLACEMENTS, RawPlacement::default());
+        }
+        // The buffer is moved out of the terminal, so the loop can read
+        // the placements while the images are read from the terminal.
+        let mut raw = std::mem::take(&mut self.placements);
+        let count = unsafe { rt_placements(self.handle.as_ptr(), raw.as_mut_ptr(), raw.len()) };
+        let mut images: Vec<Arc<graphics::Image>> = Vec::new();
+        let mut placements = Vec::with_capacity(count);
+        let mut live: Vec<u32> = Vec::with_capacity(count);
+        for placement in &raw[..count] {
+            let Some(image) = self.image(placement.image_id)? else {
+                continue;
+            };
+            let index = match images.iter().position(|known| known.id == image.id) {
+                Some(index) => index,
+                None => {
+                    images.push(image.clone());
+                    images.len() - 1
+                }
+            };
+            live.push(image.id);
+            placements.push(graphics::Placement {
+                image_id: image.id,
+                image: index,
+                placement_id: placement.placement_id,
+                z: placement.z,
+                source_x: placement.source_x,
+                source_y: placement.source_y,
+                source_width: placement.source_width,
+                source_height: placement.source_height,
+                cols: placement.cols,
+                rows: placement.rows,
+                col: placement.col,
+                row: placement.row,
+                visible: placement.visible,
+            });
+        }
+        // The images that the screen no longer shows are dropped, so
+        // their pixels do not stay in memory.
+        self.images.retain(|id, _| live.contains(id));
+        self.placements = raw;
+        Ok(graphics::Graphics {
+            images: images.into(),
+            placements: placements.into(),
+        })
+    }
+
+    /// The pixels of one stored image.
+    ///
+    /// The pixels are copied once per generation. A later frame reuses
+    /// the copy while the generation stays the same.
+    fn image(&mut self, id: u32) -> io::Result<Option<Arc<graphics::Image>>> {
+        let (mut width, mut height, mut format, mut generation) = (0u32, 0u32, 0u8, 0u64);
+        if !unsafe {
+            rt_image_info(
+                self.handle.as_ptr(),
+                id,
+                &mut width,
+                &mut height,
+                &mut format,
+                &mut generation,
+            )
+        } {
+            return Ok(None);
+        }
+        if let Some((known, image)) = self.images.get(&id)
+            && *known == generation
+        {
+            return Ok(Some(image.clone()));
+        }
+        // The image must fit the limits of the protocol.
+        if !graphics::within_limits(width, height) {
+            return Ok(None);
+        }
+        let Some(format) = graphics::Format::from_library(format) else {
+            return Ok(None);
+        };
+        // Copy the pixels of the image.
+        let mut len = unsafe {
+            rt_image_pixels(
+                self.handle.as_ptr(),
+                id,
+                self.pixels.as_mut_ptr(),
+                self.pixels.len(),
+            )
+        };
+        if len == 0 {
+            return Ok(None);
+        }
+        if len > self.pixels.len() {
+            self.pixels.resize(len, 0);
+            len = unsafe {
+                rt_image_pixels(
+                    self.handle.as_ptr(),
+                    id,
+                    self.pixels.as_mut_ptr(),
+                    self.pixels.len(),
+                )
+            };
+            if len == 0 || len > self.pixels.len() {
+                return Ok(None);
+            }
+        }
+        let Some(pixels) = graphics::to_rgba(format, &self.pixels[..len], width, height) else {
+            return Ok(None);
+        };
+        let image = Arc::new(graphics::Image {
+            id,
+            generation,
+            width,
+            height,
+            pixels: pixels.into(),
+        });
+        self.images.insert(id, (generation, image.clone()));
+        // The buffer is reused for the next image. A large buffer is
+        // released, so a session does not hold the memory of a large
+        // image for the rest of its life.
+        if self.pixels.capacity() > 8 * 1024 * 1024 {
+            self.pixels = Vec::new();
+        }
+        Ok(Some(image))
+    }
+
     pub fn update(&mut self, snapshot: &mut Snapshot) -> io::Result<()> {
         let vt = self.handle.as_ptr();
         let mut frame = Frame::default();
@@ -578,6 +755,7 @@ impl Vt {
             detect_links(&mut cells);
             *line = Arc::new(cells);
         }
+        snapshot.graphics = self.graphics()?;
         Ok(())
     }
 }
@@ -634,6 +812,103 @@ fn detect_links(cells: &mut [Cell]) {
 /// offset is not a boundary of the text.
 fn char_index(text: &str, byte: usize) -> Option<usize> {
     text.get(..byte).map(|prefix| prefix.chars().count())
+}
+
+/// The decoded pixels of the last PNG image.
+///
+/// The terminal asks the decoder for the pixels of an image. The
+/// decoder keeps them in a thread-local buffer until the caller asks
+/// for the release, so the pixels are decoded once and copied once.
+#[derive(Default)]
+struct Decoded {
+    /// The decoded pixels.
+    pixels: Vec<u8>,
+}
+
+thread_local! {
+    static DECODED: RefCell<Decoded> = RefCell::new(Decoded::default());
+}
+
+/// Decode a PNG image into red, green, blue and alpha pixels.
+///
+/// The terminal calls this function when a program sends a PNG image
+/// with the Kitty graphics protocol. The function stores the pixels in
+/// a thread-local buffer and writes the address and the length of the
+/// buffer to `out` and `out_len`. The width and the height of the
+/// image are written to `dims`.
+///
+/// A false return means that the image is invalid or larger than the
+/// limits of the protocol.
+///
+/// # Safety
+///
+/// The caller must pass the address and the length of the encoded
+/// image. The address must stay valid for the call. The caller must
+/// call `rt_png_release` after it copied the pixels.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_png_decode(
+    data: *const u8,
+    len: usize,
+    out: *mut *const u8,
+    out_len: *mut usize,
+    dims: *mut u32,
+) -> bool {
+    if data.is_null() || len == 0 || out.is_null() || out_len.is_null() || dims.is_null() {
+        return false;
+    }
+    // SAFETY: The terminal passes the address and the length of the
+    // encoded image. The bytes are read once and copied.
+    let bytes = unsafe { slice::from_raw_parts(data, len) };
+    let Some((width, height, pixels)) = decode_png(bytes) else {
+        return false;
+    };
+    DECODED.with(|cell| {
+        let mut cached = cell.borrow_mut();
+        cached.pixels = pixels;
+        // SAFETY: The caller passes pointers to the output values.
+        unsafe {
+            *out = cached.pixels.as_ptr();
+            *out_len = cached.pixels.len();
+            *dims.add(0) = width;
+            *dims.add(1) = height;
+        }
+    });
+    true
+}
+
+/// Release the pixels of the last decoded PNG image.
+///
+/// The caller must call this function after it copied the pixels of a
+/// decoded image, so the buffer does not stay in memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_png_release() {
+    DECODED.with(|cell| {
+        let mut cached = cell.borrow_mut();
+        cached.pixels = Vec::new();
+    });
+}
+
+/// Decode a PNG image into red, green, blue and alpha pixels.
+///
+/// The image must fit the limits of the protocol.
+fn decode_png(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    // The limits of the protocol bound the size of the decoded image.
+    // The allocation limit leaves room for the decoder itself.
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(graphics::MAX_DIMENSION);
+    limits.max_image_height = Some(graphics::MAX_DIMENSION);
+    limits.max_alloc = Some(graphics::MAX_BYTES as u64 * 2);
+    let mut reader =
+        image::ImageReader::with_format(io::Cursor::new(bytes), image::ImageFormat::Png);
+    reader.limits(limits);
+    let decoded = reader.decode().ok()?;
+    let width = decoded.width();
+    let height = decoded.height();
+    if !graphics::within_limits(width, height) {
+        return None;
+    }
+    let pixels = decoded.to_rgba8().into_raw();
+    Some((width, height, pixels))
 }
 
 impl Drop for Vt {

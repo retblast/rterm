@@ -62,7 +62,7 @@ The batch numbers identify work, not a requirement to serialize all tasks.
 | B10 | Implemented | `src/core/{search.rs,vt.c,vt.rs}`, `src/pane.rs` | Wrapped Unicode matches, large history and export |
 | B11 | Implemented, verification pending | `src/links.rs`, `src/pane.rs`, `src/core/vt.c` | Explicit link activation and safe drops |
 | B12 | Implemented, verification pending | `src/fonts.rs`, `src/settings/`, `vendor/gpui-pre/src/text_system/line_layout.rs` | Optional ligatures, font features, fallbacks and fixed-cell shaping |
-| B13 | Planned | `src/core/{vt.c,vt.rs}`, `src/pane/grid.rs` | Bounded Kitty image decoding and placement |
+| B13 | Implemented, verification pending | `src/core/{graphics.rs,vt.c,vt.rs}`, `src/pane/grid.rs` | Bounded Kitty image decoding and placement |
 | B14 | Planned | `src/main.rs`, `src/window.rs` | Repeated Wayland toggles retain one session |
 
 ## B01. Make the last command result visible

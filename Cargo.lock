@@ -4622,6 +4622,7 @@ dependencies = [
  "cc",
  "futures-lite",
  "gpui-kit",
+ "image",
  "libc",
  "notify",
  "pkg-config",

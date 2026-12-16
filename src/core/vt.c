@@ -4,6 +4,17 @@
 #include <stdlib.h>
 #include <string.h>
 
+// The Rust side decodes a PNG image into red, green, blue and alpha
+// pixels. The decoder keeps the pixels in a thread-local buffer. The
+// caller copies the pixels and then releases the buffer.
+bool rt_png_decode(
+		const uint8_t *data,
+		size_t len,
+		const uint8_t **out,
+		size_t *out_len,
+		uint32_t *dims);
+void rt_png_release(void);
+
 typedef struct {
 	GhosttyTerminal term;
 	GhosttyRenderState render;
@@ -59,6 +70,39 @@ static bool attributes(GhosttyTerminal term, void *data, GhosttyDeviceAttributes
 	return true;
 }
 
+// Decode a PNG image for the Kitty graphics protocol.
+//
+// The library owns the returned buffer, so the pixels are copied into a
+// buffer of the library. A failed decode refuses the image.
+static bool rt_decode_png(
+		void *userdata,
+		const GhosttyAllocator *allocator,
+		const uint8_t *data,
+		size_t len,
+		GhosttySysImage *out) {
+	(void)userdata;
+	const uint8_t *pixels = NULL;
+	size_t size = 0;
+	uint32_t dims[2] = {0, 0};
+	if (!rt_png_decode(data, len, &pixels, &size, dims)) return false;
+	if (!pixels || !size || !dims[0] || !dims[1]) {
+		rt_png_release();
+		return false;
+	}
+	uint8_t *buffer = ghostty_alloc(allocator, size);
+	if (!buffer) {
+		rt_png_release();
+		return false;
+	}
+	memcpy(buffer, pixels, size);
+	rt_png_release();
+	out->width = dims[0];
+	out->height = dims[1];
+	out->data = buffer;
+	out->data_len = size;
+	return true;
+}
+
 void rt_free(Vt *vt) {
 	if (vt->event) ghostty_mouse_event_free(vt->event);
 	if (vt->mouse) ghostty_mouse_encoder_free(vt->mouse);
@@ -87,9 +131,13 @@ bool rt_resize(Vt *vt, uint16_t cols, uint16_t rows, uint16_t width, uint16_t he
 	return ghostty_terminal_resize(vt->term, cols, rows, width, height) == GHOSTTY_SUCCESS;
 }
 
-Vt *rt_new(uint16_t cols, uint16_t rows) {
+Vt *rt_new(uint16_t cols, uint16_t rows, uint64_t storage_limit, size_t chunk_limit) {
 	Vt *vt = calloc(1, sizeof(*vt));
 	if (!vt) return NULL;
+	// The limits of the Kitty graphics protocol and the transfer media.
+	// Only the direct medium is allowed. The file, temporary file and
+	// shared memory media read the host file system.
+	bool disabled = false;
 	vt->text.ptr = malloc(32);
 	vt->text.cap = 32;
 	vt->link.ptr = malloc(32);
@@ -108,11 +156,24 @@ Vt *rt_new(uint16_t cols, uint16_t rows) {
 	    ghostty_terminal_set(vt->term, GHOSTTY_TERMINAL_OPT_WRITE_PTY, reply) ||
 	    ghostty_terminal_set(vt->term, GHOSTTY_TERMINAL_OPT_SIZE, report_size) ||
 	    ghostty_terminal_set(vt->term, GHOSTTY_TERMINAL_OPT_DEVICE_ATTRIBUTES, attributes) ||
-	    ghostty_terminal_set(vt->term, GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_STORAGE_LIMIT, NULL) ||
+	    ghostty_terminal_set(
+		    vt->term, GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_STORAGE_LIMIT, &storage_limit) ||
+	    ghostty_terminal_set(
+		    vt->term, GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_MEDIUM_FILE, &disabled) ||
+	    ghostty_terminal_set(
+		    vt->term, GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_MEDIUM_SHARED_MEM, &disabled) ||
+	    ghostty_terminal_set(
+		    vt->term, GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_MEDIUM_TEMP_FILE, NULL) ||
+	    ghostty_terminal_set(
+		    vt->term, GHOSTTY_TERMINAL_OPT_APC_MAX_BYTES_KITTY, &chunk_limit) ||
 	    !rt_resize(vt, cols, rows, 1, 1)) {
 		rt_free(vt);
 		return NULL;
 	}
+	// The PNG decoder is a process-global setting. Every session sets
+	// the same function, so the value never changes. The value is the
+	// address of the decoder function.
+	ghostty_sys_set(GHOSTTY_SYS_OPT_DECODE_PNG, (const void *)rt_decode_png);
 	return vt;
 }
 
@@ -488,4 +549,121 @@ size_t rt_focus(Vt *vt, bool focused, char *out, size_t cap) {
 	size_t written;
 	GhosttyFocusEvent event = focused ? GHOSTTY_FOCUS_GAINED : GHOSTTY_FOCUS_LOST;
 	return ghostty_focus_encode(event, out, cap, &written) ? SIZE_MAX : written;
+}
+
+// One placement of an image in the viewport.
+typedef struct {
+	uint32_t image_id;
+	uint32_t placement_id;
+	int32_t z;
+	uint32_t source_x;
+	uint32_t source_y;
+	uint32_t source_width;
+	uint32_t source_height;
+	uint32_t cols;
+	uint32_t rows;
+	int32_t col;
+	int32_t row;
+	bool visible;
+} Placement;
+
+// Read the placements of the active screen.
+//
+// The count stops at the capacity of the caller. A placement without an
+// image or without a position is skipped.
+size_t rt_placements(Vt *vt, Placement *out, size_t cap) {
+	GhosttyKittyGraphics graphics = NULL;
+	if (ghostty_terminal_get(vt->term, GHOSTTY_TERMINAL_DATA_KITTY_GRAPHICS, &graphics) != GHOSTTY_SUCCESS)
+		return 0;
+	if (!graphics) return 0;
+	GhosttyKittyGraphicsPlacementIterator iterator = NULL;
+	if (ghostty_kitty_graphics_placement_iterator_new(NULL, &iterator) != GHOSTTY_SUCCESS)
+		return 0;
+	if (ghostty_kitty_graphics_get(
+			graphics, GHOSTTY_KITTY_GRAPHICS_DATA_PLACEMENT_ITERATOR, &iterator) != GHOSTTY_SUCCESS) {
+		ghostty_kitty_graphics_placement_iterator_free(iterator);
+		return 0;
+	}
+	size_t count = 0;
+	while (count < cap && ghostty_kitty_graphics_placement_next(iterator)) {
+		uint32_t image_id = 0;
+		if (ghostty_kitty_graphics_placement_get(
+				iterator, GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_IMAGE_ID, &image_id) != GHOSTTY_SUCCESS)
+			continue;
+		GhosttyKittyGraphicsImage image = ghostty_kitty_graphics_image(graphics, image_id);
+		if (!image) continue;
+		GhosttyKittyGraphicsPlacementRenderInfo info =
+			GHOSTTY_INIT_SIZED(GhosttyKittyGraphicsPlacementRenderInfo);
+		if (ghostty_kitty_graphics_placement_render_info(iterator, image, vt->term, &info) != GHOSTTY_SUCCESS)
+			continue;
+		Placement *placement = &out[count++];
+		memset(placement, 0, sizeof(*placement));
+		placement->image_id = image_id;
+		ghostty_kitty_graphics_placement_get(
+			iterator, GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_PLACEMENT_ID, &placement->placement_id);
+		ghostty_kitty_graphics_placement_get(
+			iterator, GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_Z, &placement->z);
+		placement->source_x = info.source_x;
+		placement->source_y = info.source_y;
+		placement->source_width = info.source_width;
+		placement->source_height = info.source_height;
+		placement->cols = info.grid_cols;
+		placement->rows = info.grid_rows;
+		placement->col = info.viewport_col;
+		placement->row = info.viewport_row;
+		placement->visible = info.viewport_visible;
+	}
+	ghostty_kitty_graphics_placement_iterator_free(iterator);
+	return count;
+}
+
+// The metadata of one stored image.
+bool rt_image_info(
+		Vt *vt,
+		uint32_t image_id,
+		uint32_t *width,
+		uint32_t *height,
+		uint8_t *format,
+		uint64_t *generation) {
+	GhosttyKittyGraphics graphics = NULL;
+	if (ghostty_terminal_get(vt->term, GHOSTTY_TERMINAL_DATA_KITTY_GRAPHICS, &graphics) != GHOSTTY_SUCCESS)
+		return false;
+	if (!graphics) return false;
+	GhosttyKittyGraphicsImage image = ghostty_kitty_graphics_image(graphics, image_id);
+	if (!image) return false;
+	GhosttyKittyImageFormat value = GHOSTTY_KITTY_IMAGE_FORMAT_RGBA;
+	if (ghostty_kitty_graphics_image_get(image, GHOSTTY_KITTY_IMAGE_DATA_FORMAT, &value) != GHOSTTY_SUCCESS)
+		return false;
+	if (ghostty_kitty_graphics_image_get(image, GHOSTTY_KITTY_IMAGE_DATA_WIDTH, width) != GHOSTTY_SUCCESS)
+		return false;
+	if (ghostty_kitty_graphics_image_get(image, GHOSTTY_KITTY_IMAGE_DATA_HEIGHT, height) != GHOSTTY_SUCCESS)
+		return false;
+	if (ghostty_kitty_graphics_image_get(image, GHOSTTY_KITTY_IMAGE_DATA_GENERATION, generation) != GHOSTTY_SUCCESS)
+		return false;
+	*format = (uint8_t)value;
+	return true;
+}
+
+// Copy the pixels of one stored image.
+//
+// The function returns the number of bytes the image needs. A value
+// larger than the capacity means that the buffer is too small and that
+// nothing was copied.
+size_t rt_image_pixels(Vt *vt, uint32_t image_id, uint8_t *buf, size_t cap) {
+	GhosttyKittyGraphics graphics = NULL;
+	if (ghostty_terminal_get(vt->term, GHOSTTY_TERMINAL_DATA_KITTY_GRAPHICS, &graphics) != GHOSTTY_SUCCESS)
+		return 0;
+	if (!graphics) return 0;
+	GhosttyKittyGraphicsImage image = ghostty_kitty_graphics_image(graphics, image_id);
+	if (!image) return 0;
+	const uint8_t *data = NULL;
+	size_t len = 0;
+	if (ghostty_kitty_graphics_image_get(image, GHOSTTY_KITTY_IMAGE_DATA_DATA_PTR, &data) != GHOSTTY_SUCCESS)
+		return 0;
+	if (ghostty_kitty_graphics_image_get(image, GHOSTTY_KITTY_IMAGE_DATA_DATA_LEN, &len) != GHOSTTY_SUCCESS)
+		return 0;
+	if (!data || !len) return 0;
+	if (len > cap) return len;
+	memcpy(buf, data, len);
+	return len;
 }
