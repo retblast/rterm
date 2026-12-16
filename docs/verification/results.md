@@ -194,24 +194,22 @@ group close check.
 
 ## Links and drops
 
-The B11 change has no build or native evidence yet. The code review covers
-the OSC 8 destination read, the plain text detection, the scheme rules,
-the shell quoting, the drop path and the confirmation panel.
-
-The planned gate is rustfmt, strict Clippy with denied warnings, the
-workspace tests, the path-based flake checks, the package build, and the
-native smoke run.
+The B11 gate passed on 16 December 2026. Rustfmt, strict Clippy with
+denied warnings, the 259 library tests, the 7 command-line tests, the
+path-based flake checks and the package build passed. The packaged
+binary also passed the full native smoke suite under the private Sway
+fixture.
 
 The added tests cover the allowed schemes, the refused schemes, a
 malformed destination, a detected text link, the trailing punctuation of
 a link, the literal quoting of a path, a quote inside a path, the
 refusal of a drop in a remote session, the danger check, and the
 control character preview. The core test writes an OSC 8 sequence and
-reads the destination of the cells. These tests have not run yet.
+reads the destination of the cells.
 
-The open questions are the desktop opener, which the package now finds
-through `xdg-utils`, and the native pointer path, which the smoke run
-does not cover yet.
+The desktop opener is available through `xdg-utils`. The native pointer
+path and a real drop are not part of the smoke suite, so deliberate
+activation and the confirmation panel remain unproven on a live desktop.
 
 The OSC 8 read costs one viewport grid lookup per cell of a row that
 holds a hyperlink. A row without a hyperlink skips the lookup through
@@ -222,18 +220,13 @@ yet.
 
 ## Typography
 
-The B12 change has no build or native evidence yet. The code review covers
-the feature rules, the fallback list, the settings round trip and the
-fixed-cell shaping.
-
-The planned gate is rustfmt, strict Clippy with denied warnings, the
-workspace tests, the path-based flake checks, the package build, and the
-native smoke run.
+The B12 gate passed on 16 December 2026 with the same commands as B11.
+The code review covers the feature rules, the fallback list, the
+settings round trip and the fixed-cell shaping.
 
 The added tests cover the ligature rules, the user features that win
 over the ligature setting, the settings round trip of the new font
-keys, and the refusal of an invalid feature tag. These tests have not
-run yet.
+keys, and the refusal of an invalid feature tag.
 
 The shaper change lives in the vendored GPUI. It gives every ASCII
 character its own cell when a run is shaped with a fixed cell width, so
@@ -249,13 +242,9 @@ unproven.
 
 ## Graphics
 
-The B13 change has no build or native evidence yet. The code review covers
-the limits of the protocol, the transfer media, the PNG decoder, the
-placement geometry and the texture cache.
-
-The planned gate is rustfmt, strict Clippy with denied warnings, the
-workspace tests, the path-based flake checks, the package build, and the
-native smoke run.
+The B13 gate passed on 16 December 2026 with the same commands as B11.
+The code review covers the limits of the protocol, the transfer media,
+the PNG decoder, the placement geometry and the texture cache.
 
 The Kitty graphics API of the pinned Ghostty library was read before the
 feature was enabled. The library supports the protocol at build time. The
@@ -277,16 +266,15 @@ length, a transfer that uses the file medium, a transfer that is larger
 than the limit, a deleted image, a replaced image, an image that scrolls
 out of the viewport, a resize, and the separate storage of the alternate
 screen. The unit tests of the pure rules cover the limits, the pixel
-formats, the crop of an image and the destination rectangle. These tests
-have not run yet.
+formats, the crop of an image and the destination rectangle.
 
 The placement geometry comes from the render information of the library,
 so the position, the grid size and the source rectangle follow a scroll
 or a resize. The pane keeps one texture per image and releases it when
 the image leaves the screen or when the pane closes. The texture is
 uploaded as blue, green, red and alpha bytes, which is the order the
-atlas of the renderer expects. The native run does not show an image
-yet, so the visual result is unproven.
+atlas of the renderer expects. The native smoke suite does not show an
+image, so the visual result remains unproven.
 
 The pane paints the images in the same three layers as the renderer of
 the library. An image with a z-index below the lower limit sits under
@@ -298,22 +286,22 @@ lowest z-index to the highest.
 
 ## Quick terminal
 
-The B14 change has no build or native evidence yet. The code review covers
-the command line action, the single owner lock, the socket protocol, the
-session reuse, the focus return, the placement request and the reduced
-motion rule.
+The B14 gate passed on 16 December 2026 with the same commands as B11.
+The new `--quick` smoke mode starts the packaged client with the toggle
+action, hides the window with a second request and shows it again with a
+third. It checks that the owner process and its shell stay alive across
+the hide and that the shell process is the same after the show.
 
-The planned gate is rustfmt, strict Clippy with denied warnings, the
-workspace tests, the path-based flake checks, the package build, and the
-native smoke run under a disposable compositor with a private session bus.
+The first native run found a defect. The hide path removed the window
+while the request handler held the global lease of the quick terminal.
+The close observer could not read the leased global, so it reported a
+user close and main quit the owner process. The shell ended with it. The
+hide path now releases the global before it removes the window. The
+close observer reads the global again and keeps the process alive.
 
 The added tests cover the parsing of the action, the refusal of a
 combination with a launch option, the request bytes, and the height rule
-of the window. The smoke harness has a `--quick` mode that starts the
-client with the action, hides the window with a second request, and shows
-it again with a third one. It checks that the owner process and its shell
-stay alive across the hide and that the session is the same one after the
-show. These tests have not run yet.
+of the window.
 
 The first request takes an exclusive lock on a file in the runtime
 directory and binds a socket next to it. The files are owner-only. Later
@@ -327,9 +315,9 @@ actions.
 
 The window asks for the usable area of the display and a part of its
 height. The compositor owns the placement, and rterm never writes a
-compositor setting. The native run has to confirm that a panel rule in
-Hyprland still moves or resizes the window, that the session keeps its
-size across a hide and a show, and that the shell process stays the same.
+compositor setting. The smoke run used headless Sway. A Hyprland panel
+rule, the session size across a hide on a live desktop, the focus return
+and the open and close motion remain unverified.
 
 ## Screenshots
 
