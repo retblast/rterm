@@ -364,26 +364,26 @@ impl Quick {
     /// Hides the quick terminal.
     ///
     /// The window closes. The session keeps running, so the next request
-    /// shows the same shell.
-    pub fn hide(&mut self, cx: &mut App) {
-        let Some((handle, _)) = self.window.clone() else {
-            return;
-        };
+    /// shows the same shell. The result is the window to remove. The
+    /// caller removes it after the global is released, so the close
+    /// observer can read the global.
+    fn hide(&mut self) -> Option<AnyWindowHandle> {
+        let (handle, _) = self.window.take()?;
         // The window closes on purpose. The process stays alive.
-        let removed = handle
-            .update(cx, |_, window, _| window.remove_window())
-            .is_ok();
-        self.hiding = removed;
-        self.window = None;
+        self.hiding = true;
+        Some(handle)
     }
 
     /// Shows the quick terminal when it is hidden. Hides it when it is
     /// visible.
-    pub fn toggle(&mut self, cx: &mut App) {
+    ///
+    /// The result is the window to remove when the terminal hides.
+    fn toggle(&mut self, cx: &mut App) -> Option<AnyWindowHandle> {
         if self.window.is_some() {
-            self.hide(cx);
+            self.hide()
         } else {
             self.show(cx);
+            None
         }
     }
 
@@ -437,10 +437,18 @@ pub fn handle(request: Request, cx: &mut App) {
     if !cx.has_global::<Quick>() {
         return;
     }
-    cx.update_global::<Quick, _>(|quick, cx| match request {
-        Request::Show => quick.show(cx),
+    let close = cx.update_global::<Quick, _>(|quick, cx| match request {
+        Request::Show => {
+            quick.show(cx);
+            None
+        }
         Request::Toggle => quick.toggle(cx),
     });
+    // Remove the window after the global is released. The close observer
+    // reads the global, and a lease would hide it.
+    if let Some(handle) = close {
+        let _ = handle.update(cx, |_, window, _| window.remove_window());
+    }
 }
 
 /// Starts the quick terminal of the process.
