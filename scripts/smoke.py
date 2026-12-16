@@ -861,9 +861,9 @@ def command_state_session(home, _pid, pointer):
             assert keyboard.wait(timeout=6) == 0
         wait_for(lambda: max(pixels("1300,210 1x1")) < 90, "menu closed")
 
-    # The third row from the end requests the latest result. It must
-    # never repeat a notice that already activated this pane.
-    menu_from_end(2, screenshot=True)
+    # End selects Preferences. Six steps up reach "Select last output".
+    # It must never repeat a notice that already activated this pane.
+    menu_from_end(6, screenshot=True)
     enter("activationprobe")
     wait_for((home / "activated-pid").is_file, "typing after notice activation")
     assert (home / "activated-pid").read_text().strip() == (
@@ -879,7 +879,8 @@ def command_state_session(home, _pid, pointer):
     # stream. The next prompt shares the final output row.
     enter("copyprobe")
     wait_for(normal, "copy fixture completed")
-    menu_from_end(6)
+    # Seven steps up from the last row reach "Copy last output".
+    menu_from_end(7)
     key("-d", "30", "captureprobe ")
     shortcut("v")
     key("-k", "Return")
@@ -890,12 +891,14 @@ def command_state_session(home, _pid, pointer):
 
 def frost_session(home, _pid, pointer):
     """Check that the menu softens a sharp colour boundary in the grid."""
-    def check_solid(expected):
-        # Sample both sides of the boundary outside labels and focus rings.
-        for y in (134, 294):
+    def solid(colour):
+        # Sample above and below the boundary at y=237. Keep both rows
+        # away from the focused row, which carries a tint in both modes.
+        for y in (134, 355):
             ppm = run("grim", "-g", f"1270,{y} 1x1", "-t", "ppm", "-")
-            pixel = ppm.split(b"\n", 3)[3]
-            assert pixel == expected, f"Unexpected fallback at y={y}: {pixel.hex()}"
+            if ppm.split(b"\n", 3)[3] != colour:
+                return False
+        return True
 
     wait_for((home / "pids").is_file, "initial prompt")
     time.sleep(0.6)
@@ -928,13 +931,19 @@ def frost_session(home, _pid, pointer):
         capture(f"glass-{n}", 1)
     key("-k", "End", "-k", "Return")
     capture("preferences")
-    # The transparency row sits below the palette rows.
+    # The transparency row sits below the palette rows. The setting
+    # reaches the window through the settings worker, so wait for the
+    # panel to repaint before sampling it.
     key("-k", "Home", *(["-k", "Down"] * 7), "-k", "Return")
+    wait_for(
+        lambda: solid(bytes.fromhex("f6f8fb")), "opaque panel after reduced transparency"
+    )
     capture("reduced-transparency")
-    check_solid(bytes.fromhex("f6f8fb"))
     key("-k", "Return", "-k", "Up", "-k", "Return")
+    wait_for(
+        lambda: solid(bytes.fromhex("ffffff")), "opaque panel in high contrast"
+    )
     capture("high-contrast")
-    check_solid(bytes.fromhex("ffffff"))
     key("-k", "Return", "-k", "Escape")
     shortcut("d")
     wait_for(lambda: len((home / "pids").read_text().splitlines()) >= 2, "split")
@@ -1228,23 +1237,63 @@ def accept(home, pid, pointer):
 def check_split_group(home, pointer):
     """Exercise the pair after a single neighbor, on the 1360 px output."""
 
-    def click(x):
+    def active_group():
+        row = run("grim", "-g", "0,10 700x1", "-t", "ppm", "-").split(b"\n", 3)[3]
+        segments = []
+        start = None
+        gap = 0
+        for x in range(700):
+            dark = max(row[x * 3 : x * 3 + 3]) < 130
+            if dark:
+                if start is None:
+                    start = x
+                gap = 0
+            elif start is not None:
+                gap += 1
+                if gap > 4:
+                    segments.append((start, x - gap))
+                    start = None
+                    gap = 0
+        if start is not None:
+            segments.append((start, 699))
+        if not segments:
+            return 0, 0
+        return max(segments, key=lambda span: span[1] - span[0])
+
+    def group_width():
+        start, end = active_group()
+        return end - start
+
+    def active_tabs():
+        start, end = active_group()
+        return start + (end - start) // 4, start + 3 * (end - start) // 4, end
+
+    def click(x, side=None):
         pointer.move(x, 24)
         pointer.button(True)
         pointer.button(False)
-        if x in (166, 277):
+        if side is not None:
             # Observe the selected face before injecting keyboard input.
             # The shell PID assertion below checks actual input routing.
+            start, end = active_group()
+
             def selected():
-                band = run("grim", "-g", "183,14 110x1", "-t", "ppm", "-")
+                band = run(
+                    "grim",
+                    "-g",
+                    f"{start + 20},10 {end - start - 40}x1",
+                    "-t",
+                    "ppm",
+                    "-",
+                )
                 pixels = band.split(b"\n", 3)[3]
                 delta = pixels[0] - pixels[-3]
-                return delta > 10 if x == 166 else delta < -10
+                return delta > 10 if side == "left" else delta < -10
 
-            wait_for(selected, f"pane selection at x={x}")
+            wait_for(selected, f"{side} pane selection")
 
-    def record(x, name):
-        click(x)
+    def record(x, name, side=None):
+        click(x, side)
         enter(f"echo $$ > ../{name}")
         marker = home / name
         wait_for(lambda: marker.exists() and marker.stat().st_size, name)
@@ -1258,15 +1307,12 @@ def check_split_group(home, pointer):
     shortcut("d")
     wait_for(lambda: len(procs()) == count + 1, "grouped split")
     # The new shell can start before the grouped tab receives its first
-    # frame. The right tab face must replace the pale strip before clicking.
-    def group_visible():
-        pixel = run("grim", "-g", "292,14 1x1", "-t", "ppm", "-")
-        return max(pixel.split(b"\n", 3)[3]) < 110
-
-    wait_for(group_visible, "grouped tab face")
+    # frame. Wait until the active group covers both pane faces.
+    wait_for(lambda: group_width() >= 180, "grouped tab face")
     right = procs()[-1]
-    assert record(166, "left") == left
-    assert record(277, "right") == right
+    left_x, right_x, _ = active_tabs()
+    assert record(left_x, "left", "left") == left
+    assert record(right_x, "right", "right") == right
     # Cycle across whole tabs and return to the last focused pane.
     for name, expected in [("neighbor", neighbor), ("restored", right)]:
         key("-M", "ctrl", "-k", "Tab")
@@ -1275,54 +1321,61 @@ def check_split_group(home, pointer):
         wait_for(lambda marker=marker: marker.is_file() and marker.stat().st_size, name)
         assert int(marker.read_text()) == expected
     capture("group")
+    left_x, right_x, _ = active_tabs()
     # The two pane buttons share a single, unbroken upper edge.
-    join = run("grim", "-g", "236,10 10x1", "-t", "ppm", "-").split(b"\n", 3)[3]
+    start, end = active_group()
+    join = run(
+        "grim", "-g", f"{start + 10},10 {end - start - 20}x1", "-t", "ppm", "-"
+    ).split(b"\n", 3)[3]
     assert max(join) < 130, "Split buttons have separate tab outlines"
 
-    click(166)
+    click(left_x, "left")
     enter("hold")
     job = home / "held-job"
     wait_for(lambda: job.is_file() and job.stat().st_size, "busy left pane")
     busy = int(job.read_text())
-    click(277)  # The busy pane is not focused.
+    click(right_x, "right")  # The busy pane is not focused.
 
     def expanded():
-        band = run("grim", "-g", "358,12 22x1", "-t", "ppm", "-")
-        return sum(v < 130 for v in band.split(b"\n", 3)[3][::3])
+        return group_width() >= 244
 
     def reveal(close):
-        pointer.move(178, 24)
+        start, end = active_group()
+        right_x = start + 3 * (end - start) // 4
+        close_x = end + 15
+        pointer.move(right_x, 24)
         time.sleep(0.3)
-        assert expanded() <= 2, "Group close visible before Alt"
+        assert not expanded(), "Group close visible before Alt"
         with sp.Popen(
             ["wtype", "-s", "350", "-M", "alt", "-s", "1500", "-m", "alt"]
         ) as keyboard:
             samples = []
             deadline = time.monotonic() + 1.4
             while time.monotonic() < deadline:
-                samples.append(expanded())
-                if samples[-1] >= 20:
+                samples.append(group_width())
+                if samples[-1] >= 244:
                     break
-            assert samples[-1] >= 20, "Alt did not expand the hovered split"
+            assert samples[-1] >= 244, "Alt did not expand the hovered split"
             print("Group close reveal widths", sorted(set(samples)))
             if close:
-                click(372)
+                click(close_x)
             else:
                 capture("group-expanded", 0.16)
             assert keyboard.wait(timeout=3) == 0
 
     reveal(False)
-    wait_for(lambda: expanded() <= 2, "group collapse after releasing Alt")
+    wait_for(lambda: not expanded(), "group collapse after releasing Alt")
     reveal(True)
     capture("group-confirm")
     key("-k", "Escape")
     assert all(Path(f"/proc/{p}").exists() for p in (neighbor, left, right, busy))
-    assert record(277, "after-cancel") == right
+    assert record(right_x, "after-cancel", "right") == right
     reveal(True)
     key("-k", "Down", "-k", "Return")
     for pid in (left, right, busy):
         wait_for(lambda p=pid: not Path(f"/proc/{p}").exists(), "split process exit")
-    assert record(48, "survivor") == neighbor
+    survivor_x, _, _ = active_tabs()
+    assert record(survivor_x, "survivor", "left") == neighbor
     capture("group-closed")
 
 
