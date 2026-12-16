@@ -722,6 +722,53 @@ def restore_session(home, pid, _pointer):
         log.close()
 
 
+def quick_session(home, pid, _pointer):
+    """Toggle the quick terminal and keep one session across the hide."""
+    executable = Path(f"/proc/{pid}/exe").resolve()
+
+    def mapped():
+        nodes = sway("-t", "get_tree").get("nodes", [])
+
+        def visit(node):
+            if node.get("pid") == pid:
+                return True
+            return any(visit(child) for child in node.get("nodes", []))
+
+        return any(visit(node) for node in nodes)
+
+    def shells():
+        path = home / "pids"
+        if not path.exists():
+            return []
+        return [int(value) for value in path.read_text().splitlines() if value.isdigit()]
+
+    def toggle():
+        # The request reaches the running owner through its socket. The
+        # process must not start a second window.
+        result = sp.run(
+            [executable, "--toggle"],
+            cwd=home / "work",
+            env={**os.environ, "NO_COLOR": "1"},
+            timeout=15,
+            capture_output=True,
+        )
+        assert result.returncode == 0, (result.returncode, result.stderr.decode())
+
+    wait_for(mapped, "quick terminal window", 30)
+    first = wait_for(lambda: shells() or None, "quick terminal shell", 30)
+    assert len(first) == 1, first
+    # The second request hides the window. The process and the shell stay.
+    toggle()
+    wait_for(lambda: not mapped(), "hidden quick terminal window", 20)
+    assert Path(f"/proc/{pid}").exists(), "The owner process ended with the window"
+    assert Path(f"/proc/{first[0]}").exists(), "The shell ended with the window"
+    # The third request shows the window again with the same session.
+    toggle()
+    wait_for(mapped, "shown quick terminal window", 30)
+    assert shells() == first, (first, shells())
+    print("Quick terminal toggle, hidden session and single owner passed")
+
+
 def command_state_session(home, _pid, pointer):
     """Exercise OSC 133 through a real shell without relying on installed hooks."""
     def shells(count):
@@ -1692,7 +1739,11 @@ echo focus
                     arguments = list(command)
                     if Path(arguments[0]).exists():
                         arguments[0] = str(Path(arguments[0]).resolve())
-                    if check is not restore_session:
+                    if check is quick_session:
+                        # The quick terminal action stands alone. It has
+                        # no directory and no other launch option.
+                        arguments.append("--toggle")
+                    elif check is not restore_session:
                         arguments.append(home / "work")
                     client = sp.Popen(
                         arguments,
@@ -1761,6 +1812,9 @@ if __name__ == "__main__":
         "--restore", action="store_true", help="check fresh multi-window layout restoration"
     )
     modes.add_argument(
+        "--quick", action="store_true", help="check the quick terminal toggle and its session"
+    )
+    modes.add_argument(
         "--frost", action="store_true", help="check native popup blur and capture fallbacks"
     )
     modes.add_argument(
@@ -1802,6 +1856,8 @@ if __name__ == "__main__":
         check = transfer_session
     elif args.restore:
         check = restore_session
+    elif args.quick:
+        check = quick_session
     elif args.command_state:
         check = command_state_session
         BASHRC += r"""

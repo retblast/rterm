@@ -296,6 +296,41 @@ more sits over the text. The cursor is painted after every image, so an
 image never hides it. The placements of a layer are painted from the
 lowest z-index to the highest.
 
+## Quick terminal
+
+The B14 change has no build or native evidence yet. The code review covers
+the command line action, the single owner lock, the socket protocol, the
+session reuse, the focus return, the placement request and the reduced
+motion rule.
+
+The planned gate is rustfmt, strict Clippy with denied warnings, the
+workspace tests, the path-based flake checks, the package build, and the
+native smoke run under a disposable compositor with a private session bus.
+
+The added tests cover the parsing of the action, the refusal of a
+combination with a launch option, the request bytes, and the height rule
+of the window. The smoke harness has a `--quick` mode that starts the
+client with the action, hides the window with a second request, and shows
+it again with a third one. It checks that the owner process and its shell
+stay alive across the hide and that the session is the same one after the
+show. These tests have not run yet.
+
+The first request takes an exclusive lock on a file in the runtime
+directory and binds a socket next to it. The files are owner-only. Later
+requests connect to that socket and send one byte. The owner keeps the
+session in a pane that outlives the window, so the shell keeps its state
+across a hide. A hide closes the window and leaves the process alive
+because the quit mode is explicit. A close from the user ends the
+process. The first request waits in the same queue as the requests of the
+other processes, so the order of the presses decides the order of the
+actions.
+
+The window asks for the usable area of the display and a part of its
+height. The compositor owns the placement, and rterm never writes a
+compositor setting. The native run has to confirm that a panel rule in
+Hyprland still moves or resizes the window, that the session keeps its
+size across a hide and a show, and that the shell process stays the same.
+
 ## Screenshots
 
 | State | Native evidence |

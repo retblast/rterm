@@ -389,6 +389,39 @@ fn workspace_with_settings_and_start(
     view
 }
 
+/// Builds the session options for a pane outside of a workspace.
+///
+/// The quick terminal uses the same rules as a pane of the workspace. A
+/// launch profile may name its own palette. The profile wins over the
+/// global palette.
+pub fn pane_preferences(
+    settings: &Settings,
+    font_family: &str,
+    spec: &LaunchSpec,
+    directory_fallback: bool,
+    launch_fallback: bool,
+) -> PanePreferences {
+    let palette = match spec.palette.unwrap_or(settings.palette) {
+        PaletteChoice::Dark => &settings.dark_palette,
+        PaletteChoice::Light => &settings.light_palette,
+        PaletteChoice::Custom => &settings.custom_palette,
+    };
+    PanePreferences {
+        palette: Palette {
+            foreground: palette.foreground,
+            background: palette.background,
+            cursor: palette.cursor,
+            ansi: palette.ansi_colors(),
+        },
+        scrollback_lines: settings.history.max_lines.min(usize::MAX as u64) as usize,
+        scrollback_bytes: settings.history.max_bytes.min(usize::MAX as u64) as usize,
+        font_size: settings.font.size,
+        font_family: font_family.to_owned(),
+        directory_fallback,
+        launch_fallback,
+    }
+}
+
 /// Registers one live workspace for cross-window group transfers.
 pub(crate) fn register_workspace(
     workspace: &Entity<Workspace>,
@@ -722,25 +755,13 @@ impl Workspace {
         directory_fallback: bool,
         launch_fallback: bool,
     ) -> PanePreferences {
-        let palette = match spec.palette.unwrap_or(self.settings.palette) {
-            PaletteChoice::Dark => &self.settings.dark_palette,
-            PaletteChoice::Light => &self.settings.light_palette,
-            PaletteChoice::Custom => &self.settings.custom_palette,
-        };
-        PanePreferences {
-            palette: Palette {
-                foreground: palette.foreground,
-                background: palette.background,
-                cursor: palette.cursor,
-                ansi: palette.ansi_colors(),
-            },
-            scrollback_lines: self.settings.history.max_lines.min(usize::MAX as u64) as usize,
-            scrollback_bytes: self.settings.history.max_bytes.min(usize::MAX as u64) as usize,
-            font_size: self.settings.font.size,
-            font_family: self.font_family.clone(),
+        pane_preferences(
+            &self.settings,
+            &self.font_family,
+            spec,
             directory_fallback,
             launch_fallback,
-        }
+        )
     }
 
     fn remember_pane(&mut self) {

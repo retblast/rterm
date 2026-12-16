@@ -92,6 +92,7 @@ Options:
       --working-directory DIR Start in DIR (alias: --cwd)
       --restore               Restore the saved workspace layout
       --no-restore            Start a fresh workspace
+      --toggle                Show or hide the quick terminal
   -e PROGRAM [ARG...]         Run PROGRAM with literal arguments;
                               all remaining tokens are arguments
 
@@ -101,6 +102,12 @@ token after -e is literal, including --help and --.
 
 Without launch options, rterm restores the saved workspace. --no-restore
 starts fresh. --restore cannot be combined with a launch option.
+
+--toggle asks for the quick terminal. The first request starts a process
+that owns the quick terminal. Every later request shows the window when it
+is hidden and hides it when it is visible. The session keeps running
+while the window is hidden. --toggle cannot be combined with a launch
+option, --restore or --no-restore.
 
 Targets:
   local                      Run on this host (the default)
@@ -167,6 +174,11 @@ pub enum LaunchError {
     ConflictingDirectories,
     /// Restore options conflict with each other or with a launch option.
     ConflictingRestore {
+        /// A short explanation without user values.
+        message: &'static str,
+    },
+    /// The quick terminal action conflicts with another option.
+    ConflictingToggle {
         /// A short explanation without user values.
         message: &'static str,
     },
@@ -254,6 +266,7 @@ impl fmt::Display for LaunchError {
                 "give either a positional directory or --working-directory, not both"
             ),
             Self::ConflictingRestore { message } => write!(f, "{message}"),
+            Self::ConflictingToggle { message } => write!(f, "{message}"),
             Self::MissingCommand => write!(f, "option -e needs a program"),
             Self::EmptyOptionValue { option } => {
                 write!(f, "option {option} has an empty value")
@@ -1363,6 +1376,8 @@ pub struct CliLaunch {
     pub target: Option<LaunchTarget>,
     /// The saved-layout restoration policy.
     pub restore: RestorePolicy,
+    /// True when the command line asks for the quick terminal.
+    pub toggle: bool,
 }
 
 impl CliLaunch {
@@ -1386,12 +1401,23 @@ impl CliLaunch {
     }
 
     /// Returns true when this start should restore the saved layout.
+    ///
+    /// The quick terminal holds one pane. It never restores the saved
+    /// workspace.
     pub fn restore_enabled(&self) -> bool {
+        if self.toggle {
+            return false;
+        }
         match self.restore {
             RestorePolicy::Auto => !self.has_launch_selector(),
             RestorePolicy::Enabled => true,
             RestorePolicy::Disabled => false,
         }
+    }
+
+    /// Returns true when the command line asks for the quick terminal.
+    pub fn toggle_enabled(&self) -> bool {
+        self.toggle
     }
 }
 
@@ -1506,6 +1532,14 @@ where
                 index += 1;
                 continue;
             }
+            if text == Some("--toggle") {
+                if cli.toggle {
+                    return Err(LaunchError::DuplicateOption { option: "--toggle" });
+                }
+                cli.toggle = true;
+                index += 1;
+                continue;
+            }
             if text == Some("-e") || text == Some("--execute") {
                 let Some(program) = args.get(index + 1) else {
                     return Err(LaunchError::MissingCommand);
@@ -1608,6 +1642,16 @@ where
     }
     if cli.directory.is_some() && cli.working_directory.is_some() {
         return Err(LaunchError::ConflictingDirectories);
+    }
+    if cli.toggle && cli.has_launch_selector() {
+        return Err(LaunchError::ConflictingToggle {
+            message: "--toggle cannot be combined with a launch option",
+        });
+    }
+    if cli.toggle && cli.restore != RestorePolicy::Auto {
+        return Err(LaunchError::ConflictingToggle {
+            message: "--toggle cannot be combined with --restore or --no-restore",
+        });
     }
     if cli.restore == RestorePolicy::Enabled && cli.has_launch_selector() {
         return Err(LaunchError::ConflictingRestore {
@@ -1858,6 +1902,40 @@ mod tests {
         );
         let cli = parse_launch(vec![os("--restore")]);
         assert!(cli.restore_enabled());
+    }
+
+    #[test]
+    fn the_toggle_action_asks_for_the_quick_terminal() {
+        let cli = parse_launch(vec![os("--toggle")]);
+        assert!(cli.toggle_enabled());
+        // The quick terminal holds one pane. It never restores the
+        // saved workspace.
+        assert!(!cli.restore_enabled());
+        assert_eq!(
+            parse_cli(vec![os("--toggle"), os("--toggle")]).unwrap_err(),
+            LaunchError::DuplicateOption { option: "--toggle" }
+        );
+    }
+
+    #[test]
+    fn the_toggle_action_conflicts_with_other_options() {
+        for args in [
+            vec![os("--toggle"), os("/tmp")],
+            vec![os("--toggle"), os("--profile"), os("work")],
+            vec![os("--toggle"), os("--cwd"), os("/tmp")],
+            vec![os("--toggle"), os("--target"), os("ssh:box")],
+            vec![os("--toggle"), os("-e"), os("/bin/sh")],
+            vec![os("--toggle"), os("--restore")],
+            vec![os("--toggle"), os("--no-restore")],
+        ] {
+            assert!(
+                matches!(
+                    parse_cli(args).unwrap_err(),
+                    LaunchError::ConflictingToggle { .. }
+                ),
+                "the toggle action must stand alone"
+            );
+        }
     }
 
     #[test]
@@ -2764,6 +2842,7 @@ mod tests {
             "--profile",
             "--target",
             "--working-directory",
+            "--toggle",
         ] {
             assert!(USAGE.contains(needle), "USAGE lacks {needle}");
         }

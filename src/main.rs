@@ -2,7 +2,7 @@ use rterm::{
     fonts,
     launch::{self, LaunchSpec},
     layout::{LayoutService, LayoutState, LayoutStore},
-    settings, theme, ui, window,
+    quick, settings, theme, ui, window,
 };
 use std::{process::ExitCode, sync::Arc};
 
@@ -20,6 +20,20 @@ fn main() -> ExitCode {
         }
     };
     let restore = cli.restore_enabled();
+    // The quick terminal action talks to a running instance. The first
+    // request starts the process that owns the quick terminal.
+    let owner = if cli.toggle_enabled() {
+        match quick::request() {
+            Ok(quick::Action::Handled) => return ExitCode::SUCCESS,
+            Ok(quick::Action::Owned(owner)) => Some(owner),
+            Err(error) => {
+                eprintln!("rterm: cannot reach the quick terminal: {error}");
+                return ExitCode::from(2);
+            }
+        }
+    } else {
+        None
+    };
 
     let loaded = match settings::SettingsStore::default_store() {
         Some(store) => match store.load_file() {
@@ -88,12 +102,43 @@ fn main() -> ExitCode {
     } else {
         Vec::new()
     };
-    let layout_service =
-        store.map(|store| Arc::new(LayoutService::start_with_windows(store, initial_windows)));
+    // The quick terminal owns no layout. The layout writer stays off in
+    // that mode, so the saved workspace of the user is never replaced.
+    let layout_service = if owner.is_some() {
+        None
+    } else {
+        store.map(|store| Arc::new(LayoutService::start_with_windows(store, initial_windows)))
+    };
 
     gpui_kit::application().run(move |cx| {
         gpui_kit::init(cx);
         theme::install(cx);
+
+        let root = resolved.to_spec();
+        // The quick terminal owns the process. The window hides and
+        // shows on request. The process stays alive without a window,
+        // so the session of the quick terminal survives the hide.
+        if let Some(owner) = owner {
+            cx.set_quit_mode(gpui_kit::QuitMode::Explicit);
+            cx.on_window_closed(move |cx, _window_id| {
+                // The quick terminal hides itself on request. The
+                // process stays alive, so the next request can show the
+                // window again with the same session. A close from the
+                // user ends the process.
+                if quick::Quick::closed(cx) {
+                    return;
+                }
+                cx.quit();
+            })
+            .detach();
+            let preferences =
+                ui::pane_preferences(&effective, &effective.font.grid, &root, false, false);
+            // The system preference and the setting of the user both
+            // ask for an instant movement.
+            let reduced = effective.reduce_motion || cx.reduce_motion();
+            quick::start(owner, root, preferences, reduced, cx);
+            return;
+        }
 
         let close_service = layout_service.clone();
         cx.on_window_closed(move |cx, window_id| {
@@ -120,7 +165,6 @@ fn main() -> ExitCode {
             .detach();
         }
 
-        let root = resolved.to_spec();
         if restore && !saved.windows.is_empty() {
             let mut opened = 0;
             for (index, state) in saved.windows.iter().enumerate() {

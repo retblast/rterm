@@ -61,6 +61,48 @@ local shell. A remote profile also starts a local shell. A removed profile
 program falls back to the default shell. A missing working directory falls
 back to the default launch directory.
 
+## Quick terminal
+
+`rterm --toggle` opens a quick terminal window. The window holds one
+pane. A second request hides it, and a third request shows it again.
+The shell session keeps running while the window is hidden, so the
+working directory, the scrollback and the running programs stay.
+
+The first request starts the process that owns the quick terminal.
+Later requests go to that process through a socket in the runtime
+directory, so only one quick terminal runs at a time. The owner keeps
+the socket and the lock file under `$XDG_RUNTIME_DIR/rterm`, or under
+`$TMPDIR/rterm-UID` when the session has no runtime directory. Both
+files are owner-only. The session ends when the owner process ends.
+
+The window asks for the full width of the usable area of the display
+and about 42 percent of its height. The usable area leaves out the
+panels of the compositor. The compositor owns the placement: rterm
+never changes a compositor setting, so a panel rule, a window rule or
+a float rule still applies. The window opens with a short slide. The
+slide is instant when the system or the settings file asks for reduced
+motion. The focus returns to the window that had it when the quick
+terminal hides.
+
+Bind the action in Hyprland. Put the binding in
+`~/.config/hypr/hyprland.conf`.
+
+```ini
+bind = $mainMod, grave, exec, rterm --toggle
+```
+
+Use `rterm` from the installed package. A development build needs the
+full path to the binary.
+
+The action stands alone. It cannot be combined with a directory, a
+profile, a target, `-e`, `--restore` or `--no-restore`. It never
+restores the saved workspace layout and never writes one.
+
+The quick terminal shows the grid of one pane. It has no notebook tabs,
+no splits and no status strip. It reads the settings file when it
+starts. A later change to the settings file applies to the next start
+of the quick terminal.
+
 ## Containers and SSH
 
 Use `--target` to select a launch context. The menu also has an
@@ -383,13 +425,18 @@ nix develop .#smoke -c python3 -u scripts/smoke.py --keys /tmp/rterm-keys-test e
 nix develop .#smoke -c python3 -u scripts/smoke.py --ime /tmp/rterm-ime-test env -u LD_LIBRARY_PATH nix run .# --
 nix develop .#smoke -c python3 -u scripts/smoke.py --targets /tmp/rterm-targets-test env -u LD_LIBRARY_PATH nix run .# --
 nix develop .#smoke -c python3 -u scripts/smoke.py --workspace /tmp/rterm-workspace-test env -u LD_LIBRARY_PATH nix run .# --
+nix develop .#smoke -c python3 -u scripts/smoke.py --quick /tmp/rterm-quick-test env -u LD_LIBRARY_PATH nix run .# --
 ```
 
 The `--targets` mode uses fake container clients. It checks explicit target
 selection and new-tab target inheritance through text markers. It does not
 inspect screenshots. The `--workspace` mode also uses text markers. It checks
 nested split focus, directional movement, reversible pane zoom, tab focus
-restoration and busy close confirmation without taking screenshots.
+restoration and busy close confirmation without taking screenshots. The
+`--quick` mode starts the client with `--toggle` and sends two more
+requests. It checks that the window hides and shows again, that the owner
+process and its shell stay alive across the hide, and that the session is
+the same one after the show.
 
 For a debug build, first run `nix develop -c cargo build --locked`.
 Omit the arguments after the output directory to test that build.

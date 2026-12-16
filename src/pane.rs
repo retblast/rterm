@@ -310,6 +310,15 @@ impl Pane {
             images: RefCell::new(HashMap::new()),
         }
     }
+
+    /// The focus handle of the terminal.
+    ///
+    /// The quick terminal uses the handle to move the focus after the
+    /// window opens again.
+    pub fn focus_handle(&self) -> FocusHandle {
+        self.focus.clone()
+    }
+
     /// Release the textures of the images of the session.
     ///
     /// The app owns the textures of the windows. They are released when

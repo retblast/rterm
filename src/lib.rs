@@ -6,6 +6,7 @@ pub mod layout;
 pub mod links;
 pub mod notify;
 pub mod pane;
+pub mod quick;
 pub mod settings;
 pub mod theme;
 pub mod ui;
