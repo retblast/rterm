@@ -739,7 +739,7 @@ impl Vt {
                 let uri = unsafe { cell.link.copy() };
                 if uri != link_text {
                     link_text = uri;
-                    link = crate::links::destination(&link_text).map(|uri| Arc::<str>::from(uri));
+                    link = crate::links::destination(&link_text).map(Arc::<str>::from);
                 }
                 cells.push(Cell {
                     text: unsafe { cell.text.copy() },

@@ -934,23 +934,19 @@ fn apply_update(table: &mut toml::Table, update: &SettingsUpdate) -> Result<(), 
             for (tag, value) in features {
                 values.insert(tag.clone(), toml::Value::Integer(i64::from(*value)));
             }
-            set_in(table, "font", "features", toml::Value::Table(values));
-            Ok(())
+            set_in(table, "font", "features", toml::Value::Table(values))
         }
-        SettingsUpdate::SetFontFallbacks(fallbacks) => {
-            set_in(
-                table,
-                "font",
-                "fallbacks",
-                toml::Value::Array(
-                    fallbacks
-                        .iter()
-                        .map(|alias| toml::Value::String(alias.clone()))
-                        .collect(),
-                ),
-            );
-            Ok(())
-        }
+        SettingsUpdate::SetFontFallbacks(fallbacks) => set_in(
+            table,
+            "font",
+            "fallbacks",
+            toml::Value::Array(
+                fallbacks
+                    .iter()
+                    .map(|alias| toml::Value::String(alias.clone()))
+                    .collect(),
+            ),
+        ),
         SettingsUpdate::SetHighContrast(value) => {
             set_top(table, "high_contrast", toml::Value::Boolean(*value));
             Ok(())

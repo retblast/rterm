@@ -178,13 +178,13 @@ pub fn destination(image: &Image, placement: &Placement, area: Rect) -> Option<(
     if placement.source_width == 0 || placement.source_height == 0 {
         return None;
     }
-    let source_width = f32::from(placement.source_width);
-    let source_height = f32::from(placement.source_height);
+    let source_width = placement.source_width as f32;
+    let source_height = placement.source_height as f32;
     let full = Rect {
-        x: area.x - (f32::from(placement.source_x) / source_width) * area.width,
-        y: area.y - (f32::from(placement.source_y) / source_height) * area.height,
-        width: area.width * (f32::from(image.width) / source_width),
-        height: area.height * (f32::from(image.height) / source_height),
+        x: area.x - (placement.source_x as f32 / source_width) * area.width,
+        y: area.y - (placement.source_y as f32 / source_height) * area.height,
+        width: area.width * (image.width as f32 / source_width),
+        height: area.height * (image.height as f32 / source_height),
     };
     Some((area, full))
 }
@@ -207,7 +207,7 @@ pub fn to_rgba(format: Format, pixels: &[u8], width: u32, height: u32) -> Option
     match format {
         Format::Rgba => out.extend_from_slice(&pixels[..count * 4]),
         Format::Rgb => {
-            for pixel in pixels[..count * 3].chunks_exact(3) {
+            for pixel in pixels[..count * 3].as_chunks::<3>().0 {
                 out.extend_from_slice(&[pixel[0], pixel[1], pixel[2], 255]);
             }
         }
@@ -217,7 +217,7 @@ pub fn to_rgba(format: Format, pixels: &[u8], width: u32, height: u32) -> Option
             }
         }
         Format::GrayAlpha => {
-            for pixel in pixels[..count * 2].chunks_exact(2) {
+            for pixel in pixels[..count * 2].as_chunks::<2>().0 {
                 out.extend_from_slice(&[pixel[0], pixel[0], pixel[0], pixel[1]]);
             }
         }
@@ -235,7 +235,7 @@ mod tests {
             generation: 1,
             width,
             height,
-            pixels: Arc::new(vec![0; (width * height * 4) as usize]),
+            pixels: Arc::from(vec![0u8; (width * height * 4) as usize]),
         }
     }
 
@@ -282,7 +282,7 @@ mod tests {
     #[test]
     fn short_pixels_are_refused() {
         assert!(to_rgba(Format::Rgba, &[1, 2, 3], 1, 1).is_none());
-        assert!(to_rgba(Format::Gray, &[1, 2], 2, 1).is_none());
+        assert!(to_rgba(Format::Gray, &[1], 2, 1).is_none());
     }
 
     #[test]

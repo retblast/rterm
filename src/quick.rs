@@ -248,6 +248,7 @@ pub fn request() -> io::Result<Action> {
         .read(true)
         .write(true)
         .create(true)
+        .truncate(false)
         .mode(0o600)
         .open(&paths.lock)?;
     // A lock file that came from an older run may have a wider mode.
@@ -343,7 +344,7 @@ impl Quick {
                 }
                 None => cx.new(|cx| Pane::new_with_preferences(spec, preferences, window, cx)),
             };
-            cx.new(|cx| QuickView::new(pane, reduced))
+            cx.new(|_cx| QuickView::new(pane, reduced))
         });
         match opened {
             Ok((handle, view)) => {
@@ -570,7 +571,7 @@ fn height(area: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{MAX_HEIGHT, Request, height};
 
     #[test]
     fn the_request_bytes_are_distinct() {

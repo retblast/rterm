@@ -957,7 +957,7 @@ impl Workspace {
         let pane = cx.new(|cx| Pane::new_with_preferences(spec, preferences, window, cx));
         // The textures of the images live in the windows of the app.
         // They are released when the pane goes away.
-        cx.observe_release(&pane, |pane, cx| {
+        cx.observe_release(&pane, |_, pane, cx| {
             pane.release_images(cx);
         })
         .detach();
