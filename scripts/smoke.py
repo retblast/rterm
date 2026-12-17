@@ -2,6 +2,7 @@
 """Run the Wayland acceptance checks in a disposable session."""
 
 import argparse
+import base64
 import json
 import os
 import shutil
@@ -16,9 +17,18 @@ import time
 import tomllib
 from pathlib import Path
 
+# The root of the checkout. The nested compositor uses the helpers that
+# live next to the smoke suite.
+ROOT = Path(__file__).resolve().parents[1]
+
 # The 1360 × 928 fixture uses a 9 × 21 cell and a 5 px glass border.
 GUTTER, HEADER, STATUS = 5, 40, 40
 GRID_X, GRID_Y = GUTTER + 10, HEADER + 8
+
+# The ligature check runs the fixture twice. The first run turns the
+# feature on, the second run turns it off.
+LIGATURE_RUNS = []
+LIGATURE_FEATURE = True
 
 # All input goes to this isolated Bash session. A marker requires the shell
 # to receive and execute the command. A screen capture alone cannot prove it.
@@ -726,15 +736,27 @@ def quick_session(home, pid, _pointer):
     """Toggle the quick terminal and keep one session across the hide."""
     executable = Path(f"/proc/{pid}/exe").resolve()
 
-    def mapped():
-        nodes = sway("-t", "get_tree").get("nodes", [])
+    def windows():
+        found = []
 
         def visit(node):
-            if node.get("pid") == pid:
-                return True
-            return any(visit(child) for child in node.get("nodes", []))
+            if node.get("pid"):
+                found.append(node)
+            for child in node.get("nodes", []):
+                visit(child)
 
-        return any(visit(node) for node in nodes)
+        for node in sway("-t", "get_tree").get("nodes", []):
+            visit(node)
+        return found
+
+    def mapped():
+        return any(node.get("pid") == pid for node in windows())
+
+    def window(owner):
+        return next((node for node in windows() if node.get("pid") == owner), None)
+
+    def focused():
+        return next((node for node in windows() if node.get("focused")), None)
 
     def shells():
         path = home / "pids"
@@ -742,31 +764,855 @@ def quick_session(home, pid, _pointer):
             return []
         return [int(value) for value in path.read_text().splitlines() if value.isdigit()]
 
-    def toggle():
+    def toggle(env=None):
         # The request reaches the running owner through its socket. The
         # process must not start a second window.
         result = sp.run(
             [executable, "--toggle"],
             cwd=home / "work",
-            env={**os.environ, "NO_COLOR": "1"},
+            env=env or {**os.environ, "NO_COLOR": "1"},
             timeout=15,
             capture_output=True,
         )
         assert result.returncode == 0, (result.returncode, result.stderr.decode())
 
+    def shell(command, marker):
+        path = home / marker
+        path.unlink(missing_ok=True)
+        enter(command)
+        return wait_for(
+            lambda: path.is_file() and path.read_text().strip(), marker, 10
+        ).strip()
+
+    def screenshot():
+        """The pixels of the display with the size of the image."""
+        raw = run("grim", "-t", "ppm", "-")
+        parts = raw.split(b"\n", 3)
+        assert parts[0] == b"P6", parts[0]
+        width, height = (int(value) for value in parts[1].split())
+        return width, height, parts[3]
+
+    def content_bottom(width, height, data, column):
+        """The last row that holds a pixel of the window content."""
+        bottom = -1
+        for row in range(height):
+            index = (row * width + column) * 3
+            if data[index] or data[index + 1] or data[index + 2]:
+                bottom = row
+        return bottom
+
+    def opening_frames(settled, limit=6.0):
+        """Capture the display while the window opens."""
+        frames = []
+        started = time.monotonic()
+        while time.monotonic() - started < limit:
+            width, height, data = screenshot()
+            bottom = content_bottom(width, height, data, width // 2)
+            frames.append((round(time.monotonic() - started, 3), bottom))
+            if bottom >= settled:
+                break
+        return frames
+
+    def moving_rows(frames, settled):
+        """The rows that show the window in the middle of its movement."""
+        return [bottom for _, bottom in frames if 0 < bottom < settled - 20]
+
     wait_for(mapped, "quick terminal window", 30)
     first = wait_for(lambda: shells() or None, "quick terminal shell", 30)
     assert len(first) == 1, first
+    wait_for(
+        lambda: focused() is not None and focused().get("pid") == pid,
+        "quick terminal focus",
+        15,
+    )
+    # The session keeps its size across a hide. No resize signal may reach
+    # the shell while the window is hidden.
+    before = shell("stty size > $HOME/qbefore", "qbefore")
+    enter("trap 'stty size >> $HOME/qwinch' WINCH")
+    time.sleep(0.2)
+    initial_rect = window(pid)["rect"]
+    settled = initial_rect["y"] + initial_rect["height"] - 18
+    enter("paint")
+    time.sleep(0.3)
+
     # The second request hides the window. The process and the shell stay.
     toggle()
     wait_for(lambda: not mapped(), "hidden quick terminal window", 20)
     assert Path(f"/proc/{pid}").exists(), "The owner process ended with the window"
     assert Path(f"/proc/{first[0]}").exists(), "The shell ended with the window"
-    # The third request shows the window again with the same session.
+    time.sleep(0.4)
+    assert not (home / "qwinch").exists(), (home / "qwinch").read_text()
+
+    # The third request shows the window again with the same session. The
+    # window slides into place while it opens.
+    toggle()
+    frames = opening_frames(settled)
+    wait_for(mapped, "shown quick terminal window", 30)
+    wait_for(
+        lambda: focused() is not None and focused().get("pid") == pid,
+        "quick terminal focus after show",
+        15,
+    )
+    time.sleep(0.5)
+    after = shell("stty size > $HOME/qafter", "qafter")
+    assert before == after, (before, after)
+    assert window(pid)["rect"] == initial_rect, (initial_rect, window(pid)["rect"])
+    if (home / "qwinch").exists():
+        entries = (home / "qwinch").read_text().splitlines()
+        assert all(line.strip() == before for line in entries), (before, entries)
+    capture("quick-shown")
+    assert shells() == first, (first, shells())
+    moving = moving_rows(frames, settled)
+    assert moving, f"The window did not move while it opened: {frames}"
+    assert frames[-1][1] >= settled, frames
+    print("Opening frames", frames, flush=True)
+
+    # The fourth request hides the window again. The session stays alive and
+    # the shell gets no resize signal.
+    toggle()
+    wait_for(lambda: not mapped(), "hidden quick terminal window", 20)
+    time.sleep(0.4)
+    assert not (home / "qwinch").exists(), (home / "qwinch").read_text()
+    assert shells() == first, (first, shells())
+
+    # A second owner with reduced motion must open without the slide. It
+    # runs in its own home and its own runtime directory, so it does not
+    # touch the session of the first owner.
+    reduced_home = home / "reduced"
+    (reduced_home / "work").mkdir(parents=True)
+    (reduced_home / "run").mkdir(mode=0o700)
+    (reduced_home / ".config" / "rterm").mkdir(parents=True)
+    (reduced_home / ".config" / "rterm" / "config.toml").write_text(
+        "version = 1\nreduce_motion = true\n"
+    )
+    (reduced_home / ".bashrc").write_text(BASHRC)
+    bash = shutil.which("bash")
+    reduced_shell = reduced_home / "shell"
+    reduced_shell.write_text(
+        f'#!{bash}\nexec {bash} --noprofile --rcfile "$HOME/.bashrc" -i\n'
+    )
+    reduced_shell.chmod(0o700)
+    reduced_env = {
+        **os.environ,
+        "HOME": str(reduced_home),
+        "XDG_RUNTIME_DIR": str(reduced_home / "run"),
+        "XDG_CONFIG_HOME": str(reduced_home / ".config"),
+        "XDG_STATE_HOME": str(reduced_home / "state"),
+        "SHELL": str(reduced_shell),
+        # The private runtime directory holds the socket of the second
+        # owner. The display of the fixture keeps its own path.
+        "WAYLAND_DISPLAY": str(
+            Path(os.environ["XDG_RUNTIME_DIR"]) / os.environ["WAYLAND_DISPLAY"]
+        ),
+        "NO_COLOR": "1",
+    }
+    reduced_log = (output / "quick-reduced.log").open("wb")
+    reduced = sp.Popen(
+        [str(executable), "--toggle"],
+        cwd=reduced_home / "work",
+        env=reduced_env,
+        stdout=reduced_log,
+        stderr=reduced_log,
+    )
+    try:
+        wait_for(
+            lambda: window(reduced.pid) is not None, "reduced motion window", 30
+        )
+        wait_for(
+            lambda: focused() is not None and focused().get("pid") == reduced.pid,
+            "reduced motion focus",
+            15,
+        )
+        reduced_rect = window(reduced.pid)["rect"]
+        reduced_settled = reduced_rect["y"] + reduced_rect["height"] - 18
+        toggle(reduced_env)
+        wait_for(
+            lambda: window(reduced.pid) is None, "hidden reduced motion window", 20
+        )
+        time.sleep(0.4)
+        toggle(reduced_env)
+        reduced_frames = opening_frames(reduced_settled)
+        wait_for(
+            lambda: window(reduced.pid) is not None, "shown reduced motion window", 30
+        )
+        assert not moving_rows(reduced_frames, reduced_settled), reduced_frames
+        assert reduced_frames[-1][1] >= reduced_settled, reduced_frames
+        print("Reduced motion frames", reduced_frames, flush=True)
+    finally:
+        reduced.terminate()
+        try:
+            reduced.wait(timeout=5)
+        except sp.TimeoutExpired:
+            reduced.kill()
+            reduced.wait(timeout=5)
+        reduced_log.close()
+
+    # The quick terminal comes back for the focus checks below.
     toggle()
     wait_for(mapped, "shown quick terminal window", 30)
-    assert shells() == first, (first, shells())
+    wait_for(
+        lambda: focused() is not None and focused().get("pid") == pid,
+        "quick terminal focus",
+        15,
+    )
+
+    # A second window holds the focus. The compositor returns the focus
+    # to it when the quick terminal hides.
+    focus_home = home / "focus"
+    (focus_home / "work").mkdir(parents=True)
+    holder = focus_home / "shell"
+    holder.write_text(f"#!{shutil.which('bash')}\nexec sleep 60\n")
+    holder.chmod(0o700)
+    log = (output / "quick-focus.log").open("wb")
+    other = sp.Popen(
+        [str(executable), str(focus_home / "work")],
+        cwd=focus_home / "work",
+        env={
+            **os.environ,
+            "NO_COLOR": "1",
+            "HOME": str(focus_home),
+            "XDG_CONFIG_HOME": str(focus_home / ".config"),
+            "XDG_STATE_HOME": str(focus_home / "state"),
+            "SHELL": str(holder),
+        },
+        stdout=log,
+        stderr=log,
+    )
+    try:
+
+        def other_mapped():
+            return window(other.pid) is not None
+
+        wait_for(other_mapped, "second window", 20)
+        wait_for(
+            lambda: focused() is not None and focused().get("pid") == other.pid,
+            "second window focus",
+            15,
+        )
+        toggle()
+        wait_for(lambda: not mapped(), "hidden quick terminal window", 20)
+        wait_for(
+            lambda: focused() is not None and focused().get("pid") == other.pid,
+            "focus return to the second window",
+            15,
+        )
+        assert Path(f"/proc/{pid}").exists(), "The owner process ended with the window"
+        assert shells() == first, (first, shells())
+        # A fifth request shows it again and a sixth hides it. The focus
+        # returns to the second window each time.
+        toggle()
+        wait_for(mapped, "shown quick terminal window", 30)
+        wait_for(
+            lambda: focused() is not None and focused().get("pid") == pid,
+            "quick terminal focus",
+            15,
+        )
+        toggle()
+        wait_for(lambda: not mapped(), "hidden quick terminal window", 20)
+        wait_for(
+            lambda: focused() is not None and focused().get("pid") == other.pid,
+            "focus return to the second window",
+            15,
+        )
+        assert shells() == first, (first, shells())
+    finally:
+        other.terminate()
+        try:
+            other.wait(timeout=5)
+        except sp.TimeoutExpired:
+            other.kill()
+            other.wait(timeout=5)
+        log.close()
     print("Quick terminal toggle, hidden session and single owner passed")
+
+
+def hypr_config(rules):
+    """The Hyprland configuration of the nested compositor."""
+    return "\n".join(
+        [
+            'hl.monitor({output="",mode="1360x928@60",position="auto-right",scale="1"})',
+            """hl.config({
+ xwayland={enabled=false},
+ animations={enabled=false},
+ general={gaps_in=0,gaps_out=0,border_size=0},
+ decoration={blur={enabled=false},rounding=0,shadow={enabled=false}},
+ misc={disable_hyprland_logo=true,disable_splash_rendering=true,disable_watchdog_warning=true,disable_hyprland_guiutils_check=true,disable_xdg_env_checks=true},
+ ecosystem={no_update_news=true,no_donation_nag=true},
+})""",
+            *rules,
+            "",
+        ]
+    )
+
+
+def hypr_start(root, rules):
+    """Start a nested Hyprland and return the environment of its clients."""
+    # The socket of the compositor lives below its runtime directory. The
+    # path has to stay short, so the runtime directory has its own short
+    # name in the temporary directory.
+    run_dir = Path(tempfile.mkdtemp(prefix="rh", dir="/tmp"))
+    run_dir.chmod(0o700)
+    home = root / "home"
+    for name in (".config", ".cache", ".local/share", ".local/state"):
+        (home / name).mkdir(parents=True, exist_ok=True)
+    # The nested compositor runs inside the outer fixture. Its own socket
+    # lives in a private runtime directory.
+    outer = Path(os.environ["XDG_RUNTIME_DIR"]) / os.environ["WAYLAND_DISPLAY"]
+    (run_dir / "outer-wl").symlink_to(outer)
+    config = root / "hyprland.lua"
+    config.write_text(hypr_config(rules))
+    env = {
+        **os.environ,
+        "HOME": str(home),
+        "XDG_RUNTIME_DIR": str(run_dir),
+        "XDG_CONFIG_HOME": str(home / ".config"),
+        "XDG_CACHE_HOME": str(home / ".cache"),
+        "XDG_DATA_HOME": str(home / ".local/share"),
+        "XDG_STATE_HOME": str(home / ".local/state"),
+        "LIBSEAT_BACKEND": "disabled",
+        "HYPRLAND_NO_SD_VARS": "1",
+        "HYPRLAND_NO_SD_NOTIFY": "1",
+        "HYPRLAND_NO_RT": "1",
+        "XDG_CURRENT_DESKTOP": "Hyprland",
+        "WAYLAND_DISPLAY": "outer-wl",
+    }
+    env.pop("HYPRLAND_INSTANCE_SIGNATURE", None)
+    env.pop("SWAYSOCK", None)
+    log = (root / "hyprland.log").open("wb")
+    # The version clamp keeps the nested compositor inside the protocol
+    # versions of the outer fixture.
+    server = sp.Popen(
+        [
+            sys.executable,
+            str(ROOT / "scripts" / "wayland_bind_clamp.py"),
+            "--",
+            "Hyprland",
+            "--config",
+            str(config),
+        ],
+        env=env,
+        stdout=log,
+        stderr=log,
+        start_new_session=True,
+    )
+    try:
+        signature = None
+        end = time.monotonic() + 30
+        while time.monotonic() < end:
+            if server.poll() is not None:
+                log.flush()
+                tail = (root / "hyprland.log").read_text(errors="replace")[-800:]
+                raise RuntimeError(f"The nested Hyprland ended. {tail}")
+            for path in (run_dir / "hypr").glob("*"):
+                if (path / ".socket.sock").exists():
+                    signature = path.name
+                    break
+            if signature:
+                break
+            time.sleep(0.1)
+        if not signature:
+            log.flush()
+            tail = (root / "hyprland.log").read_text(errors="replace")[-800:]
+            raise RuntimeError(f"The nested Hyprland did not start. {tail}")
+        control = {**env, "HYPRLAND_INSTANCE_SIGNATURE": signature}
+        instance = next(
+            item
+            for item in json.loads(run("hyprctl", "-j", "instances", env=control))
+            if item["instance"] == signature
+        )
+        client = {**control, "WAYLAND_DISPLAY": instance["wl_socket"]}
+    except Exception:
+        # The compositor never started. Stop it and remove its runtime
+        # directory, so a failed run leaves nothing behind.
+        try:
+            os.killpg(server.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            server.wait(timeout=5)
+        except sp.TimeoutExpired:
+            os.killpg(server.pid, signal.SIGKILL)
+            server.wait(timeout=5)
+        log.close()
+        shutil.rmtree(run_dir, ignore_errors=True)
+        raise
+    return server, log, client, run_dir
+
+
+def hypr_shell_home(root, name):
+    """A home directory with the shell of the fixture."""
+    home = root / name
+    for part in (".config", ".cache", ".local/share", ".local/state", "work"):
+        (home / part).mkdir(parents=True, exist_ok=True)
+    (home / ".bashrc").write_text(BASHRC)
+    bash = shutil.which("bash")
+    shell = home / "shell"
+    shell.write_text(
+        f'#!{bash}\nexec {bash} --noprofile --rcfile "$HOME/.bashrc" -i\n'
+    )
+    shell.chmod(0o700)
+    return home, shell
+
+
+def hypr_phase(root, rules, executable, label, focus_return=False):
+    """Run the quick terminal inside a nested Hyprland compositor."""
+    server, log, compositor, run_dir = hypr_start(root, rules)
+    client = None
+    other = None
+    try:
+        errors = run("hyprctl", "configerrors", env=compositor).decode().strip()
+        assert not errors, errors
+        monitors = json.loads(run("hyprctl", "-j", "monitors", env=compositor))
+        assert len(monitors) == 1, monitors
+        monitor = monitors[0]
+        width, height = monitor["width"], monitor["height"]
+        home, shell = hypr_shell_home(root, "client")
+        env = {
+            **compositor,
+            "HOME": str(home),
+            "XDG_CONFIG_HOME": str(home / ".config"),
+            "XDG_CACHE_HOME": str(home / ".cache"),
+            "XDG_DATA_HOME": str(home / ".local/share"),
+            "XDG_STATE_HOME": str(home / ".local/state"),
+            "SHELL": str(shell),
+            "SMOKE_PATH": os.environ["PATH"],
+            "NO_COLOR": "1",
+        }
+        client = sp.Popen(
+            [str(executable), "--toggle"],
+            cwd=home / "work",
+            env=env,
+            stdout=log,
+            stderr=log,
+        )
+
+        def clients():
+            return json.loads(run("hyprctl", "-j", "clients", env=compositor))
+
+        def quick():
+            return next(
+                (item for item in clients() if item.get("pid") == client.pid), None
+            )
+
+        def active():
+            return json.loads(run("hyprctl", "-j", "activewindow", env=compositor))
+
+        def request():
+            result = sp.run(
+                [str(executable), "--toggle"],
+                cwd=home / "work",
+                env=env,
+                timeout=15,
+                capture_output=True,
+            )
+            assert result.returncode == 0, (result.returncode, result.stderr.decode())
+
+        wait_for(lambda: quick(), "the quick terminal window", 30)
+        wait_for(lambda: (home / "pids").exists(), "the quick terminal shell", 30)
+        time.sleep(0.8)
+        window = quick()
+        assert window["floating"], window
+        if label == "panel":
+            # The window rule of the compositor owns the placement.
+            assert window["at"] == [40, 60], window
+            assert window["size"] == [760, 300], window
+        else:
+            # Without a size rule the window keeps the size that it asked
+            # for: the full width and 42 percent of the height.
+            assert window["size"][0] == width, window
+            assert abs(window["size"][1] - height * 0.42) <= 1.5, window
+        size = window["size"]
+        # The fixture uses a 9 × 21 cell.
+        rows = int((size[1] - 16) / 21)
+        pad = 10 if size[0] > 400 else 6
+        columns = int((size[0] - 2 * pad) / 9)
+
+        def type_command(command):
+            sp.run(
+                ["wtype", "-s", "500", "-d", "20", command, "-k", "Return"],
+                env=compositor,
+                check=True,
+                timeout=10,
+            )
+
+        def grid_size(marker):
+            path = home / marker
+            path.unlink(missing_ok=True)
+            type_command(f"stty size > $HOME/{marker}")
+            return wait_for(
+                lambda: path.is_file() and path.read_text().strip(), marker, 10
+            ).strip()
+
+        assert grid_size("size") == f"{rows} {columns}", (rows, columns)
+        first_shell = (home / "pids").read_text().split()
+
+        # The window hides and shows again with the same session and the
+        # same size.
+        request()
+        wait_for(lambda: not quick(), "the hidden quick terminal window", 20)
+        time.sleep(0.4)
+        request()
+        wait_for(lambda: quick(), "the shown quick terminal window", 30)
+        time.sleep(0.6)
+        shown = quick()
+        assert shown["at"] == window["at"], (window, shown)
+        assert shown["size"] == window["size"], (window, shown)
+        assert (home / "pids").read_text().split() == first_shell
+        assert grid_size("size2") == f"{rows} {columns}"
+        sp.run(
+            ["grim", str(output / f"hypr-{label}.png")],
+            env=compositor,
+            check=True,
+            timeout=15,
+        )
+
+        if focus_return:
+            # A second window holds the focus. The compositor returns the
+            # focus to it when the quick terminal hides.
+            other_home, other_shell = hypr_shell_home(root, "other")
+            other_env = {
+                **compositor,
+                "HOME": str(other_home),
+                "XDG_CONFIG_HOME": str(other_home / ".config"),
+                "XDG_CACHE_HOME": str(other_home / ".cache"),
+                "XDG_DATA_HOME": str(other_home / ".local/share"),
+                "XDG_STATE_HOME": str(other_home / ".local/state"),
+                "SHELL": str(other_shell),
+                "SMOKE_PATH": os.environ["PATH"],
+                "NO_COLOR": "1",
+            }
+            other = sp.Popen(
+                [str(executable), str(other_home / "work")],
+                cwd=other_home / "work",
+                env=other_env,
+                stdout=log,
+                stderr=log,
+            )
+            wait_for(lambda: len(clients()) >= 2, "the second window", 30)
+            wait_for(
+                lambda: active().get("pid") == other.pid,
+                "the focus of the second window",
+                15,
+            )
+            request()
+            wait_for(lambda: not quick(), "the hidden quick terminal window", 20)
+            assert active().get("pid") == other.pid, active()
+        print(
+            f"Hyprland {label} window",
+            window["at"],
+            window["size"],
+            f"{rows} {columns}",
+            flush=True,
+        )
+    finally:
+        for process in (client, other):
+            if process is None:
+                continue
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except sp.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+        try:
+            os.killpg(server.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            server.wait(timeout=5)
+        except sp.TimeoutExpired:
+            try:
+                os.killpg(server.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            server.wait(timeout=5)
+        log.close()
+        shutil.rmtree(run_dir, ignore_errors=True)
+
+
+def hypr_session(_home, executable, _pointer):
+    """Check the quick terminal inside a nested Hyprland compositor.
+
+    The second argument is the path of the client. The outer fixture runs
+    no client of its own, so the output of the nested compositor keeps the
+    size of the fixture.
+    """
+    executable = Path(executable)
+    root = Path(tempfile.mkdtemp(prefix="rterm-hypr-", dir="/tmp"))
+    root.chmod(0o700)
+    try:
+        hypr_phase(
+            root / "float",
+            [
+                'hl.window_rule({ name="float", match={ class="^rterm$" },'
+                " float=true })"
+            ],
+            executable,
+            "float",
+        )
+        hypr_phase(
+            root / "panel",
+            [
+                'hl.window_rule({ name="panel", match={ class="^rterm$" },'
+                ' float=true, move="40 60", size="760 300" })'
+            ],
+            executable,
+            "panel",
+            focus_return=True,
+        )
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+    print("Hyprland placement, session size and focus return passed")
+
+
+def links_session(home, _pid, pointer):
+    """Open a link only after the user confirms the real destination."""
+    opened = home / "opened"
+
+    def pixels(region):
+        return run("grim", "-g", region, "-t", "ppm", "-").split(b"\n", 3)[3]
+
+    def grey_count(region):
+        strip = pixels(region)
+        return sum(
+            1
+            for index in range(0, len(strip), 3)
+            if abs(strip[index] - 80) < 12
+            and abs(strip[index + 1] - 80) < 12
+            and abs(strip[index + 2] - 80) < 12
+        )
+
+    def panel_visible():
+        # The confirmation panel draws a grey border near the bottom of the
+        # pane. The paper of the grid is dark and has no such border.
+        return grey_count("30,780 1300x100") > 20
+
+    def confirm(x, y):
+        """Control click a cell and wait for the confirmation panel."""
+        wait_for(lambda: not panel_visible(), "no open panel")
+        # The modifier must stay held while the pointer clicks.
+        with sp.Popen(["wtype", "-M", "ctrl", "-s", "2500"]) as keyboard:
+            time.sleep(0.4)
+            pointer.move(x, y)
+            time.sleep(0.2)
+            pointer.button(True)
+            pointer.button(False)
+            wait_for(panel_visible, "the link panel", 6)
+            capture("link-panel")
+        assert keyboard.wait(timeout=8) == 0
+
+    def uri_of(text):
+        """The destination that the opener received."""
+        wait_for(opened.is_file, "the desktop opener")
+        lines = opened.read_text().splitlines()
+        assert lines[-1] == text, lines
+        return lines[-1]
+
+    wait_for((home / "pids").is_file, "initial prompt")
+    time.sleep(0.6)
+    # An OSC 8 link and a link that the terminal finds in the text. Both
+    # sit in the fifth row of the grid.
+    enter("linkprobe")
+    time.sleep(0.8)
+
+    confirm(GRID_X + 2 * 9 + 4, GRID_Y + 4 * 21 + 8)
+    key("-k", "Return")
+    assert uri_of("https://example.com/docs") == "https://example.com/docs"
+
+    confirm(GRID_X + 12 * 9 + 4, GRID_Y + 4 * 21 + 8)
+    key("-k", "Return")
+    assert uri_of("https://example.org/plain") == "https://example.org/plain"
+
+    # A cancelled confirmation must not reach the opener.
+    before = len(opened.read_text().splitlines())
+    confirm(GRID_X + 2 * 9 + 4, GRID_Y + 4 * 21 + 8)
+    key("-k", "Escape")
+    time.sleep(0.6)
+    assert not panel_visible(), "The panel stayed open after Escape"
+    assert len(opened.read_text().splitlines()) == before, "A cancelled link was opened"
+    print("Link activation, cancellation and the desktop opener passed")
+
+
+def graphics_session(home, _pid, pointer):
+    """Show a Kitty image, move it and delete it."""
+    def pixels(region):
+        return run("grim", "-g", region, "-t", "ppm", "-").split(b"\n", 3)[3]
+
+    def red_at(col, row):
+        """The image covers two cells from the given cell."""
+        x = GRID_X + col * 9
+        y = GRID_Y + row * 21
+        data = pixels(f"{x},{y} 18x21")
+        return data.count(bytes([255, 0, 0])) > 200
+
+    wait_for((home / "pids").is_file, "initial prompt")
+    time.sleep(0.6)
+    enter("imageprobe")
+    wait_for(lambda: red_at(4, 2), "the Kitty image", 8)
+    capture("kitty-image")
+    # A second image at another row proves that the placement follows the
+    # cursor and that the pane keeps more than one image.
+    enter("imageprobe2")
+    wait_for(lambda: red_at(4, 4), "the second Kitty image", 8)
+    capture("kitty-image-2")
+    # The delete command removes the image from the screen.
+    enter("imagedelete")
+    wait_for(lambda: not red_at(4, 2), "the deleted Kitty image", 8)
+    capture("kitty-image-deleted")
+    # A malformed transfer must not take the pane down.
+    enter("imagebroken")
+    time.sleep(0.6)
+    assert Path(f"/proc/{_pid}").exists(), "A malformed image ended the client"
+    print("Kitty image, placement, deletion and a refused transfer passed")
+
+
+def drops_session(home, _pid, pointer):
+    """Drop a file into the pane and check the quoted path."""
+    import struct
+
+    from wayland_input import (
+        POINTER_BUTTON,
+        POINTER_ENTER,
+        Client,
+        FileDrag,
+        Surface,
+        VirtualPointer,
+    )
+
+    runtime = home / "run"
+    dropped = home / "dropped"
+    target = home / "drop file.txt"
+    target.write_text("private\n")
+
+    wait_for((home / "pids").is_file, "initial prompt")
+    time.sleep(0.6)
+    # The peer client holds the pointer on a small surface before the
+    # command is typed. The keyboard is then the last input of the pane
+    # before the drag, so the drop must not need a pointer move first.
+    client = Client(runtime / os.environ["WAYLAND_DISPLAY"])
+    surface = None
+    drag = None
+    try:
+        pointer_ = VirtualPointer(client)
+        # The peer surface holds the pointer focus. The drag starts
+        # there, so the compositor knows the source of the drag.
+        surface = Surface(client)
+        pointer_.move(10, 10)
+        time.sleep(0.3)
+        client.wait_event("wl_pointer", POINTER_ENTER, timeout=6)
+
+        # The line of the shell holds the redirect before the drop. The
+        # pasted path becomes the argument of the command.
+        key("-d", "30", "printf '%s' > \"$HOME/dropped\" ")
+        time.sleep(0.5)
+
+        drag = FileDrag(client, [target])
+        pointer_.button(True)
+        # The compositor checks the serial of the button press when
+        # the drag starts. The serial of the pointer enter event is
+        # not valid for a drag.
+        _, _, payload = client.wait_event("wl_pointer", POINTER_BUTTON, timeout=6)
+        serial = struct.unpack_from("I", payload)[0]
+        drag.start(surface.surface, serial)
+        # The drag grab owns the pointer. Move the pointer off the
+        # small peer surface into the grid of the application, so
+        # the drag enters the window where the drop should land.
+        pointer_.move(GRID_X + 120, GRID_Y + 60)
+        time.sleep(0.5)
+        # The compositor asks the source for the file list when the
+        # pane accepts the offer.
+        drag.serve()
+        # The pane reads the list in the background. The release must
+        # wait for that read. A release that arrives too early leaves
+        # the pane without a drop target.
+        time.sleep(0.6)
+        # The release ends the drag. The compositor then sends the
+        # drop to the pane.
+        pointer_.button(False)
+        time.sleep(0.5)
+    finally:
+        if drag is not None:
+            drag.close()
+        client.close()
+        if surface is not None:
+            surface.close()
+    time.sleep(0.8)
+    capture("file-drop")
+    key("-k", "Return")
+    wait_for(dropped.is_file, "the dropped path", 8)
+    assert dropped.read_text() == str(target), dropped.read_text()
+    print("File drop, quoted path and the shell input passed")
+
+
+def ink_bands(region):
+    """The rows of ink in one region of the screen.
+
+    The result holds one entry per band of text. Every entry holds the
+    first row, the last row and the columns that carry ink.
+    """
+    data = run("grim", "-g", region, "-t", "ppm", "-").split(b"\n", 3)[3]
+    size = region.split()[-1]
+    width, height = (int(value) for value in size.split("x"))
+    bands = []
+    for y in range(height):
+        line = data[y * width * 3 : (y + 1) * width * 3]
+        columns = [x for x in range(width) if max(line[x * 3 : x * 3 + 3]) > 60]
+        if not columns:
+            continue
+        if bands and bands[-1][1] == y - 1:
+            bands[-1][1] = y
+            bands[-1][2].extend(columns)
+        else:
+            bands.append([y, y, list(columns)])
+    return bands
+
+
+def ligature_session(home, _pid, pointer):
+    """Capture the shaped glyphs of a ligature row."""
+    wait_for((home / "pids").is_file, "initial prompt")
+    time.sleep(0.6)
+    # The first row holds a pair that the font can merge. The second row
+    # holds the same letters with a space between them. The third row
+    # holds the marker of the last column alone.
+    enter("ligatureprobe")
+    time.sleep(0.8)
+    capture("ligatures")
+    rows = ink_bands(f"{GRID_X},{GRID_Y} 400x200")
+    assert len(rows) >= 3, f"Only {len(rows)} rows of text in the probe"
+    LIGATURE_RUNS.append(
+        {
+            "merged": sorted(set(rows[0][2])),
+            "plain": sorted(set(rows[1][2])),
+            "marker": sorted(set(rows[2][2])),
+        }
+    )
+
+
+def check_ligature_runs():
+    """Compare the two runs of the fixture with and without the feature."""
+    assert len(LIGATURE_RUNS) == 2, LIGATURE_RUNS
+    with_feature, without = LIGATURE_RUNS
+    # The marker of the last column must sit in the same place in both
+    # runs. The grid of the cells does not move.
+    assert with_feature["marker"] == without["marker"], (
+        with_feature["marker"],
+        without["marker"],
+    )
+    # The plain row keeps the same glyphs in both runs.
+    assert with_feature["plain"] == without["plain"], (
+        with_feature["plain"],
+        without["plain"],
+    )
+    # The merged row changes. The feature turned the pair into one glyph.
+    assert with_feature["merged"] != without["merged"], "The ligature did not change"
+    print(
+        "Ligature glyphs",
+        with_feature["merged"][:8],
+        without["merged"][:8],
+        "marker",
+        with_feature["marker"],
+    )
+    print("Ligature plain row", with_feature["plain"][:8], without["plain"][:8])
 
 
 def command_state_session(home, _pid, pointer):
@@ -804,6 +1650,15 @@ def command_state_session(home, _pid, pointer):
 
     enter("failprobe")
     wait_for(failed, "error tint for exit 101")
+    # The wash fades in over a few frames. The measurement waits for the
+    # paint to settle, so the value describes the settled surface.
+    time.sleep(0.6)
+    failed_warmth = warmth()
+    print(
+        f"Command state warmth {baseline:.2f} {failed_warmth:.2f}",
+        flush=True,
+    )
+    assert failed_warmth > baseline + 5, (baseline, failed_warmth)
     capture("failed-command")
     check_ink()
     key("-d", "30", "echo")
@@ -1689,6 +2544,14 @@ def session(home, command, fish, ime, check=accept):
     if check is target_session:
         tools = prepare_target_tools(home)
         env["PATH"] = f"{tools}:{env['PATH']}"
+    if check is links_session:
+        # The desktop opener of the isolated home records every request.
+        tools = home / "bin"
+        tools.mkdir(mode=0o700)
+        opener = tools / "xdg-open"
+        opener.write_text('#!/bin/sh\nprintf \'%s\\n\' "$1" >> "$HOME/opened"\n')
+        opener.chmod(0o700)
+        env["PATH"] = f"{tools}:{env['PATH']}"
     os.environ.clear()
     os.environ.update(
         env,
@@ -1700,7 +2563,12 @@ def session(home, command, fish, ime, check=accept):
         XDG_STATE_HOME=str(home / "state"),
         LANG="C.UTF-8",
         WLR_BACKENDS="headless",
-        WLR_RENDERER="gles2" if render_node else "pixman",
+        # The nested compositor of the Hyprland check needs the GL renderer
+        # of the outer fixture. Every other mode uses the software renderer
+        # of the compositor.
+        WLR_RENDERER="gles2"
+        if render_node or check is hypr_session
+        else "pixman",
         WLR_LIBINPUT_NO_DEVICES="1",
     )
     if render_node:
@@ -1758,6 +2626,13 @@ echo focus
             RTERM_NOTIFICATIONS="unfocused",
             RTERM_NOTIFICATION_THRESHOLD="0",
         )
+    if check is ligature_session:
+        config = home / ".config" / "rterm" / "config.toml"
+        config.parent.mkdir(parents=True)
+        config.write_text(
+            "version = 1\n[font]\ngrid = \"Fira Code\"\n"
+            f"ligatures = {'true' if LIGATURE_FEATURE else 'false'}\n"
+        )
     # Do not activate desktop services such as the document portal.
     config = home / "bus.conf"
     config.write_text("""<busconfig>
@@ -1787,57 +2662,64 @@ echo focus
                 os.environ["WAYLAND_DISPLAY"] = socket("wayland-*").name
                 os.environ["SWAYSOCK"] = str(socket("sway-ipc.*.sock"))
                 assert sway("-t", "get_outputs")[0]["name"] == "HEADLESS-1"
-                with (output / "client.log").open("wb") as log:
-                    # Simulate a launcher that disables its own coloured output.
-                    arguments = list(command)
-                    if Path(arguments[0]).exists():
-                        arguments[0] = str(Path(arguments[0]).resolve())
-                    if check is quick_session:
-                        # The quick terminal action stands alone. It has
-                        # no directory and no other launch option.
-                        arguments.append("--toggle")
-                    elif check is not restore_session:
-                        arguments.append(home / "work")
-                    client = sp.Popen(
-                        arguments,
-                        cwd=home / "work",
-                        env={**os.environ, "NO_COLOR": "1"},
-                        stdout=log,
-                        stderr=log,
-                    )
+                # Simulate a launcher that disables its own coloured output.
+                arguments = list(command)
+                if Path(arguments[0]).exists():
+                    arguments[0] = str(Path(arguments[0]).resolve())
+                if check is quick_session:
+                    # The quick terminal action stands alone. It has
+                    # no directory and no other launch option.
+                    arguments.append("--toggle")
+                elif check is not restore_session:
+                    arguments.append(home / "work")
                 try:
-
-                    def window():
-                        if client.poll() is not None:
-                            raise RuntimeError("Client exited. Check client.log.")
-                        return sway("-t", "get_tree").get("nodes", [])
-
-                    def focused():
-                        nodes = window()
-                        while nodes:
-                            node = nodes.pop()
-                            if node.get("focused") and node.get("pid"):
-                                return node["pid"]
-                            nodes.extend(node["nodes"])
-
-                    pid = wait_for(focused, "mapped client", 60)
-                    pointer = Pointer(runtime)
+                    if check is hypr_session:
+                        # The nested compositor starts its own clients. The
+                        # outer fixture stays empty, so the output of the
+                        # nested compositor keeps the size of the fixture.
+                        check(home, Path(arguments[0]), None)
+                        return
+                    with (output / "client.log").open("wb") as log:
+                        client = sp.Popen(
+                            arguments,
+                            cwd=home / "work",
+                            env={**os.environ, "NO_COLOR": "1"},
+                            stdout=log,
+                            stderr=log,
+                        )
                     try:
-                        if ime:
-                            ime_session(home, pointer)
-                        elif fish:
-                            fish_session(home, pointer)
-                        else:
-                            check(home, pid, pointer)
+
+                        def window():
+                            if client.poll() is not None:
+                                raise RuntimeError("Client exited. Check client.log.")
+                            return sway("-t", "get_tree").get("nodes", [])
+
+                        def focused():
+                            nodes = window()
+                            while nodes:
+                                node = nodes.pop()
+                                if node.get("focused") and node.get("pid"):
+                                    return node["pid"]
+                                nodes.extend(node["nodes"])
+
+                        pid = wait_for(focused, "mapped client", 60)
+                        pointer = Pointer(runtime)
+                        try:
+                            if ime:
+                                ime_session(home, pointer)
+                            elif fish:
+                                fish_session(home, pointer)
+                            else:
+                                check(home, pid, pointer)
+                        finally:
+                            pointer.connection.close()
                     finally:
-                        pointer.connection.close()
+                        client.terminate()
+                        client.wait(timeout=5)
                 except Exception:
                     if check not in (target_session, workspace_session):
                         capture("failure")
                     raise
-                finally:
-                    client.terminate()
-                    client.wait(timeout=5)
             finally:
                 server.terminate()
                 server.wait(timeout=5)
@@ -1866,6 +2748,23 @@ if __name__ == "__main__":
     )
     modes.add_argument(
         "--quick", action="store_true", help="check the quick terminal toggle and its session"
+    )
+    modes.add_argument(
+        "--hypr",
+        action="store_true",
+        help="check the quick terminal inside a nested Hyprland compositor",
+    )
+    modes.add_argument(
+        "--links", action="store_true", help="check deliberate link activation and the opener"
+    )
+    modes.add_argument(
+        "--graphics", action="store_true", help="check a native Kitty image and its placement"
+    )
+    modes.add_argument(
+        "--ligatures", action="store_true", help="check the glyphs and cells of a ligature"
+    )
+    modes.add_argument(
+        "--drops", action="store_true", help="check a real file drop into the pane"
     )
     modes.add_argument(
         "--frost", action="store_true", help="check native popup blur and capture fallbacks"
@@ -1898,6 +2797,10 @@ if __name__ == "__main__":
     ):
         if not shutil.which(tool):
             sys.exit(f"Missing {tool}. Use nix develop .#smoke.")
+    if args.hypr:
+        for tool in ("Hyprland", "hyprctl"):
+            if not shutil.which(tool):
+                sys.exit(f"Missing {tool}. Use nix develop .#smoke.")
     check = accept
     if args.profile:
         check = profile_session
@@ -1911,6 +2814,8 @@ if __name__ == "__main__":
         check = restore_session
     elif args.quick:
         check = quick_session
+    elif args.hypr:
+        check = hypr_session
     elif args.command_state:
         check = command_state_session
         BASHRC += r"""
@@ -1941,6 +2846,60 @@ unknownprobe() { printf '\e]133;C\a\e]133;D\a\e]133;A\a'; }
         check = frost_session
     elif args.keys:
         check = keyboard_session
+    elif args.links:
+        check = links_session
+        BASHRC += r"""
+linkprobe() {
+    printf '\e[2J\e[H\e[5;3H'
+    printf '\e]8;;https://example.com/docs\e\\document\e]8;;\e\\'
+    printf ' https://example.org/plain\n'
+}
+"""
+    elif args.graphics:
+        check = graphics_session
+        # Eight red pixels in the RGB format of the Kitty protocol.
+        payload = base64.b64encode(bytes([255, 0, 0]) * 64).decode()
+        BASHRC += r"""
+imageprobe() {
+    printf '\e[2J\e[H\e[3;5H'
+    printf '\e_Gf=24,s=8,v=8,c=2,r=1,a=T;PAYLOAD\e\\'
+    printf '\n'
+}
+imageprobe2() {
+    printf '\e[5;5H'
+    printf '\e_Gf=24,s=8,v=8,c=2,r=1,a=T;PAYLOAD\e\\'
+    printf '\n'
+}
+imagedelete() { printf '\e_Ga=d,d=A;\e\\'; printf '\n'; }
+imagebroken() {
+    printf '\e_Gf=24,s=8,v=8,c=2,r=1,a=T;not base64 at all\e\\'
+    printf '\n'
+}
+""".replace("PAYLOAD", payload)
+    elif args.drops:
+        check = drops_session
+    elif args.ligatures:
+        check = ligature_session
+        BASHRC += r"""
+ligatureprobe() {
+    printf '\e[2J\e[H\e[3;1H=>\e[3;20H|\e[4;1H= >\e[4;20H|\n'
+}
+"""
+    if args.ligatures:
+        # The fixture runs twice. The first run turns the ligature feature
+        # on, the second run turns it off. The cells must stay the same.
+        for feature in (True, False):
+            LIGATURE_FEATURE = feature
+            with tempfile.TemporaryDirectory(prefix="rterm-") as directory:
+                session(
+                    Path(directory),
+                    args.command or ["target/debug/rterm"],
+                    args.fish,
+                    args.ime,
+                    check,
+                )
+        check_ligature_runs()
+        raise SystemExit(0)
     with tempfile.TemporaryDirectory(prefix="rterm-") as directory:
         session(
             Path(directory),

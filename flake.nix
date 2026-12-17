@@ -34,6 +34,17 @@
           noto-fonts-color-emoji
         ];
       };
+      # The smoke fixture needs a font with ligatures to compare the shaped
+      # glyphs with the plain ones. The package keeps its own font set.
+      smokeFonts = pkgs.makeFontsConf {
+        fontDirectories = with pkgs; [
+          cantarell-fonts
+          dejavu_fonts
+          fira-code
+          noto-fonts-cjk-sans
+          noto-fonts-color-emoji
+        ];
+      };
       terminal = pkgs.rustPlatform.buildRustPackage {
         pname = "rterm";
         RTERM_FC_MATCH = "${pkgs.fontconfig.bin}/bin/fc-match";
@@ -134,10 +145,11 @@
         smoke = pkgs.mkShell {
           RTERM_TEST_FONTS = "${pkgs.dejavu_fonts}:${pkgs.cantarell-fonts}";
           LD_LIBRARY_PATH = lib.makeLibraryPath libraries;
-          FONTCONFIG_FILE = fonts;
+          FONTCONFIG_FILE = smokeFonts;
           inputsFrom = [ self.devShells.${system}.default ];
           packages = with pkgs; [
             sway-unwrapped
+            hyprland
             wtype
             grim
             fish
