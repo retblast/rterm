@@ -1,18 +1,33 @@
 //! Notebook geometry belongs to the sheet, independent of its contents.
 //! The active face overlaps the sheet by a device pixel so the rasterizer
 //! cannot expose the window through their shared baseline.
-use super::{Axis, Command, Popup, Split, Workspace, controls::Icon};
+use super::{
+    Axis, Command, Popup, Workspace,
+    controls::Icon,
+    tree::{PaneId, TabId},
+};
 use gpui_kit::{prelude::*, *};
 use std::time::Instant;
 
 pub(super) const GUTTER: f32 = 5.;
 pub(super) const HEADER: f32 = 40.;
 pub(super) const STATUS: f32 = 40.;
+/// Corner radius of the sheet. The top left corner stays square, so the
+/// active tab fuses with the sheet.
+pub(super) const SHEET_RADIUS: f32 = 10.;
 
 const TAB: f32 = 32.;
 const GAP: f32 = 4.;
 const FOOT: f32 = 8.;
 const CORNER: f32 = 10.;
+
+struct TabDragPreview;
+
+impl Render for TabDragPreview {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
 
 struct Layout {
     start: usize,
@@ -106,7 +121,7 @@ impl NotebookSurface {
             .min_h_0()
             .min_w_0()
             .overflow_hidden()
-            .rounded(px(10.))
+            .rounded(px(SHEET_RADIUS))
             .rounded_tl(px(0.))
             .bg(rgb(self.fill()))
             .shadow(vec![
@@ -255,8 +270,8 @@ const EXTENSION: f32 = 30.;
 
 #[derive(Default)]
 pub(super) struct Reveal {
-    pub hovered: Option<usize>,
-    group: Option<usize>,
+    pub hovered: Option<TabId>,
+    group: Option<TabId>,
     amount: f32,
     last: Option<Instant>,
 }
@@ -264,11 +279,9 @@ pub(super) struct Reveal {
 impl Reveal {
     fn update(&mut self, window: &Window, reduced: bool, enabled: bool) {
         let target = self.hovered.filter(|_| enabled && window.modifiers().alt);
-        if let Some(first) = target
-            && self.group != target
-        {
+        if target.is_some() && self.group != target {
             self.amount = 0.;
-            self.group = Some(first);
+            self.group = target;
             self.last = None;
         }
         let now = Instant::now();
@@ -290,67 +303,61 @@ impl Reveal {
             self.last = None;
         }
     }
-    fn width(&self, first: usize) -> f32 {
-        if self.group != Some(first) {
+
+    fn width(&self, group: TabId) -> f32 {
+        if self.group != Some(group) {
             return 0.;
         }
         EXTENSION * self.amount * self.amount * (3. - 2. * self.amount)
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Group {
-    first: usize,
-    second: Option<usize>,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Group {
+    id: TabId,
+    panes: Vec<PaneId>,
+    focused: PaneId,
 }
 
 impl Group {
-    fn units(self) -> usize {
-        1 + usize::from(self.second.is_some())
+    fn units(&self) -> usize {
+        self.panes.len()
     }
-    fn contains(self, pane: usize) -> bool {
-        self.first == pane || self.second == Some(pane)
+
+    fn contains(&self, pane: PaneId) -> bool {
+        self.panes.contains(&pane)
     }
 }
 
-// A split keeps its first pane's position even if other tabs were opened before
-// its second pane. Never cut a group in half at a scrolling boundary.
-fn groups(total: usize, splits: &[Split]) -> Vec<Group> {
-    let mut entries: Vec<_> = (0..total)
-        .map(|first| {
-            Some(Group {
-                first,
-                second: None,
-            })
+pub(super) fn groups(workspace: &Workspace) -> Vec<Group> {
+    workspace
+        .groups
+        .iter()
+        .map(|group| Group {
+            id: group.id,
+            panes: group.tree.leaves(),
+            focused: group.focused,
         })
-        .collect();
-    for split in splits {
-        entries[split.first] = Some(Group {
-            first: split.first,
-            second: Some(split.second),
-        });
-        entries[split.second] = None;
-    }
-    entries.into_iter().flatten().collect()
+        .collect()
 }
 
-pub(super) fn cycle(total: usize, splits: &[Split], active: usize, reverse: bool) -> usize {
-    let tabs = groups(total, splits);
-    let current = tabs
+pub(super) fn cycle(groups: &[Group], active: PaneId, reverse: bool) -> PaneId {
+    let current = groups
         .iter()
-        .position(|g| g.contains(active))
-        .expect("active tab");
-    let n = tabs.len();
-    let next = tabs[(current + if reverse { n - 1 } else { 1 }) % n];
-    splits
-        .iter()
-        .find(|s| s.first == next.first && s.second_focused)
-        .map_or(next.first, |s| s.second)
+        .position(|group| group.contains(active))
+        .expect("active pane belongs to a group");
+    let count = groups.len();
+    let next = &groups[(current + if reverse { count - 1 } else { 1 }) % count];
+    if next.contains(next.focused) {
+        next.focused
+    } else {
+        next.panes.first().copied().expect("non-empty group")
+    }
 }
 
 impl Layout {
     fn grouped(viewport: f32, groups: &[Group], active: usize) -> Self {
-        let total: usize = groups.iter().map(|g| g.units()).sum();
+        let total: usize = groups.iter().map(|group| group.units()).sum();
         if total == groups.len() {
             return Self::new(viewport, total, active);
         }
@@ -384,15 +391,18 @@ impl Layout {
 impl Workspace {
     fn pane_buttons(
         &self,
-        i: usize,
+        pane: PaneId,
+        ordinal: usize,
         width: f32,
         color: u32,
-        paired: bool,
+        grouped: bool,
         cx: &Context<Self>,
-    ) -> Div {
-        let pane = self.tabs[i].pane.read(cx);
-        let active = i == self.active;
-        let title = format!("{} {}", pane.title(), i + 1);
+    ) -> Stateful<Div> {
+        let id = pane;
+        let tab = self.tab(id);
+        let pane = tab.pane.read(cx);
+        let active = id == self.active;
+        let title = format!("{} {}", tab.display_title(pane), ordinal);
         let label = div()
             .flex()
             .size_full()
@@ -401,12 +411,12 @@ impl Workspace {
             .px(px(if width < 65. { 1. } else { 5. }))
             .when(width >= 87., |d| d.child(Icon::Terminal.draw(16., color)))
             .child(div().flex_1().min_w_0().truncate().child(if width < 65. {
-                (i + 1).to_string()
+                ordinal.to_string()
             } else {
                 title.clone()
             }));
         let tab = self
-            .button(Command::Select(i), title.clone(), label, cx)
+            .button(Command::Select(id), title.clone(), label, cx)
             .role(Role::Tab)
             .aria_selected(active)
             .flex_1()
@@ -415,7 +425,7 @@ impl Workspace {
             .when(active, |d| d.font_weight(FontWeight::SEMIBOLD));
         let close = self
             .button(
-                Command::Close(i),
+                Command::Close(id),
                 format!("Close {title}"),
                 Icon::Close.draw(13., color),
                 cx,
@@ -424,23 +434,43 @@ impl Workspace {
             .w(px(if width < 65. { 20. } else { 28. }))
             .h(px(28.));
         div()
+            .id(("pane-tab", id.value()))
             .flex()
             .flex_1()
             .min_w_0()
             .items_center()
-            .when(paired && active, |d| d.rounded(px(8.)).bg(rgba(0xffffff19)))
-            .child(self.project(Command::Select(i), tab))
-            .child(self.project(Command::Close(i), close))
+            .when(grouped && active, |d| {
+                d.rounded(px(8.)).bg(rgba(0xffffff19))
+            })
+            .child(self.project(Command::Select(id), tab))
+            .child(self.project(Command::Close(id), close))
     }
 
     pub(super) fn strip(&mut self, window: &Window, cx: &Context<Self>) -> Div {
         self.reveal
             .update(window, self.motion.reduced, self.popup.is_none());
-        let groups = groups(self.tabs.len(), &self.splits);
+        if self.groups.is_empty() {
+            return div()
+                .flex()
+                .flex_none()
+                .items_end()
+                .relative()
+                .h(px(HEADER))
+                .child(
+                    self.project(
+                        Command::New,
+                        self.tool(Command::New, "New terminal", Icon::Plus, cx)
+                            .track_focus(&self.toolbar)
+                            .ml(px(10.))
+                            .mb(px(1.)),
+                    ),
+                );
+        }
+        let groups = groups(self);
         let active = groups
             .iter()
-            .position(|g| g.contains(self.active))
-            .expect("active pane belongs to a tab");
+            .position(|group| group.contains(self.active))
+            .expect("active pane belongs to a group");
         let layout = Layout::grouped(window.viewport_size().width.into(), &groups, active);
         let width = layout.width;
         let strip = Strip {
@@ -450,68 +480,86 @@ impl Workspace {
             peer: None,
             accent: cx.global::<super::Theme>().accent,
         };
-        let tabs =
-            NotebookSurface::Terminal.sized_tabs(
-                "tabs",
-                "Sessions",
-                &strip,
-                |i| width * groups[i].units() as f32 + self.reveal.width(groups[i].first),
-                |i, color| {
-                    let Group { first, second } = groups[i];
-                    let left = self.pane_buttons(first, width, color, second.is_some(), cx);
-                    let Some(second) = second else {
-                        return left.into_any_element();
-                    };
-                    let extra = self.reveal.width(first);
-                    let cmd = Command::ClosePair(first, second);
-                    div()
-                        .id(("split-tab", first))
-                        .flex()
-                        .size_full()
-                        .items_center()
-                        .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
-                        .on_hover(cx.listener(move |view, hover, _, cx| {
-                            if *hover {
-                                view.reveal.hovered = Some(first);
-                            } else if view.reveal.hovered == Some(first) {
-                                view.reveal.hovered = None;
-                            }
-                            cx.notify();
-                        }))
-                        .child(left)
-                        .child(div().flex_none().mx(px(1.)).w(px(1.)).h(px(16.)).bg(
-                            if i == active {
-                                rgba(0xffffff40)
-                            } else {
-                                rgba(0x22303b40)
-                            },
-                        ))
-                        .child(self.pane_buttons(second, width, color, true, cx))
-                        .when(extra > 0., |d| {
-                            let button = self
-                                .button(cmd, "Close both panes", Icon::Close.draw(16., color), cx)
-                                .size(px(28.))
-                                .flex_none()
-                                .bg(if i == active {
-                                    rgba(0xffffff22)
+        let tabs = NotebookSurface::Terminal.sized_tabs(
+            "tabs",
+            "Sessions",
+            &strip,
+            |i| width * groups[i].units() as f32 + self.reveal.width(groups[i].id),
+            |i, color| {
+                let group = groups[i].clone();
+                let extra = self.reveal.width(group.id);
+                let target = group.id;
+                let mut content = div()
+                    .id(("split-tab", group.id.value()))
+                    .flex()
+                    .size_full()
+                    .items_center()
+                    .on_drag(group.id, |_, _, _, cx| cx.new(|_| TabDragPreview))
+                    .on_drop(cx.listener(move |view, dragged: &TabId, _, cx| {
+                        view.reorder_group(*dragged, target);
+                        cx.notify();
+                    }))
+                    .when(group.panes.len() > 1, |d| {
+                        d.hover_listener_mode(HoverListenerMode::InputModalityIndependent)
+                            .on_hover(cx.listener(move |view, hover, _, cx| {
+                                if *hover {
+                                    view.reveal.hovered = Some(group.id);
+                                } else if view.reveal.hovered == Some(group.id) {
+                                    view.reveal.hovered = None;
+                                }
+                                cx.notify();
+                            }))
+                    });
+                for (index, pane) in group.panes.iter().copied().enumerate() {
+                    if index > 0 {
+                        content =
+                            content.child(div().flex_none().mx(px(1.)).w(px(1.)).h(px(16.)).bg(
+                                if i == active {
+                                    rgba(0xffffff40)
                                 } else {
-                                    rgba(0xffffff99)
-                                });
-                            d.child(
-                                div()
-                                    .flex()
-                                    .flex_none()
-                                    .items_center()
-                                    .justify_end()
-                                    .w(px(extra))
-                                    .h_full()
-                                    .overflow_hidden()
-                                    .child(self.project(cmd, button)),
-                            )
-                        })
-                        .into_any_element()
-                },
-            );
+                                    rgba(0x22303b40)
+                                },
+                            ));
+                    }
+                    content = content.child(self.pane_buttons(
+                        pane,
+                        index + 1,
+                        width,
+                        color,
+                        group.panes.len() > 1,
+                        cx,
+                    ));
+                }
+                if extra > 0. {
+                    let button = self
+                        .button(
+                            Command::CloseGroup(group.id),
+                            "Close all panes in this group",
+                            Icon::Close.draw(16., color),
+                            cx,
+                        )
+                        .size(px(28.))
+                        .flex_none()
+                        .bg(if i == active {
+                            rgba(0xffffff22)
+                        } else {
+                            rgba(0xffffff99)
+                        });
+                    content = content.child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_end()
+                            .w(px(extra))
+                            .h_full()
+                            .overflow_hidden()
+                            .child(self.project(Command::CloseGroup(group.id), button)),
+                    );
+                }
+                content.into_any_element()
+            },
+        );
         let mut strip =
             div()
                 .flex()
@@ -550,8 +598,7 @@ impl Workspace {
                 );
             }
         }
-        let split = self.splits.iter().find(|s| s.peer(self.active).is_some());
-        let axis = split.map_or(Axis::Columns, |s| s.axis);
+        let axis = self.current_branch_axis().unwrap_or(Axis::Columns);
         strip
             .child(div().flex_1().min_w_0())
             .child(
@@ -559,15 +606,18 @@ impl Workspace {
                     Command::Split(axis),
                     self.tool(
                         Command::Split(axis),
-                        if split.is_some() {
-                            "Join panes"
+                        if axis == Axis::Rows {
+                            "Split horizontally"
                         } else {
                             "Split vertically"
                         },
-                        Icon::Columns,
+                        if axis == Axis::Rows {
+                            Icon::Rows
+                        } else {
+                            Icon::Columns
+                        },
                         cx,
                     )
-                    .when(split.is_some(), |d| d.bg(rgb(0xfffefc)))
                     .mb(px(5.)),
                 ),
             )
@@ -586,42 +636,47 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::{Bounds, FOOT, GUTTER, HEADER, Layout, TAB, face, offset, point, px, size, snap};
+    use crate::ui::tree::{PaneId, TabId};
 
     #[test]
-    fn paired_tabs_remain_whole_and_restore_focus() {
-        let split = super::Split {
-            first: 1,
-            second: 4,
-            axis: super::Axis::Rows,
-            ratio: 0.5,
-            second_focused: true,
-        };
-        let splits = [
-            split,
-            super::Split {
-                first: 2,
-                second: 5,
-                second_focused: false,
-                ..split
+    fn grouped_tabs_remain_whole_and_restore_focus() {
+        let first = PaneId::next();
+        let second = PaneId::next();
+        let third = PaneId::next();
+        let fourth = PaneId::next();
+        let groups = vec![
+            super::Group {
+                id: TabId::next(),
+                panes: vec![first],
+                focused: first,
+            },
+            super::Group {
+                id: TabId::next(),
+                panes: vec![second, fourth],
+                focused: fourth,
+            },
+            super::Group {
+                id: TabId::next(),
+                panes: vec![third],
+                focused: third,
             },
         ];
-        let tabs = super::groups(6, &splits);
-        assert_eq!(
-            tabs.iter().map(|g| g.first).collect::<Vec<_>>(),
-            [0, 1, 2, 3]
-        );
-        assert_eq!(super::cycle(6, &splits, 0, false), 4);
-        assert_eq!(super::cycle(6, &splits, 4, false), 2);
-        assert_eq!(super::cycle(6, &splits, 2, true), 4);
+        assert_eq!(super::cycle(&groups, first, false), fourth);
+        assert_eq!(super::cycle(&groups, fourth, false), third);
+        assert_eq!(super::cycle(&groups, third, true), fourth);
         for viewport in [238., 320., 420., 610., 1360.] {
-            for active in 0..tabs.len() {
-                let l = Layout::grouped(viewport, &tabs, active);
-                let range = l.start..l.start + l.count;
+            for active in 0..groups.len() {
+                let layout = Layout::grouped(viewport, &groups, active);
+                let range = layout.start..layout.start + layout.count;
                 assert!(range.contains(&active));
-                let units = tabs[range].iter().map(|g| g.units()).sum::<usize>();
-                let tabs_width = units as f32 * l.width + (l.count - 1) as f32 * super::GAP;
-                let tools = if l.arrows { 64. } else { 0. };
-                assert!(l.width >= 40.);
+                let units = groups[range]
+                    .iter()
+                    .map(|group| group.units())
+                    .sum::<usize>();
+                let tabs_width =
+                    units as f32 * layout.width + (layout.count - 1) as f32 * super::GAP;
+                let tools = if layout.arrows { 64. } else { 0. };
+                assert!(layout.width >= 40.);
                 assert!(
                     tabs_width + 2. * GUTTER + 116. + tools + super::EXTENSION <= viewport + 0.01
                 );
@@ -630,16 +685,33 @@ mod tests {
     }
 
     #[test]
+    fn one_group_occupies_one_fused_active_tab() {
+        let panes = vec![PaneId::next(), PaneId::next(), PaneId::next()];
+        let focused = panes[1];
+        let groups = vec![super::Group {
+            id: TabId::next(),
+            panes: panes.clone(),
+            focused,
+        }];
+        let layout = Layout::grouped(610., &groups, 0);
+        assert_eq!(layout.count, 1);
+        assert_eq!(layout.start, 0);
+        assert_eq!(groups[0].units(), 3);
+        assert_eq!(layout.width, 116.);
+        assert!(layout.width * groups[0].units() as f32 <= 610. - 2. * GUTTER - 116.);
+    }
+
+    #[test]
     fn active_tab_fits_the_strip_after_resize() {
         for width in [238., 260., 370., 610., 1360.] {
             for total in 1..32 {
                 for active in 0..total {
-                    let l = Layout::new(width, total, active);
-                    assert!((l.start..l.start + l.count).contains(&active));
-                    assert_eq!(offset(l.start, l.start, l.width), 0.);
-                    let tools = if l.arrows { 64. } else { 0. };
+                    let layout = Layout::new(width, total, active);
+                    assert!((layout.start..layout.start + layout.count).contains(&active));
+                    assert_eq!(offset(layout.start, layout.start, layout.width), 0.);
+                    let tools = if layout.arrows { 64. } else { 0. };
                     assert!(
-                        offset(active, l.start, l.width) + l.width + tools + 116.
+                        offset(active, layout.start, layout.width) + layout.width + tools + 116.
                             <= width - 2. * GUTTER + 0.01
                     );
                 }

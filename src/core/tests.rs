@@ -41,6 +41,43 @@ fn fragmented_graphemes_attributes_and_replies() {
 }
 
 #[test]
+fn hyperlinks_and_text_links_are_read_from_the_row() {
+    // The wide terminal keeps the test text on one row.
+    let mut vt = Vt::new(Size::new(48, 6, 1, 1)).unwrap();
+    let mut frame = Snapshot::default();
+    // An OSC 8 link with an allowed destination.
+    vt.write(b"\x1b]8;;https://example.com/a\x1b\\link\x1b]8;;\x1b\\ out")
+        .unwrap();
+    vt.update(&mut frame).unwrap();
+    assert_eq!(
+        frame.lines[0][0].link.as_deref(),
+        Some("https://example.com/a")
+    );
+    assert_eq!(
+        frame.lines[0][3].link.as_deref(),
+        Some("https://example.com/a")
+    );
+    assert_eq!(frame.lines[0][4].link, None);
+    // A destination with a refused scheme is not a link.
+    vt.write(b"\r\n\x1b]8;;file:///etc/passwd\x1b\\bad\x1b]8;;\x1b\\")
+        .unwrap();
+    vt.update(&mut frame).unwrap();
+    assert_eq!(frame.lines[1][0].link, None);
+    // A row that does not change keeps its link.
+    assert_eq!(
+        frame.lines[0][0].link.as_deref(),
+        Some("https://example.com/a")
+    );
+    // A plain text link is detected in the row.
+    vt.write(b"\r\nplain https://example.com/x text").unwrap();
+    vt.update(&mut frame).unwrap();
+    let row = &frame.lines[2];
+    assert_eq!(row[6].link.as_deref(), Some("https://example.com/x"));
+    assert_eq!(row[26].link.as_deref(), Some("https://example.com/x"));
+    assert_eq!(row[27].link, None);
+}
+
+#[test]
 fn modes_and_resize() {
     let mut vt = terminal();
     assert_eq!(vt.key("up", "", 0).unwrap(), b"\x1b[A");
@@ -91,6 +128,185 @@ fn scrollback_stays_anchored_and_alternate_screen_restores() {
     assert!(text(&frame).contains("seven"));
 }
 
+/// A Kitty graphics sequence that transmits one image and places it.
+///
+/// The image uses the direct medium, so the terminal never reads a file
+/// of the host. The cursor does not move after the placement.
+fn kitty_transmit(id: u32, format: u32, width: u32, height: u32, payload: &str) -> String {
+    format!("\x1b_Ga=T,t=d,f={format},s={width},v={height},i={id},c=2,r=1,C=1;{payload}\x1b\\")
+}
+
+#[test]
+fn a_direct_image_is_stored_and_placed() {
+    let mut vt = terminal();
+    let mut frame = Snapshot::default();
+    vt.write(kitty_transmit(1, 24, 1, 1, "ECAw").as_bytes())
+        .unwrap();
+    vt.update(&mut frame).unwrap();
+    assert_eq!(frame.graphics.images.len(), 1);
+    let image = &frame.graphics.images[0];
+    assert_eq!(image.id, 1);
+    assert_eq!(image.width, 1);
+    assert_eq!(image.height, 1);
+    // The stored pixels are red, green, blue and alpha.
+    assert_eq!(&image.pixels[..], &[0x10, 0x20, 0x30, 0xff][..]);
+    assert_eq!(frame.graphics.placements.len(), 1);
+    let placement = &frame.graphics.placements[0];
+    assert_eq!(placement.image_id, 1);
+    assert_eq!(placement.cols, 2);
+    assert_eq!(placement.rows, 1);
+    assert_eq!(placement.col, 0);
+    assert_eq!(placement.row, 0);
+    assert!(placement.visible);
+}
+
+#[test]
+fn a_png_image_is_decoded() {
+    let mut vt = terminal();
+    let mut frame = Snapshot::default();
+    // A two by two PNG with a red and a green pixel per row.
+    let payload = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEElEQVR4nGP4z8DwHwohFABFzAf5Zsv/OQAAAABJRU5ErkJggg==";
+    vt.write(kitty_transmit(1, 100, 2, 2, payload).as_bytes())
+        .unwrap();
+    vt.update(&mut frame).unwrap();
+    assert_eq!(frame.graphics.images.len(), 1);
+    let image = &frame.graphics.images[0];
+    assert_eq!((image.width, image.height), (2, 2));
+    assert_eq!(
+        &image.pixels[..],
+        &[
+            0xff, 0x00, 0x00, 0xff, 0x00, 0xff, 0x00, 0xff, 0xff, 0x00, 0x00, 0xff, 0x00, 0xff,
+            0x00, 0xff,
+        ][..]
+    );
+}
+
+#[test]
+fn a_malformed_image_is_refused() {
+    let mut vt = terminal();
+    let mut frame = Snapshot::default();
+    // The payload is not base64.
+    vt.write(kitty_transmit(1, 24, 1, 1, "!!!!").as_bytes())
+        .unwrap();
+    vt.update(&mut frame).unwrap();
+    assert!(frame.graphics.images.is_empty());
+    // The payload has the wrong length for the size of the image.
+    vt.write(kitty_transmit(2, 24, 1, 1, "ECAwQFBg").as_bytes())
+        .unwrap();
+    vt.update(&mut frame).unwrap();
+    assert!(frame.graphics.images.is_empty());
+    assert!(frame.graphics.placements.is_empty());
+}
+
+#[test]
+fn a_file_transfer_is_refused() {
+    let mut vt = terminal();
+    let mut frame = Snapshot::default();
+    // The file medium reads the host file system, so the terminal
+    // refuses it.
+    vt.write(b"\x1b_Ga=T,t=f,f=24,s=1,v=1,i=1,c=2,r=1;ECAw\x1b\\")
+        .unwrap();
+    vt.update(&mut frame).unwrap();
+    assert!(frame.graphics.images.is_empty());
+    assert!(frame.graphics.placements.is_empty());
+}
+
+#[test]
+fn an_oversized_transfer_is_dropped() {
+    let mut vt = terminal();
+    let mut frame = Snapshot::default();
+    let payload = "A".repeat(graphics::CHUNK_LIMIT + 1);
+    let sequence = format!("\x1b_Ga=T,t=d,f=24,s=1,v=1,i=1,c=2,r=1;{payload}\x1b\\");
+    vt.write(sequence.as_bytes()).unwrap();
+    vt.update(&mut frame).unwrap();
+    assert!(frame.graphics.images.is_empty());
+    assert!(frame.graphics.placements.is_empty());
+}
+
+#[test]
+fn a_deleted_image_is_released() {
+    let mut vt = terminal();
+    let mut frame = Snapshot::default();
+    vt.write(kitty_transmit(1, 24, 1, 1, "ECAw").as_bytes())
+        .unwrap();
+    vt.update(&mut frame).unwrap();
+    assert_eq!(frame.graphics.images.len(), 1);
+    vt.write(b"\x1b_Ga=d,d=I,i=1\x1b\\").unwrap();
+    vt.update(&mut frame).unwrap();
+    assert!(frame.graphics.images.is_empty());
+    assert!(frame.graphics.placements.is_empty());
+}
+
+#[test]
+fn a_replaced_image_changes_the_pixels() {
+    let mut vt = terminal();
+    let mut frame = Snapshot::default();
+    vt.write(kitty_transmit(1, 24, 1, 1, "ECAw").as_bytes())
+        .unwrap();
+    vt.update(&mut frame).unwrap();
+    let first = frame.graphics.images[0].generation;
+    vt.write(kitty_transmit(1, 24, 1, 1, "QFBg").as_bytes())
+        .unwrap();
+    vt.update(&mut frame).unwrap();
+    assert_eq!(frame.graphics.images.len(), 1);
+    let image = &frame.graphics.images[0];
+    // The generation changes, so a cached texture becomes stale.
+    assert_ne!(image.generation, first);
+    assert_eq!(&image.pixels[..], &[0x40, 0x50, 0x60, 0xff][..]);
+}
+
+#[test]
+fn a_scrolled_image_leaves_the_viewport() {
+    let mut vt = terminal();
+    let mut frame = Snapshot::default();
+    vt.write(kitty_transmit(1, 24, 1, 1, "ECAw").as_bytes())
+        .unwrap();
+    vt.update(&mut frame).unwrap();
+    assert!(frame.graphics.placements.iter().any(|p| p.visible));
+    // The screen scrolls the image out of the viewport.
+    vt.write("\r\n".repeat(20).as_bytes()).unwrap();
+    vt.update(&mut frame).unwrap();
+    assert!(frame.graphics.placements.iter().all(|p| !p.visible));
+}
+
+#[test]
+fn a_resized_terminal_keeps_the_image() {
+    let mut vt = terminal();
+    let mut frame = Snapshot::default();
+    vt.write(kitty_transmit(1, 24, 1, 1, "ECAw").as_bytes())
+        .unwrap();
+    vt.update(&mut frame).unwrap();
+    assert_eq!(frame.graphics.images.len(), 1);
+    vt.resize(Size::new(40, 8, 7, 13)).unwrap();
+    vt.update(&mut frame).unwrap();
+    // The image stays in the storage after a resize.
+    assert_eq!(frame.graphics.images.len(), 1);
+    // Every placement still refers to an image of the snapshot.
+    for placement in frame.graphics.placements.iter() {
+        assert!(frame.graphics.has_image(placement.image_id));
+    }
+}
+
+#[test]
+fn the_alternate_screen_has_its_own_images() {
+    let mut vt = terminal();
+    let mut frame = Snapshot::default();
+    vt.write(kitty_transmit(1, 24, 1, 1, "ECAw").as_bytes())
+        .unwrap();
+    vt.update(&mut frame).unwrap();
+    assert_eq!(frame.graphics.images.len(), 1);
+    // The alternate screen has its own storage.
+    vt.write(b"\x1b[?1049h").unwrap();
+    vt.update(&mut frame).unwrap();
+    assert!(frame.alternate);
+    assert!(frame.graphics.images.is_empty());
+    // The image returns with the primary screen.
+    vt.write(b"\x1b[?1049l").unwrap();
+    vt.update(&mut frame).unwrap();
+    assert!(!frame.alternate);
+    assert_eq!(frame.graphics.images.len(), 1);
+}
+
 fn shell(script: &str) -> Session {
     let mut command = Command::new("bash");
     command
@@ -109,10 +325,102 @@ fn wait(session: &Session, predicate: impl Fn(&Snapshot) -> bool) -> Arc<Snapsho
         }
         assert!(
             start.elapsed() < Duration::from_secs(5),
-            "terminal did not reach expected state"
+            "terminal did not reach expected state: {:?}",
+            text(&frame).trim()
         );
         thread::sleep(Duration::from_millis(5));
     }
+}
+
+#[test]
+fn session_palette_sets_the_default_and_ansi_colours() {
+    let palette = Palette {
+        foreground: 0x112233,
+        background: 0x445566,
+        cursor: 0x778899,
+        ansi: [0xaabbcc; 16],
+    };
+    let options = SessionOptions {
+        palette,
+        scrollback_lines: 100,
+        scrollback_bytes: 4096,
+    };
+    let table = palette.to_256();
+    assert_eq!(table[16], [0, 0, 0]);
+    assert_eq!(table[231], [255, 255, 255]);
+    assert_eq!(table[232], [8, 8, 8]);
+    assert_eq!(table[255], [238, 238, 238]);
+    let mut vt = Vt::with_options(Size::new(24, 4, 1, 1), &options).unwrap();
+    let mut frame = Snapshot::default();
+    vt.write(b"\x1b[31mred\x1b[0m plain").unwrap();
+    vt.update(&mut frame).unwrap();
+    assert_eq!(frame.theme_foreground, 0x112233);
+    assert_eq!(frame.theme_background, 0x445566);
+    assert_eq!(frame.theme_cursor, 0x778899);
+    let row = &frame.lines[0];
+    // The ANSI red entry comes from the session palette.
+    assert_eq!(row[0].fg, 0xaabbcc);
+    // Plain text uses the default foreground and background.
+    assert_eq!(row[4].fg, 0x112233);
+    assert_eq!(row[4].bg, 0x445566);
+}
+
+#[test]
+fn scrollback_limits_follow_the_session_options() {
+    let small = SessionOptions {
+        scrollback_lines: 300,
+        scrollback_bytes: 32 * 1024 * 1024,
+        ..Default::default()
+    };
+    let large = SessionOptions {
+        scrollback_lines: 10_000,
+        scrollback_bytes: 32 * 1024 * 1024,
+        ..Default::default()
+    };
+    let mut limited = Vt::with_options(Size::new(24, 4, 1, 1), &small).unwrap();
+    let mut roomy = Vt::with_options(Size::new(24, 4, 1, 1), &large).unwrap();
+    for index in 0..2000 {
+        let line = format!("line{index}\r\n");
+        limited.write(line.as_bytes()).unwrap();
+        roomy.write(line.as_bytes()).unwrap();
+    }
+    let (limited_total, _) = limited.position().unwrap();
+    let (roomy_total, _) = roomy.position().unwrap();
+    assert!(
+        limited_total < roomy_total,
+        "{limited_total} vs {roomy_total}"
+    );
+    // The limit keeps a bounded history. Ghostty keeps whole pages, so
+    // the exact count stays below the limit plus one page.
+    assert!(limited_total < 1000, "{limited_total}");
+    assert!(roomy_total > 2000, "{roomy_total}");
+}
+
+#[test]
+fn scrollback_byte_limits_prune_the_history() {
+    let small = SessionOptions {
+        scrollback_lines: 10_000,
+        scrollback_bytes: 64 * 1024,
+        ..Default::default()
+    };
+    let large = SessionOptions {
+        scrollback_lines: 10_000,
+        scrollback_bytes: 32 * 1024 * 1024,
+        ..Default::default()
+    };
+    let mut limited = Vt::with_options(Size::new(24, 4, 1, 1), &small).unwrap();
+    let mut roomy = Vt::with_options(Size::new(24, 4, 1, 1), &large).unwrap();
+    for index in 0..2000 {
+        let line = format!("line{index}{}\r\n", "x".repeat(200));
+        limited.write(line.as_bytes()).unwrap();
+        roomy.write(line.as_bytes()).unwrap();
+    }
+    let (limited_total, _) = limited.position().unwrap();
+    let (roomy_total, _) = roomy.position().unwrap();
+    assert!(
+        limited_total < roomy_total,
+        "{limited_total} vs {roomy_total}"
+    );
 }
 
 #[test]
@@ -258,6 +566,27 @@ fn interactive_job_control_and_interrupt() {
 }
 
 #[test]
+fn directory_changes_without_terminal_input() {
+    let mut command = Command::new("bash");
+    command
+        .args([
+            "--noprofile",
+            "--norc",
+            "-c",
+            "echo ready; sleep 0.2; cd /; read -r line",
+        ])
+        .env_remove("BASH_ENV")
+        .current_dir(std::env::temp_dir());
+    let session = Session::start(command, 80, 8).unwrap();
+    let initial = wait(&session, |s| text(s).contains("ready"));
+    if initial.cwd.is_some() {
+        wait(&session, |s| {
+            s.cwd.as_deref() == Some(std::path::Path::new("/"))
+        });
+    }
+}
+
+#[test]
 fn directory_changes_follow_the_shell() {
     let mut command = Command::new("bash");
     command
@@ -282,25 +611,163 @@ fn directory_changes_follow_the_shell() {
 }
 
 #[test]
+fn history_rows_keep_soft_wrap_flags() {
+    let mut vt = Vt::new(Size::new(80, 8, 1, 1)).unwrap();
+    vt.write(
+        b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaNEEDLE\n",
+    )
+    .unwrap();
+    let mut frame = Snapshot::default();
+    vt.update(&mut frame).unwrap();
+    let mut buf = Vec::new();
+    let rows = vt.history_rows(0, 2, &mut buf).unwrap();
+    assert_eq!(rows.len(), 3);
+    assert!(rows[0].wrapped);
+    assert!(!rows[1].wrapped);
+    assert_eq!(rows[0].text, format!("{}NE", "a".repeat(78)));
+    assert_eq!(rows[1].text, "EDLE");
+    assert_eq!(rows[2].text, "");
+}
+
+#[test]
 fn search_reveals_older_rows_and_wraps() {
     let session = shell(
         "echo '界MATCH match'; for ((i=0;i<1400;++i)); do echo $i; done; echo 'last match'; read -r x",
     );
     wait(&session, |s| text(s).contains("last match"));
-    session.search("Match".into());
+    let options = SearchOptions::default();
+    session.search("Match".into(), options, SearchDirection::Previous);
     wait(&session, |s| {
         s.hit.is_some_and(|(_, start, end)| (start, end) == (5, 9))
     });
-    session.search("Match".into());
+    session.search("Match".into(), options, SearchDirection::Previous);
     wait(&session, |s| s.hit == Some((0, 8, 12)));
-    session.search("Match".into());
+    session.search("Match".into(), options, SearchDirection::Previous);
     wait(&session, |s| s.hit == Some((0, 2, 6)));
-    session.search("Match".into());
+    session.search("Match".into(), options, SearchDirection::Previous);
     wait(&session, |s| {
         s.hit.is_some_and(|(_, start, end)| (start, end) == (5, 9))
     });
-    session.search(String::new());
-    wait(&session, |s| s.hit.is_none());
+    session.search(String::new(), options, SearchDirection::Previous);
+    wait(&session, |s| s.hit.is_none() && s.hits.is_empty());
+}
+
+/// Concatenates the highlighted cells. A logical match that crosses a
+/// soft wrap spans one hit per physical row.
+fn hit_text(frame: &Snapshot) -> String {
+    frame
+        .hits
+        .iter()
+        .map(|&(row, start, end)| {
+            frame
+                .lines
+                .get(row)
+                .and_then(|line| line.get(start..=end))
+                .map(|cells| {
+                    cells
+                        .iter()
+                        .map(|cell| cell.text.as_str())
+                        .collect::<String>()
+                })
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
+#[test]
+fn search_maps_wrapped_unicode_matches_to_physical_rows() {
+    // 78 characters put the marker across the wrap at 80 columns.
+    let session = shell("printf 'a%.0s' {1..78}; printf 'NEEDLE\\n'; read -r x");
+    // The grid holds the marker across two rows, so the joined text is
+    // the only place where the whole word appears.
+    wait(&session, |s| text(s).replace('\n', "").contains("NEEDLE"));
+    let options = SearchOptions::default();
+    session.search("NEEDLE".into(), options, SearchDirection::Previous);
+    let frame = wait(&session, |s| !s.searching && !s.hits.is_empty());
+    assert_eq!(hit_text(&frame), "NEEDLE");
+    assert_eq!(frame.hits.len(), 2, "{:?}", frame.hits);
+
+    // Reflow with a narrower grid must keep the same logical match.
+    session.resize(40, 8);
+    wait(&session, |s| {
+        s.lines.first().is_some_and(|row| row.len() == 40)
+    });
+    let frame = wait(&session, |s| !s.searching && !s.hits.is_empty());
+    assert_eq!(hit_text(&frame), "NEEDLE");
+    assert!(frame.hits.len() >= 2, "{:?}", frame.hits);
+}
+
+#[test]
+fn search_reports_invalid_expressions_without_moving_the_viewport() {
+    let session = shell("echo 'literal ( text'; read -r x");
+    wait(&session, |s| text(s).contains("literal"));
+    let regex = SearchOptions {
+        case_sensitive: false,
+        regex: true,
+    };
+    session.search("(unclosed".into(), regex, SearchDirection::Previous);
+    let failed = wait(&session, |s| s.search_error.is_some());
+    assert!(failed.hit.is_none() && failed.hits.is_empty());
+
+    // The same text stays searchable as a literal pattern.
+    let literal = SearchOptions::default();
+    session.search("literal ( text".into(), literal, SearchDirection::Previous);
+    let found = wait(&session, |s| s.search_error.is_none() && s.hit.is_some());
+    assert_eq!(hit_text(&found), "literal ( text");
+}
+
+#[test]
+fn search_drops_matches_that_pruning_removed() {
+    let mut command = Command::new("bash");
+    command
+        .args([
+            "--noprofile",
+            "--norc",
+            "-c",
+            "echo old-marker; for ((i=0;i<400;++i)); do echo line-$i; done; \
+             echo new-marker; read -r x",
+        ])
+        .env_remove("BASH_ENV");
+    let options = SessionOptions {
+        scrollback_lines: 64,
+        scrollback_bytes: 1024 * 1024,
+        ..Default::default()
+    };
+    let session = Session::spawn_command_with(command, 80, 8, &options).unwrap();
+    wait(&session, |s| text(s).contains("new-marker"));
+
+    let search = SearchOptions::default();
+    session.search("old-marker".into(), search, SearchDirection::Previous);
+    let frame = wait(&session, |s| !s.searching);
+    assert!(frame.hits.is_empty(), "{:?}", frame.hits);
+
+    session.search("new-marker".into(), search, SearchDirection::Previous);
+    let frame = wait(&session, |s| !s.searching && !s.hits.is_empty());
+    assert_eq!(hit_text(&frame), "new-marker");
+}
+
+#[test]
+fn search_reaches_an_old_marker_in_a_large_history() {
+    let session = shell(
+        "echo top-needle; for ((i=0;i<9000;++i)); do echo line-$i; done; \
+         echo bottom-needle; read -r x",
+    );
+    wait(&session, |s| text(s).contains("bottom-needle"));
+    let options = SearchOptions::default();
+    session.search("top-needle".into(), options, SearchDirection::Previous);
+    let frame = wait(&session, |s| !s.searching && !s.hits.is_empty());
+    assert_eq!(hit_text(&frame), "top-needle");
+}
+
+#[test]
+fn export_returns_logical_lines_without_trailing_blank_rows() {
+    let session = shell("printf 'first-line\\nsecond'; read -r x");
+    wait(&session, |s| text(s).contains("second"));
+    let text = session.export_scrollback().recv_blocking().unwrap();
+    let text = text.expect("scrollback");
+    assert!(text.contains("first-line\nsecond"), "{text:?}");
+    assert!(text.ends_with('\n'));
+    assert!(!text.ends_with("\n\n"), "{text:?}");
 }
 
 #[test]
@@ -309,7 +776,8 @@ fn exited_session_keeps_searchable_output_until_close() {
     let last = wait(&session, |s| s.exited);
     assert!(last.cursor.is_none());
     assert!(text(&last).contains("end"));
-    session.search("start".into());
+    let options = SearchOptions::default();
+    session.search("start".into(), options, SearchDirection::Previous);
     let first = wait(&session, |s| s.hit.is_some());
     assert!(text(&first).contains("start"));
     session.scroll(0);
@@ -320,6 +788,52 @@ fn exited_session_keeps_searchable_output_until_close() {
     let monitor = session.changed.clone();
     drop(session);
     while monitor.recv_blocking().is_ok() {}
+}
+
+#[test]
+fn moving_a_live_session_keeps_its_pid_scrollback_and_command_result() {
+    let mut command = Command::new("bash");
+    command
+        .args(["--noprofile", "--norc", "-i"])
+        .env_remove("BASH_ENV")
+        .env_remove("PROMPT_COMMAND")
+        .env("INPUTRC", "/dev/null")
+        .env("HISTFILE", "/dev/null")
+        .env("PS1", "ready> ");
+    let session = Session::start(command, 80, 8).unwrap();
+    wait(&session, |snapshot| text(snapshot).contains("ready>"));
+    session.send(format!("source {}\r", integration_path("rterm.bash").display()).into_bytes());
+    wait(&session, |snapshot| {
+        text(snapshot).matches("ready>").count() >= 2
+    });
+
+    session.send(b"seq 1 300; sleep 60 &\r".to_vec());
+    wait(&session, |snapshot| {
+        snapshot.command.status == CommandStatus::Success
+            && snapshot
+                .foreground
+                .as_ref()
+                .is_some_and(|process| process.pid > 0)
+    });
+    session.scroll(-100);
+    let scrolled = wait(&session, |snapshot| text(snapshot).contains("1"));
+    let pid = scrolled.foreground.as_ref().unwrap().pid;
+    let command = scrolled.command;
+    let history = text(&scrolled);
+
+    // A workspace transfer moves the session owner. It does not start a
+    // replacement process or replace the terminal state.
+    let moved = Some(session);
+    let session = moved.as_ref().unwrap();
+    let after = session.snapshot();
+    assert_eq!(after.command, command);
+    assert_eq!(
+        after.foreground.as_ref().map(|process| process.pid),
+        Some(pid)
+    );
+    assert_eq!(text(&after), history);
+    assert_eq!(unsafe { libc::kill(pid, 0) }, 0);
+    session.key("c", None, true, false, false);
 }
 
 #[test]
@@ -367,4 +881,584 @@ fn kitty_keyboard_disambiguates_control_aliases() {
     assert_eq!(vt.key("[", "", 2).unwrap(), b"\x1b[91;5u");
     vt.write(b"\x1b[<u").unwrap();
     assert_eq!(vt.key("i", "", 2).unwrap(), b"\t");
+}
+
+fn integration_path(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("scripts/shell-integration")
+        .join(name)
+}
+
+#[test]
+fn command_markers_publish_independent_per_session_state() {
+    // Split writes force the observer across reads. The silent exit 101
+    // is a failure even though nothing was printed about it.
+    let failed = shell(
+        r"printf '\033]13'; sleep 0.05; printf '3;C\a'; printf '\033]133;D;10'; sleep 0.05; printf '1\a'; sleep 2",
+    );
+    // An error message on stderr means nothing: the reported code is 0.
+    let ok = shell(
+        r"printf '\033]133;C\a'; echo a-problem-on-stderr >&2; printf '\033]133;D;0\a'; sleep 2",
+    );
+    let failed = wait(&failed, |s| s.command.status == CommandStatus::Failure);
+    let ok = wait(&ok, |s| s.command.status == CommandStatus::Success);
+    assert_ne!(failed.command.session, ok.command.session);
+    assert!(failed.command.session > 0 && ok.command.session > 0);
+    assert_eq!(failed.command.exit_code, Some(101));
+    assert_eq!(ok.command.exit_code, Some(0));
+    assert_eq!(failed.command.seq, 1);
+    assert_eq!(ok.command.seq, 1);
+}
+
+#[test]
+fn sourced_bash_hook_publishes_command_results() {
+    let mut command = Command::new("bash");
+    command
+        .args(["--noprofile", "--norc", "-i"])
+        .env_remove("BASH_ENV")
+        .env_remove("PROMPT_COMMAND")
+        .env("INPUTRC", "/dev/null")
+        .env("HISTFILE", "/dev/null")
+        .env("PS1", "ready> ");
+    let session = Session::start(command, 80, 8).unwrap();
+    wait(&session, |s| text(s).contains("ready>"));
+
+    // Without integration a failing command stays Unknown.
+    session.send(b"false\r".to_vec());
+    wait(&session, |s| text(s).matches("ready>").count() == 2);
+    assert_eq!(session.snapshot().command.status, CommandStatus::Unknown);
+
+    session.send(format!("source {}\r", integration_path("rterm.bash").display()).into_bytes());
+    wait(&session, |s| text(s).matches("ready>").count() == 3);
+
+    session.send(b"false\r".to_vec());
+    let failed = wait(&session, |s| s.command.status == CommandStatus::Failure);
+    assert_eq!(failed.command.exit_code, Some(1));
+
+    // A pipeline reports the last command's status.
+    let seq = failed.command.seq;
+    session.send(b"true | false\r".to_vec());
+    let piped = wait(&session, |s| {
+        s.command.seq > seq && s.command.status == CommandStatus::Failure
+    });
+    assert_eq!(piped.command.exit_code, Some(1));
+
+    // Stderr text alone never reads as failure.
+    let seq = piped.command.seq;
+    session.send(b"echo a-problem-on-stderr >&2; true\r".to_vec());
+    let ok = wait(&session, |s| {
+        s.command.seq > seq && s.command.status == CommandStatus::Success
+    });
+    assert_eq!(ok.command.exit_code, Some(0));
+
+    // A confirmed Ctrl+C interrupt differs from a plain exit 130.
+    let seq = ok.command.seq;
+    session.send(b"sleep 30\r".to_vec());
+    wait(&session, |s| {
+        s.command.seq > seq && s.command.status == CommandStatus::Running
+    });
+    session.key("c", None, true, false, false);
+    let interrupted = wait(&session, |s| s.command.status == CommandStatus::Interrupted);
+    assert_eq!(interrupted.command.exit_code, Some(130));
+
+    session.send(b"exit\r".to_vec());
+    let exited = wait(&session, |s| {
+        s.exited && s.command.status == CommandStatus::Exited
+    });
+    assert_eq!(exited.command.status, CommandStatus::Exited);
+}
+
+#[test]
+fn sourced_fish_hook_publishes_command_results() {
+    let mut command = Command::new("fish");
+    command.args(["--interactive", "--no-config"]);
+    let Ok(session) = Session::start(command, 80, 8) else {
+        return;
+    };
+    session.send(format!("source {}\r", integration_path("rterm.fish").display()).into_bytes());
+    session.send(b"false\r".to_vec());
+    let failed = wait(&session, |s| s.command.status == CommandStatus::Failure);
+    assert_eq!(failed.command.exit_code, Some(1));
+    let seq = failed.command.seq;
+    session.send(b"true\r".to_vec());
+    wait(&session, |s| {
+        s.command.seq > seq && s.command.status == CommandStatus::Success
+    });
+    session.send(b"exit\r".to_vec());
+    wait(&session, |s| s.exited);
+}
+
+#[test]
+fn last_output_copies_text_without_prompt_or_echo() {
+    let mut command = Command::new("bash");
+    command
+        .args(["--noprofile", "--norc", "-i"])
+        .env_remove("BASH_ENV")
+        .env_remove("PROMPT_COMMAND")
+        .env("INPUTRC", "/dev/null")
+        .env("HISTFILE", "/dev/null")
+        .env("PS1", "prompt> ");
+    let session = Session::start(command, 80, 8).unwrap();
+    wait(&session, |s| text(s).contains("prompt>"));
+
+    // Without shell integration there is no command range at all.
+    assert_eq!(session.copy_output().recv_blocking().unwrap(), None);
+
+    session.send(format!("source {}\r", integration_path("rterm.bash").display()).into_bytes());
+    wait(&session, |s| text(s).matches("prompt>").count() >= 2);
+
+    let seq = session.snapshot().command.seq;
+    session.send(b"echo first-line\r".to_vec());
+    wait(&session, |s| {
+        s.command.seq > seq && s.command.status == CommandStatus::Success
+    });
+    let output = session.copy_output().recv_blocking().unwrap();
+    let output = output.expect("output range");
+    assert!(output.contains("first-line"), "{output:?}");
+    assert!(!output.contains("echo first-line"), "{output:?}");
+    assert!(!output.contains("prompt>"), "{output:?}");
+
+    // An empty command keeps an empty range, not a missing one.
+    let seq = session.snapshot().command.seq;
+    session.send(b"true\r".to_vec());
+    wait(&session, |s| {
+        s.command.seq > seq && s.command.status == CommandStatus::Success
+    });
+    let output = session.copy_output().recv_blocking().unwrap();
+    assert_eq!(output.as_deref(), Some(""));
+
+    // Repeated commands replace the range instead of appending to it.
+    let seq = session.snapshot().command.seq;
+    session.send(b"echo second-line\r".to_vec());
+    wait(&session, |s| {
+        s.command.seq > seq && s.command.status == CommandStatus::Success
+    });
+    let output = session.copy_output().recv_blocking().unwrap().unwrap();
+    assert!(output.contains("second-line"), "{output:?}");
+    assert!(!output.contains("first-line"), "{output:?}");
+
+    session.send(b"exit\r".to_vec());
+    wait(&session, |s| s.exited);
+}
+
+#[test]
+fn prompt_navigation_moves_between_prompts() {
+    let mut command = Command::new("bash");
+    command
+        .args(["--noprofile", "--norc", "-i"])
+        .env_remove("BASH_ENV")
+        .env_remove("PROMPT_COMMAND")
+        .env("INPUTRC", "/dev/null")
+        .env("HISTFILE", "/dev/null")
+        .env("PS1", "prompt> ");
+    // A short viewport keeps scrollback, so the jump has room to move.
+    let session = Session::start(command, 80, 4).unwrap();
+    wait(&session, |s| text(s).contains("prompt>"));
+    session.send(format!("source {}\r", integration_path("rterm.bash").display()).into_bytes());
+    wait(&session, |s| text(s).matches("prompt>").count() >= 2);
+
+    for index in 0..4 {
+        let seq = session.snapshot().command.seq;
+        session.send(format!("echo row-{index}\r").into_bytes());
+        wait(&session, |s| {
+            s.command.seq > seq && text(s).contains(&format!("row-{index}"))
+        });
+    }
+    // Wait until the viewport rests at the bottom prompt.
+    wait(&session, |s| {
+        s.lines.last().is_some_and(|line| {
+            line.iter()
+                .map(|c| c.text.as_str())
+                .collect::<String>()
+                .contains("prompt>")
+        })
+    });
+    let before = session.snapshot();
+    let top = before.lines[0]
+        .iter()
+        .map(|c| c.text.as_str())
+        .collect::<String>();
+    // The viewport is at the bottom, so the previous prompt is above it.
+    session.jump_prompt(Direction::Previous);
+    let jumped = wait(&session, |s| {
+        s.lines
+            .first()
+            .is_some_and(|line| line.iter().map(|c| c.text.as_str()).collect::<String>() != top)
+    });
+    let moved = jumped.lines[0]
+        .iter()
+        .map(|c| c.text.as_str())
+        .collect::<String>();
+    assert!(moved.contains("prompt>"), "{moved:?}");
+    // Moving forward reaches the next prompt below.
+    session.jump_prompt(Direction::Next);
+    let forward = wait(&session, |s| {
+        s.lines
+            .first()
+            .is_some_and(|line| line.iter().map(|c| c.text.as_str()).collect::<String>() != moved)
+    });
+    assert!(
+        text(&forward).contains("prompt> echo row-3"),
+        "{}",
+        text(&forward)
+    );
+
+    session.send(b"exit\r".to_vec());
+    wait(&session, |s| s.exited);
+}
+
+#[test]
+fn tracked_ranges_follow_the_cursor_and_read_text() {
+    let mut vt = terminal();
+    let mut history = super::history::History::default();
+    // The prompt and the echoed input sit on their own row. The command
+    // starts on the next row, which is where the output lands.
+    vt.write(b"prompt> echo first-line\r\n").unwrap();
+    history.on_marker(
+        super::command::MarkerKind::CommandStart,
+        vt.cursor().ok(),
+        &mut vt,
+    );
+    vt.write(b"first-line\r\n").unwrap();
+    history.on_marker(
+        super::command::MarkerKind::CommandFinish(Some(0)),
+        vt.cursor().ok(),
+        &mut vt,
+    );
+    let output = history.last_output(&mut vt).unwrap().unwrap();
+    assert_eq!(output, "first-line");
+}
+
+#[test]
+fn output_without_a_trailing_newline_keeps_its_last_row() {
+    let mut vt = terminal();
+    let mut history = super::history::History::default();
+    vt.write(b"prompt> printf x\r\n").unwrap();
+    history.on_marker(
+        super::command::MarkerKind::CommandStart,
+        vt.cursor().ok(),
+        &mut vt,
+    );
+    vt.write(b"x").unwrap();
+    history.on_marker(
+        super::command::MarkerKind::CommandFinish(Some(0)),
+        vt.cursor().ok(),
+        &mut vt,
+    );
+    let output = history.last_output(&mut vt).unwrap().unwrap();
+    assert_eq!(output, "x");
+}
+
+#[test]
+fn output_starts_after_input_echo_on_a_shared_row() {
+    let mut vt = terminal();
+    let mut history = super::history::History::default();
+    // The command-start marker lands after the echoed text on the same
+    // row. The first output row is the next one.
+    vt.write(b"prompt> echo first").unwrap();
+    history.on_marker(
+        super::command::MarkerKind::CommandStart,
+        vt.cursor().ok(),
+        &mut vt,
+    );
+    vt.write(b"\r\nfirst\r\n").unwrap();
+    history.on_marker(
+        super::command::MarkerKind::CommandFinish(Some(0)),
+        vt.cursor().ok(),
+        &mut vt,
+    );
+    let output = history.last_output(&mut vt).unwrap().unwrap();
+    assert_eq!(output, "first");
+}
+
+#[test]
+fn output_on_the_command_row_keeps_its_first_column() {
+    let mut vt = terminal();
+    let mut history = super::history::History::default();
+    // A marker can share a row with the echoed command. The output must
+    // start at the marker column, not at the row start.
+    vt.write(b"prompt> printf x").unwrap();
+    history.on_marker(
+        super::command::MarkerKind::CommandStart,
+        vt.cursor().ok(),
+        &mut vt,
+    );
+    vt.write(b"x").unwrap();
+    history.on_marker(
+        super::command::MarkerKind::CommandFinish(Some(0)),
+        vt.cursor().ok(),
+        &mut vt,
+    );
+    let output = history.last_output(&mut vt).unwrap().unwrap();
+    assert_eq!(output, "x");
+}
+
+#[test]
+fn ranges_survive_reflow() {
+    let mut vt = terminal();
+    let mut history = super::history::History::default();
+    vt.write(b"prompt> echo text\r\n").unwrap();
+    history.on_marker(
+        super::command::MarkerKind::CommandStart,
+        vt.cursor().ok(),
+        &mut vt,
+    );
+    let text = "alpha beta gamma delta";
+    vt.write(format!("{text}\r\n").as_bytes()).unwrap();
+    history.on_marker(
+        super::command::MarkerKind::CommandFinish(Some(0)),
+        vt.cursor().ok(),
+        &mut vt,
+    );
+    assert_eq!(history.last_output(&mut vt).unwrap().as_deref(), Some(text));
+    // Narrower columns reflow the row. The tracked range still covers it.
+    vt.resize(Size::new(10, 4, 1, 1)).unwrap();
+    let output = history.last_output(&mut vt).unwrap().unwrap();
+    assert!(output.contains("alpha"), "{output:?}");
+    assert!(output.contains("gamma"), "{output:?}");
+    assert!(!output.contains("echo text"), "{output:?}");
+}
+
+#[test]
+fn a_pruned_range_is_missing_rather_than_empty() {
+    let mut vt = terminal();
+    let mut history = super::history::History::default();
+    vt.write(b"prompt> echo first\r\n").unwrap();
+    history.on_marker(
+        super::command::MarkerKind::CommandStart,
+        vt.cursor().ok(),
+        &mut vt,
+    );
+    vt.write(b"first\r\n").unwrap();
+    history.on_marker(
+        super::command::MarkerKind::CommandFinish(Some(0)),
+        vt.cursor().ok(),
+        &mut vt,
+    );
+    assert_eq!(
+        history.last_output(&mut vt).unwrap().as_deref(),
+        Some("first")
+    );
+    // Push the range out of the retained history.
+    let line = "x\r\n".repeat(1024);
+    for _ in 0..16 {
+        vt.write(line.as_bytes()).unwrap();
+    }
+    assert_eq!(history.last_output(&mut vt).unwrap(), None);
+}
+
+#[test]
+fn multiline_prompts_keep_the_output_range_clean() {
+    let mut command = Command::new("bash");
+    command
+        .args(["--noprofile", "--norc", "-i"])
+        .env_remove("BASH_ENV")
+        .env_remove("PROMPT_COMMAND")
+        .env("INPUTRC", "/dev/null")
+        .env("HISTFILE", "/dev/null")
+        .env("PS1", "first-line\nsecond-line> ");
+    let session = Session::start(command, 80, 8).unwrap();
+    wait(&session, |s| text(s).contains("second-line>"));
+    session.send(format!("source {}\r", integration_path("rterm.bash").display()).into_bytes());
+    wait(&session, |s| text(s).matches("second-line>").count() >= 2);
+
+    let seq = session.snapshot().command.seq;
+    session.send(b"echo payload\r".to_vec());
+    wait(&session, |s| {
+        s.command.seq > seq && s.command.status == CommandStatus::Success
+    });
+    let output = session.copy_output().recv_blocking().unwrap().unwrap();
+    assert!(output.contains("payload"), "{output:?}");
+    assert!(!output.contains("first-line"), "{output:?}");
+    assert!(!output.contains("second-line"), "{output:?}");
+    assert!(!output.contains("echo payload"), "{output:?}");
+
+    session.send(b"exit\r".to_vec());
+    wait(&session, |s| s.exited);
+}
+
+#[test]
+fn an_adjacent_prompt_does_not_enter_the_output() {
+    let mut vt = terminal();
+    let mut history = super::history::History::default();
+    vt.write(b"prompt> printf x\r\n").unwrap();
+    history.on_marker(
+        super::command::MarkerKind::CommandStart,
+        vt.cursor().ok(),
+        &mut vt,
+    );
+    vt.write(b"x").unwrap();
+    history.on_marker(
+        super::command::MarkerKind::CommandFinish(Some(0)),
+        vt.cursor().ok(),
+        &mut vt,
+    );
+    // The shell prints the next prompt and the user types on the same row
+    // after the finish marker. Neither may join the copied output.
+    vt.write(b"prompt> typed").unwrap();
+    let output = history.last_output(&mut vt).unwrap().unwrap();
+    assert_eq!(output, "x");
+}
+
+#[test]
+fn an_adjacent_prompt_stays_out_after_reflow() {
+    let mut vt = terminal();
+    let mut history = super::history::History::default();
+    vt.write(b"prompt> printf x\r\n").unwrap();
+    history.on_marker(
+        super::command::MarkerKind::CommandStart,
+        vt.cursor().ok(),
+        &mut vt,
+    );
+    vt.write(b"x").unwrap();
+    history.on_marker(
+        super::command::MarkerKind::CommandFinish(Some(0)),
+        vt.cursor().ok(),
+        &mut vt,
+    );
+    vt.write(b"prompt> ").unwrap();
+    assert_eq!(history.last_output(&mut vt).unwrap().as_deref(), Some("x"));
+    // The finish cell follows the text through reflow even when the next
+    // prompt wraps onto the same logical line.
+    vt.resize(Size::new(4, 4, 1, 1)).unwrap();
+    assert_eq!(history.last_output(&mut vt).unwrap().as_deref(), Some("x"));
+}
+
+#[test]
+fn a_multiline_output_stops_before_the_adjacent_prompt() {
+    let mut vt = terminal();
+    let mut history = super::history::History::default();
+    vt.write(b"prompt> printf 'a\\nb'\r\n").unwrap();
+    history.on_marker(
+        super::command::MarkerKind::CommandStart,
+        vt.cursor().ok(),
+        &mut vt,
+    );
+    vt.write(b"a\r\nb").unwrap();
+    history.on_marker(
+        super::command::MarkerKind::CommandFinish(Some(0)),
+        vt.cursor().ok(),
+        &mut vt,
+    );
+    vt.write(b"prompt> ").unwrap();
+    let output = history.last_output(&mut vt).unwrap().unwrap();
+    assert_eq!(output, "a\nb");
+}
+
+#[test]
+fn copy_output_stops_before_the_next_prompt() {
+    // A marker stream with no newline after the output leaves the next
+    // prompt on the same row, the case a real prompt cannot produce
+    // reliably. The script stands in for a shell and keeps the PTY open.
+    let script = "printf '\\033]133;C\\007'; printf x; \
+                  printf '\\033]133;D;0\\007'; printf 'prompt> '; read _";
+    let mut command = Command::new("bash");
+    command.args(["--noprofile", "--norc", "-c", script]);
+    let session = Session::start(command, 80, 8).unwrap();
+    wait(&session, |s| text(s).contains("xprompt>"));
+
+    let output = session.copy_output().recv_blocking().unwrap().unwrap();
+    assert_eq!(output, "x");
+
+    // The selection ends on the output cell, not on the prompt cell.
+    let (first, first_col, last, last_col) =
+        session.select_output().recv_blocking().unwrap().unwrap();
+    assert_eq!((first, first_col), (last, 0));
+    assert_eq!(last_col, 0);
+
+    // Reflow keeps the finish cell on the output side of the boundary.
+    session.resize(8, 8);
+    let output = session.copy_output().recv_blocking().unwrap().unwrap();
+    assert_eq!(output, "x");
+
+    session.send(b"\r".to_vec());
+    wait(&session, |s| s.exited);
+}
+
+#[test]
+fn selecting_the_last_output_reports_its_rows() {
+    let mut command = Command::new("bash");
+    command
+        .args(["--noprofile", "--norc", "-i"])
+        .env_remove("BASH_ENV")
+        .env_remove("PROMPT_COMMAND")
+        .env("INPUTRC", "/dev/null")
+        .env("HISTFILE", "/dev/null")
+        .env("PS1", "prompt> ");
+    let session = Session::start(command, 80, 4).unwrap();
+    wait(&session, |s| text(s).contains("prompt>"));
+    session.send(format!("source {}\r", integration_path("rterm.bash").display()).into_bytes());
+    wait(&session, |s| text(s).matches("prompt>").count() >= 2);
+
+    let seq = session.snapshot().command.seq;
+    session.send(b"printf 'one\\ntwo\\n'\r".to_vec());
+    wait(&session, |s| {
+        s.command.seq > seq && s.command.status == CommandStatus::Success
+    });
+    let output = session.copy_output().recv_blocking().unwrap().unwrap();
+    assert_eq!(output, "one\ntwo");
+    let (first, col, last, last_col) = session.select_output().recv_blocking().unwrap().unwrap();
+    assert_eq!(col, 0);
+    // A trailing newline makes the last output row run to the row end.
+    assert_eq!(last_col, 79);
+    assert_eq!(last - first, 1);
+    let frame = wait(&session, |s| {
+        text(s).contains("one") && text(s).contains("two")
+    });
+    let row_text = |row: usize| {
+        frame.lines[row]
+            .iter()
+            .map(|cell| cell.text.as_str())
+            .collect::<String>()
+    };
+    assert!(row_text(first).contains("one"), "{first}");
+    assert!(row_text(last).contains("two"), "{last}");
+
+    session.send(b"exit\r".to_vec());
+    wait(&session, |s| s.exited);
+}
+
+#[test]
+fn sourced_zsh_hook_publishes_command_results() {
+    let mut command = Command::new("zsh");
+    command.args(["-f", "-i"]);
+    let Ok(session) = Session::start(command, 80, 8) else {
+        return;
+    };
+    session.send(format!("source {}\r", integration_path("rterm.zsh").display()).into_bytes());
+    session.send(b"false\r".to_vec());
+    let failed = wait(&session, |s| s.command.status == CommandStatus::Failure);
+    assert_eq!(failed.command.exit_code, Some(1));
+    let seq = failed.command.seq;
+    session.send(b"true\r".to_vec());
+    wait(&session, |s| {
+        s.command.seq > seq && s.command.status == CommandStatus::Success
+    });
+    session.send(b"exit\r".to_vec());
+    wait(&session, |s| s.exited);
+}
+
+#[test]
+fn explicit_spawn_keeps_literal_arguments_and_environment() {
+    let mut command = Command::new("/bin/sh");
+    command
+        .args([
+            "-c",
+            "printf '%s\\n' \"$RTERM_TEST_VALUE\" \"$@\"",
+            "sh",
+            "",
+            "-x",
+            "a b",
+            "héllo",
+        ])
+        .env("RTERM_TEST_VALUE", "value with spaces");
+    let session = Session::spawn_command(command, 80, 10).unwrap();
+    wait(&session, |s| text(s).contains("héllo"));
+    let frame = session.snapshot();
+    let output = text(&frame);
+    assert!(output.contains("value with spaces"), "{output}");
+    assert!(output.contains("-x"), "{output}");
+    assert!(output.contains("a b"), "{output}");
+    session.send(b"exit\r".to_vec());
+    wait(&session, |s| s.exited);
 }

@@ -1,6 +1,6 @@
 //! The footer reports only the focused pane. Never read procfs during layout.
 use super::{Workspace, controls::Icon, notebook::STATUS};
-use crate::core::Snapshot;
+use crate::core::{CommandStatus, Snapshot, duration_text};
 use gpui_kit::{prelude::*, *};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -10,30 +10,43 @@ pub(super) enum Field {
     Process,
     Memory,
     Pid,
+    Exit,
 }
 
 use Field::*;
 
-pub(super) const FIELDS: [(Field, &str, &str); 5] = [
+pub(super) const FIELDS: [(Field, &str, &str); 6] = [
     (Directory, "directory", "Show directory"),
     (Grid, "grid", "Grid dimensions"),
     (Process, "process", "Foreground process"),
     (Memory, "memory", "Process memory"),
     (Pid, "pid", "Process ID"),
+    (Exit, "exit", "Show command exit status"),
 ];
 
-pub(super) struct Status([bool; 5]);
+pub(super) struct Status([bool; 6]);
 
 impl Status {
-    pub fn new() -> Self {
-        Self::parse(
-            &std::env::var("RTERM_STATUS")
-                .unwrap_or_else(|_| "directory,grid,process,memory".into()),
-        )
+    /// Builds the status fields from the stored names.
+    ///
+    /// Unknown names are ignored. The order of the stored names does
+    /// not change the display order.
+    pub fn from_fields(fields: &[String]) -> Self {
+        Self(FIELDS.map(|(_, key, _)| fields.iter().any(|item| item.trim() == key)))
     }
+    /// Returns the enabled field names in display order.
+    pub fn fields(&self) -> Vec<String> {
+        FIELDS
+            .iter()
+            .filter(|(field, _, _)| self.enabled(*field))
+            .map(|(_, key, _)| (*key).to_owned())
+            .collect()
+    }
+    #[cfg(test)]
     fn parse(value: &str) -> Self {
         Self(FIELDS.map(|(_, key, _)| value.split(',').any(|item| item.trim() == key)))
     }
+    #[cfg(test)]
     pub fn toggle(&mut self, field: Field) {
         self.0[field as usize] ^= true;
     }
@@ -46,6 +59,25 @@ impl Status {
             && let Some(row) = frame.lines.first()
         {
             info.push((Grid, format!("{} × {}", row.len(), frame.lines.len())));
+        }
+        if self.enabled(Exit) && width >= 375. {
+            let command = frame.command;
+            let text = match command.status {
+                CommandStatus::Running => Some("Running".to_string()),
+                CommandStatus::Success => Some(format!("Exit {}", command.exit_code.unwrap_or(0))),
+                CommandStatus::Failure => Some(format!("Exit {}", command.exit_code.unwrap_or(1))),
+                CommandStatus::Interrupted => Some("Interrupted".to_string()),
+                CommandStatus::Unknown | CommandStatus::Exited => None,
+            };
+            if let Some(mut text) = text {
+                if command.status != CommandStatus::Running
+                    && let Some(duration) = command.duration
+                {
+                    text.push_str(" · ");
+                    text.push_str(&duration_text(duration));
+                }
+                info.push((Exit, text));
+            }
         }
         if let Some(proc) = &frame.foreground {
             if self.enabled(Process) && width >= 510. {
@@ -67,11 +99,27 @@ impl Status {
 
 impl Workspace {
     pub(super) fn footer(&self, width: f32, cx: &Context<Self>) -> Div {
+        if self.tabs.is_empty() {
+            return div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .h(px(STATUS))
+                .px(px(6.))
+                .text_size(px(12.))
+                .text_color(rgb(if self.high_contrast {
+                    0x101820
+                } else {
+                    0x344351
+                }))
+                .child("No terminal");
+        }
         let pane = self.current().read(cx);
         let frame = pane.frame().filter(|frame| frame.error.is_none());
+        let context = pane.context_label();
         let path = if frame.is_none() {
             pane.status()
-        } else if self.status.enabled(Directory) {
+        } else if self.status.enabled(Directory) && pane.target_is_local() {
             pane.cwd().display().to_string()
         } else {
             String::new()
@@ -93,6 +141,13 @@ impl Workspace {
             .text_color(rgb(ink))
             .child(
                 div()
+                    .id("target-context")
+                    .aria_label(format!("Terminal context: {context}"))
+                    .flex_none()
+                    .child(context.clone()),
+            )
+            .child(
+                div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
@@ -100,7 +155,7 @@ impl Workspace {
                     .child(path),
             )
             .when(width > 740. && self.peer().is_some(), |d| {
-                d.child(format!("Pane {}", self.active + 1))
+                d.child(format!("Pane {}", self.pane_ordinal(self.active)))
             })
             .when(pane.exited(), |d| d.child("Exited"));
         if let Some(frame) = frame {
@@ -117,6 +172,25 @@ impl Workspace {
                             .child(Icon::Memory.draw(16., ink))
                             .child(text),
                     )
+                } else if field == Exit {
+                    let label = match frame.command.status {
+                        CommandStatus::Failure => {
+                            format!(
+                                "Command failed, exit code {}",
+                                frame.command.exit_code.unwrap_or(1)
+                            )
+                        }
+                        CommandStatus::Interrupted => "Command interrupted".into(),
+                        CommandStatus::Running => "Command running".into(),
+                        _ => text.clone(),
+                    };
+                    footer.child(
+                        div()
+                            .id("command-exit")
+                            .aria_label(label)
+                            .flex_none()
+                            .child(text),
+                    )
                 } else {
                     footer.child(div().flex_none().child(text))
                 };
@@ -129,6 +203,7 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::{Field::*, Snapshot, Status};
+    use crate::core::{CommandState, CommandStatus};
     #[test]
     fn memory_follows_the_grid_and_process_until_hidden() {
         let config = Status::parse("memory,grid,pid,process");
@@ -154,11 +229,76 @@ mod tests {
         assert_eq!(config.trailing(&frame, 320.), [(Grid, "80 × 24".into())]);
     }
     #[test]
+    fn exit_field_reports_the_focused_pane_command() {
+        let config = Status::parse("exit");
+        let shown = |status, exit_code| {
+            let frame = Snapshot {
+                command: CommandState {
+                    status,
+                    exit_code,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            config.trailing(&frame, 800.)
+        };
+        assert_eq!(
+            shown(CommandStatus::Failure, Some(101)),
+            [(Exit, "Exit 101".into())]
+        );
+        assert_eq!(
+            shown(CommandStatus::Success, Some(0)),
+            [(Exit, "Exit 0".into())]
+        );
+        assert_eq!(
+            shown(CommandStatus::Running, None),
+            [(Exit, "Running".into())]
+        );
+        assert_eq!(
+            shown(CommandStatus::Interrupted, Some(130)),
+            [(Exit, "Interrupted".into())]
+        );
+        assert!(shown(CommandStatus::Unknown, None).is_empty());
+        assert!(shown(CommandStatus::Exited, Some(1)).is_empty());
+    }
+
+    #[test]
+    fn exit_field_appends_the_duration() {
+        let config = Status::parse("exit");
+        let frame = Snapshot {
+            command: CommandState {
+                status: CommandStatus::Success,
+                exit_code: Some(0),
+                duration: Some(std::time::Duration::from_millis(1234)),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert_eq!(
+            config.trailing(&frame, 800.),
+            [(Exit, "Exit 0 · 1.2s".into())]
+        );
+    }
+
+    #[test]
     fn status_overrides_are_independent() {
         let mut config = Status::parse("directory, pid,grid,bad");
         config.toggle(Memory);
         config.toggle(Grid);
         assert!(config.enabled(Directory) && config.enabled(Pid) && config.enabled(Memory));
         assert!(!config.enabled(Grid) && !config.enabled(Process));
+    }
+
+    #[test]
+    fn the_stored_names_round_trip() {
+        let fields = vec!["grid".to_owned(), "memory".to_owned()];
+        let config = Status::from_fields(&fields);
+        assert!(config.enabled(Grid) && config.enabled(Memory));
+        assert!(!config.enabled(Directory));
+        // The display order comes from the field table.
+        assert_eq!(
+            config.fields(),
+            vec!["grid".to_owned(), "memory".to_owned()]
+        );
     }
 }

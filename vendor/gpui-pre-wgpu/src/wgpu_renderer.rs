@@ -242,7 +242,24 @@ struct Projection {
     source: PodBounds,
     angles: [f32; 2],
     distance_and_depth: [f32; 2],
+    blur: f32,
+    mask_radius: f32,
+    mask_enabled: u32,
+    pad0: u32,
+    pad1: u32,
+    pad2: u32,
+    mask_bounds: [f32; 4],
 }
+
+// The WGSL `Projection` struct in projective.wgsl must match this layout
+// exactly. `mask_bounds` is a vec4 there, so it needs a 16-byte offset.
+const _: () = {
+    assert!(std::mem::size_of::<Projection>() == 96);
+    assert!(std::mem::offset_of!(Projection, source) == 24);
+    assert!(std::mem::offset_of!(Projection, blur) == 56);
+    assert!(std::mem::offset_of!(Projection, mask_bounds) == 80);
+    assert!(std::mem::offset_of!(PodBounds, size) == 8);
+};
 
 struct CachedTextureBindGroup {
     texture_generation: u64,
@@ -1722,6 +1739,27 @@ impl WgpuRendererCore {
         });
         let viewport = target_region.dimensions();
         let transform = layer.transform;
+        let (mask_enabled, mask_radius, mask_bounds) = match layer.mask {
+            Some(mask)
+                if mask.bounds.right() > mask.bounds.left()
+                    && mask.bounds.bottom() > mask.bounds.top() =>
+            {
+                // Fragment coordinates are relative to the cropped source
+                // region origin, not the uncropped layer source origin.
+                let origin = source_region.origin;
+                (
+                    1u32,
+                    mask.radius.as_f32().max(0.),
+                    [
+                        mask.bounds.origin.x.0 - origin[0],
+                        mask.bounds.origin.y.0 - origin[1],
+                        mask.bounds.right().0 - origin[0],
+                        mask.bounds.bottom().0 - origin[1],
+                    ],
+                )
+            }
+            _ => (0u32, 0., [0., 0., 0., 0.]),
+        };
         let geometry = Projection {
             viewport,
             viewport_origin: target_region.origin,
@@ -1732,9 +1770,16 @@ impl WgpuRendererCore {
             },
             angles: [transform.rotate_x.0, transform.rotate_y.0],
             distance_and_depth: [
-                f32::from(transform.perspective) * layer.scale_factor,
+                (f32::from(transform.perspective) * layer.scale_factor).max(1.),
                 f32::from(transform.recession) * layer.scale_factor,
             ],
+            blur: layer.blur.as_f32(),
+            mask_radius,
+            mask_enabled,
+            pad0: 0,
+            pad1: 0,
+            pad2: 0,
+            mask_bounds,
         };
         let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("projection"),

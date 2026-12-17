@@ -1,10 +1,8 @@
 use super::*;
-use crate::core::Cell;
+use crate::core::{Cell, graphics};
+use ::image::{Frame, RgbaImage};
 
-const PAPER: u32 = 0x242424;
-const INK: u32 = 0xe4e4e0;
-
-#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Position {
     pub row: usize,
     pub col: usize,
@@ -91,10 +89,66 @@ impl Geometry {
             size(px(self.width), px(self.height)),
         )
     }
+    /// The area of an image placement, in window coordinates.
+    ///
+    /// The column and the row can be negative when the placement is
+    /// partly outside of the viewport.
+    pub fn placement(&self, col: i32, row: i32, cols: u32, rows: u32) -> graphics::Rect {
+        graphics::Rect {
+            x: f32::from(self.origin.x) + self.width * col as f32,
+            y: f32::from(self.origin.y) + self.height * row as f32,
+            width: self.width * cols as f32,
+            height: self.height * rows as f32,
+        }
+    }
+}
+
+/// The texture of one stored image.
+pub(super) struct ImageTexture {
+    /// The generation of the stored pixels.
+    pub generation: u64,
+    /// The texture of the image.
+    pub image: Arc<RenderImage>,
+}
+
+/// The layer of an image placement.
+///
+/// The layers follow the rule of the terminal library. A placement with
+/// a very negative z-index sits below the cell backgrounds. A placement
+/// with a negative z-index sits above the backgrounds and below the
+/// text. A placement with a z-index of zero or more sits above the text.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Layer {
+    /// Below the cell backgrounds.
+    BelowBackground,
+    /// Above the cell backgrounds and below the text.
+    BelowText,
+    /// Above the text.
+    AboveText,
+}
+
+impl Layer {
+    /// The layer of a placement with the given z-index.
+    fn of(z: i32) -> Self {
+        if z < i32::MIN / 2 {
+            Self::BelowBackground
+        } else if z < 0 {
+            Self::BelowText
+        } else {
+            Self::AboveText
+        }
+    }
 }
 
 impl Pane {
     pub(super) fn paint(&mut self, b: Bounds<Pixels>, w: &mut Window, cx: &mut App) {
+        self.measure(b, w);
+        self.paint_cells(w, cx, b);
+    }
+
+    /// Measure the grid for the given bounds. The measured size drives the
+    /// terminal resize and the cell geometry.
+    fn measure(&mut self, b: Bounds<Pixels>, w: &mut Window) {
         let scale = w.scale_factor();
         let font_size = px(self.font_size as f32);
         let system = w.text_system();
@@ -123,134 +177,455 @@ impl Pane {
         };
         if changed && let Some(session) = &self.session {
             self.geometry.resize(session);
-            self.selection = None;
+            if !self.retain_selection_on_resize {
+                self.selection = None;
+            }
+            self.retain_selection_on_resize = false;
+        }
+        self.bounds = Some(b);
+    }
+
+    /// Bounds of the grid as it was last painted, in window coordinates.
+    pub(crate) fn grid_bounds(&self) -> Option<Bounds<Pixels>> {
+        self.bounds
+    }
+
+    /// Paint the grid again with the measured geometry. A backdrop pass uses
+    /// this to copy the terminal into an offscreen surface, so the copy
+    /// matches the pixels already on screen. Only the intersection of the
+    /// pane with `visible` is painted; rows, columns and runs outside it
+    /// are skipped before any text shaping.
+    pub(crate) fn paint_backdrop(&self, w: &mut Window, cx: &mut App, visible: Bounds<Pixels>) {
+        self.paint_cells(w, cx, visible);
+    }
+
+    fn paint_cells(&self, w: &mut Window, cx: &mut App, visible: Bounds<Pixels>) {
+        let Some(b) = self.bounds else { return };
+        let clip = b.intersect(&visible);
+        if clip.is_empty() {
+            return;
         }
         let Some(frame) = &self.snapshot else { return };
-        let selection = self.selection.or_else(|| {
-            frame.hit.map(|(row, start, end)| {
-                Selection::new(Position { row, col: start }, Position { row, col: end })
-            })
-        });
+        let rows = self.geometry.rows;
+        let cols = self.geometry.cols;
         let focused = self.focus.is_focused(w);
+        // The runs of a row. The list is reused for every row.
+        let mut runs: Vec<(usize, usize)> = Vec::with_capacity(cols as usize);
         w.with_content_mask(Some(ContentMask { bounds: b }), |w| {
-            for (y, row) in frame.lines.iter().take(rows as usize).enumerate() {
-                let mut x = 0;
-                while x < row.len().min(cols as usize) {
-                    let cell = &row[x];
-                    let caret = frame.cursor == Some((x, y)) && !frame.exited;
-                    let selected =
-                        selection.is_some_and(|s| s.contains(Position { row: y, col: x }));
-                    let (fg, bg) = if caret && focused && frame.cursor_style == 1 {
-                        (PAPER, INK)
-                    } else if selected {
-                        (0xffffff, 0x435774)
-                    } else {
-                        (cell.fg, cell.bg)
-                    };
-                    let bounds = self.geometry.bounds(x, y);
-                    let mut end = x + 1;
-                    if !caret && !selected && cell.text.len() == 1 {
-                        while end < row.len().min(cols as usize)
-                            && frame.cursor != Some((end, y))
-                            && !selection.is_some_and(|s| s.contains(Position { row: y, col: end }))
-                            && same_run(cell, &row[end])
-                        {
-                            end += 1
-                        }
-                    }
-                    if bg != PAPER {
-                        let mut area = bounds;
-                        area.size.width = px(width * (end - x) as f32);
-                        w.paint_quad(fill(area, rgb(bg)));
-                    }
-                    if caret {
-                        let mut shape = bounds;
-                        match if focused { frame.cursor_style } else { 3 } {
-                            0 => {
-                                shape.size.width = px(2.);
-                                w.paint_quad(fill(shape, rgb(INK)))
-                            }
-                            2 => {
-                                shape.origin.y += px(height - 2.);
-                                shape.size.height = px(2.);
-                                w.paint_quad(fill(shape, rgb(INK)))
-                            }
-                            3 => w.paint_quad(outline(shape, rgb(INK), BorderStyle::Solid)),
-                            _ => (),
-                        }
-                    }
-                    let text = row[x..end]
-                        .iter()
-                        .map(|c| c.text.as_str())
-                        .collect::<String>();
-                    if !text.trim().is_empty() || cell.underline || cell.strike {
-                        let mut font = self.font.clone();
-                        if cell.bold {
-                            font.weight = FontWeight::BOLD
-                        }
-                        if cell.italic {
-                            font.style = FontStyle::Italic
-                        }
-                        let run = TextRun {
-                            len: text.len(),
-                            font,
-                            color: rgb(fg).into(),
-                            background_color: None,
-                            underline: cell.underline.then(|| UnderlineStyle {
-                                thickness: px(1.),
-                                ..Default::default()
-                            }),
-                            strikethrough: cell.strike.then(|| StrikethroughStyle {
-                                thickness: px(1.),
-                                ..Default::default()
-                            }),
-                        };
-                        let fixed = text.is_ascii().then_some(px(width));
-                        let line =
-                            w.text_system()
-                                .shape_line(text.into(), font_size, &[run], fixed);
-                        let _ = line.paint(bounds.origin, px(height), TextAlign::Left, None, w, cx);
-                    }
-                    x = end;
-                }
-            }
+            // The images below the cell backgrounds.
+            self.paint_images(w, cx, frame, Layer::BelowBackground);
+            // The background of every cell.
+            self.paint_backgrounds(
+                w,
+                frame,
+                clip,
+                rows as usize,
+                cols as usize,
+                focused,
+                &mut runs,
+            );
+            // The images between the cell backgrounds and the text.
+            self.paint_images(w, cx, frame, Layer::BelowText);
+            // The text of every cell.
+            self.paint_text(
+                w,
+                cx,
+                frame,
+                clip,
+                rows as usize,
+                cols as usize,
+                focused,
+                &mut runs,
+            );
+            // The images above the text.
+            self.paint_images(w, cx, frame, Layer::AboveText);
+            // The cursor stays above the images.
+            self.paint_cursor(w, frame, focused);
             // Paint composition last so cell backgrounds cannot cover it.
             if let Some((x, y)) = frame.cursor
                 && focused
                 && !frame.exited
                 && !self.preedit.is_empty()
             {
-                let run = TextRun {
-                    len: self.preedit.len(),
-                    font: self.font.clone(),
-                    color: rgb(INK).into(),
-                    background_color: None,
-                    underline: Some(UnderlineStyle {
-                        thickness: px(1.),
-                        ..Default::default()
-                    }),
-                    strikethrough: None,
-                };
-                let line = w.text_system().shape_line(
-                    self.preedit.clone().into(),
-                    font_size,
-                    &[run],
-                    None,
-                );
-                let mut area = self.geometry.bounds(x, y);
-                area.size.width = line.width;
-                area.origin.x = area.origin.x.min(b.right() - line.width).max(b.left());
-                w.paint_quad(fill(area, rgb(PAPER)));
-                let _ = line.paint(area.origin, px(height), TextAlign::Left, None, w, cx);
+                let cell = self.geometry.bounds(x, y);
+                let outside = cell.right() <= clip.left()
+                    || cell.origin.x >= clip.right()
+                    || cell.bottom() <= clip.top()
+                    || cell.top() >= clip.bottom();
+                if !outside {
+                    let run = TextRun {
+                        len: self.preedit.len(),
+                        font: self.font.clone(),
+                        color: rgb(frame.theme_foreground).into(),
+                        background_color: None,
+                        underline: Some(UnderlineStyle {
+                            thickness: px(1.),
+                            ..Default::default()
+                        }),
+                        strikethrough: None,
+                    };
+                    let line = w.text_system().shape_line(
+                        self.preedit.clone().into(),
+                        px(self.font_size as f32),
+                        &[run],
+                        None,
+                    );
+                    let mut area = self.geometry.bounds(x, y);
+                    area.size.width = line.width;
+                    area.origin.x = area.origin.x.min(b.right() - line.width).max(b.left());
+                    w.paint_quad(fill(area, rgb(frame.theme_background)));
+                    let _ = line.paint(
+                        area.origin,
+                        px(self.geometry.height),
+                        TextAlign::Left,
+                        None,
+                        w,
+                        cx,
+                    );
+                }
             }
-        })
+        });
     }
+
+    /// The colours of a cell.
+    ///
+    /// The cursor uses the cursor colour when the pane has the focus and
+    /// the cursor style asks for it. A selection uses the colours of the
+    /// selection.
+    fn cell_colors(
+        &self,
+        cell: &Cell,
+        caret: bool,
+        selected: bool,
+        frame: &Snapshot,
+        focused: bool,
+    ) -> (u32, u32) {
+        if caret && focused && frame.cursor_style == 1 {
+            (frame.theme_background, frame.theme_cursor)
+        } else if selected {
+            (0xffffff, 0x435774)
+        } else {
+            (cell.fg, cell.bg)
+        }
+    }
+
+    /// True when the cell is part of the selection or of a search result.
+    ///
+    /// A selection takes precedence over the search results.
+    fn highlighted(&self, row: usize, col: usize, frame: &Snapshot) -> bool {
+        if let Some(selection) = self.selection {
+            return selection.contains(Position { row, col });
+        }
+        frame
+            .hits
+            .iter()
+            .any(|&(hit_row, start, end)| hit_row == row && col >= start && col <= end)
+    }
+
+    /// The runs of one row.
+    ///
+    /// A run holds the cells that share one style. The cursor and a
+    /// selection end a run. The list is reused for every row.
+    fn runs(
+        &self,
+        row: &[Cell],
+        y: usize,
+        cols: usize,
+        frame: &Snapshot,
+        out: &mut Vec<(usize, usize)>,
+    ) {
+        out.clear();
+        let limit = row.len().min(cols);
+        let mut x = 0;
+        while x < limit {
+            let cell = &row[x];
+            let caret = frame.cursor == Some((x, y)) && !frame.exited;
+            let selected = self.highlighted(y, x, frame);
+            let mut end = x + 1;
+            if !caret && !selected && cell.text.len() == 1 {
+                while end < limit
+                    && frame.cursor != Some((end, y))
+                    && !self.highlighted(y, end, frame)
+                    && same_run(cell, &row[end])
+                {
+                    end += 1
+                }
+            }
+            out.push((x, end));
+            x = end;
+        }
+    }
+
+    /// Paint the background of every cell.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_backgrounds(
+        &self,
+        w: &mut Window,
+        frame: &Snapshot,
+        clip: Bounds<Pixels>,
+        rows: usize,
+        cols: usize,
+        focused: bool,
+        runs: &mut Vec<(usize, usize)>,
+    ) {
+        let width = self.geometry.width;
+        for (y, row) in frame.lines.iter().take(rows).enumerate() {
+            let strip = self.geometry.bounds(0, y);
+            if strip.bottom() <= clip.top() || strip.top() >= clip.bottom() {
+                continue;
+            }
+            self.runs(row, y, cols, frame, runs);
+            for &(x, end) in runs.iter() {
+                let cell = &row[x];
+                let caret = frame.cursor == Some((x, y)) && !frame.exited;
+                let selected = self.highlighted(y, x, frame);
+                let (_, bg) = self.cell_colors(cell, caret, selected, frame, focused);
+                let mut area = self.geometry.bounds(x, y);
+                area.size.width = px(width * (end - x) as f32);
+                if area.right() <= clip.left() || area.origin.x >= clip.right() {
+                    continue;
+                }
+                w.paint_quad(fill(area, rgb(bg)));
+            }
+        }
+    }
+
+    /// Paint the text of every cell.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_text(
+        &self,
+        w: &mut Window,
+        cx: &mut App,
+        frame: &Snapshot,
+        clip: Bounds<Pixels>,
+        rows: usize,
+        cols: usize,
+        focused: bool,
+        runs: &mut Vec<(usize, usize)>,
+    ) {
+        let width = self.geometry.width;
+        let height = self.geometry.height;
+        let font_size = px(self.font_size as f32);
+        for (y, row) in frame.lines.iter().take(rows).enumerate() {
+            let strip = self.geometry.bounds(0, y);
+            if strip.bottom() <= clip.top() || strip.top() >= clip.bottom() {
+                continue;
+            }
+            self.runs(row, y, cols, frame, runs);
+            for &(x, end) in runs.iter() {
+                let cell = &row[x];
+                let caret = frame.cursor == Some((x, y)) && !frame.exited;
+                let selected = self.highlighted(y, x, frame);
+                let (fg, _) = self.cell_colors(cell, caret, selected, frame, focused);
+                let bounds = self.geometry.bounds(x, y);
+                if bounds.right() <= clip.left() || bounds.origin.x >= clip.right() {
+                    continue;
+                }
+                let text = row[x..end]
+                    .iter()
+                    .map(|c| c.text.as_str())
+                    .collect::<String>();
+                if !text.trim().is_empty() || cell.underline || cell.strike || cell.link.is_some() {
+                    let mut font = self.font.clone();
+                    if cell.bold {
+                        font.weight = FontWeight::BOLD
+                    }
+                    if cell.italic {
+                        font.style = FontStyle::Italic
+                    }
+                    let run = TextRun {
+                        len: text.len(),
+                        font,
+                        color: rgb(fg).into(),
+                        background_color: None,
+                        // A link keeps the colour of the cell. The
+                        // underline marks the destination without
+                        // changing the terminal output.
+                        underline: (cell.underline || cell.link.is_some()).then(|| {
+                            UnderlineStyle {
+                                thickness: px(1.),
+                                ..Default::default()
+                            }
+                        }),
+                        strikethrough: cell.strike.then(|| StrikethroughStyle {
+                            thickness: px(1.),
+                            ..Default::default()
+                        }),
+                    };
+                    let fixed = text.is_ascii().then_some(px(width));
+                    let line = w
+                        .text_system()
+                        .shape_line(text.into(), font_size, &[run], fixed);
+                    let _ = line.paint(bounds.origin, px(height), TextAlign::Left, None, w, cx);
+                }
+            }
+        }
+    }
+
+    /// Paint the cursor.
+    ///
+    /// The cursor is painted after the images, so an image never hides
+    /// it. A pane without the focus shows the outline of the cell.
+    fn paint_cursor(&self, w: &mut Window, frame: &Snapshot, focused: bool) {
+        let Some((x, y)) = frame.cursor else { return };
+        if frame.exited {
+            return;
+        }
+        let height = self.geometry.height;
+        let mut shape = self.geometry.bounds(x, y);
+        match if focused { frame.cursor_style } else { 3 } {
+            0 => {
+                shape.size.width = px(2.);
+                w.paint_quad(fill(shape, rgb(frame.theme_cursor)))
+            }
+            2 => {
+                shape.origin.y += px(height - 2.);
+                shape.size.height = px(2.);
+                w.paint_quad(fill(shape, rgb(frame.theme_cursor)))
+            }
+            3 => w.paint_quad(outline(shape, rgb(frame.theme_cursor), BorderStyle::Solid)),
+            _ => (),
+        }
+    }
+
+    /// Paint the images of one layer of the frame.
+    ///
+    /// The layers are painted in the order of the terminal library. The
+    /// images of a layer are painted from the lowest z-index to the
+    /// highest, so a later placement covers an earlier one. The textures
+    /// of the images that the frame no longer uses are released.
+    fn paint_images(&self, w: &mut Window, cx: &mut App, frame: &Snapshot, layer: Layer) {
+        let screen = &frame.graphics;
+        let mut cache = self.images.borrow_mut();
+        // The textures of the images that the frame no longer uses are
+        // released. This runs before the early return, so an image that
+        // left the screen releases its texture at once.
+        let stale: Vec<u32> = cache
+            .keys()
+            .filter(|id| !screen.has_image(**id))
+            .copied()
+            .collect();
+        for id in stale {
+            if let Some(texture) = cache.remove(&id) {
+                release(w, cx, texture.image);
+            }
+        }
+        if screen.placements.is_empty() {
+            return;
+        }
+        // The placements of the layer, in the order of the painter.
+        let mut ordered: Vec<&graphics::Placement> = screen
+            .placements
+            .iter()
+            .filter(|placement| Layer::of(placement.z) == layer)
+            .collect();
+        ordered.sort_by_key(|placement| (placement.z, placement.image_id, placement.placement_id));
+        for placement in ordered {
+            if !placement.visible {
+                continue;
+            }
+            let Some(image) = screen.image(placement) else {
+                continue;
+            };
+            // The texture of the image. A new generation means that the
+            // program sent new pixels for the image.
+            let texture = match cache.get(&image.id) {
+                Some(texture) if texture.generation == image.generation => texture.image.clone(),
+                Some(texture) => {
+                    let old = texture.image.clone();
+                    let Some(new) = texture_for(image) else {
+                        continue;
+                    };
+                    cache.insert(
+                        image.id,
+                        ImageTexture {
+                            generation: image.generation,
+                            image: new.clone(),
+                        },
+                    );
+                    release(w, cx, old);
+                    new
+                }
+                None => {
+                    let Some(new) = texture_for(image) else {
+                        continue;
+                    };
+                    cache.insert(
+                        image.id,
+                        ImageTexture {
+                            generation: image.generation,
+                            image: new.clone(),
+                        },
+                    );
+                    new
+                }
+            };
+            // The area of the placement.
+            let area = self.geometry.placement(
+                placement.col,
+                placement.row,
+                placement.cols,
+                placement.rows,
+            );
+            let Some((crop, full)) = graphics::destination(image, placement, area) else {
+                continue;
+            };
+            let _ = w.paint_image(
+                Bounds::new(
+                    point(px(crop.x), px(crop.y)),
+                    size(px(crop.width), px(crop.height)),
+                ),
+                Bounds::new(
+                    point(px(full.x), px(full.y)),
+                    size(px(full.width), px(full.height)),
+                ),
+                Corners::default(),
+                texture,
+                0,
+                false,
+            );
+        }
+    }
+}
+
+/// The texture of one image.
+///
+/// The renderer expects blue, green, red and alpha bytes. The stored
+/// pixels are red, green, blue and alpha.
+fn texture_for(image: &graphics::Image) -> Option<Arc<RenderImage>> {
+    let mut pixels = image.pixels.to_vec();
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    let buffer = RgbaImage::from_raw(image.width, image.height, pixels)?;
+    Some(Arc::new(RenderImage::new(vec![Frame::new(buffer)])))
+}
+
+/// Release the texture of an image.
+///
+/// The texture is removed from every window, so a pane that moves
+/// between windows does not keep a texture alive.
+fn release(w: &mut Window, cx: &mut App, image: Arc<RenderImage>) {
+    cx.drop_image(image, Some(w));
 }
 
 fn same_run(a: &Cell, b: &Cell) -> bool {
     b.text.len() == 1
         && (a.fg, a.bg, a.bold, a.italic, a.underline, a.strike)
             == (b.fg, b.bg, b.bold, b.italic, b.underline, b.strike)
+        && same_link(a, b)
+}
+
+/// Returns true when two cells belong to the same link.
+///
+/// The cells of one link share one value, so the comparison only reads
+/// the pointer.
+fn same_link(a: &Cell, b: &Cell) -> bool {
+    match (&a.link, &b.link) {
+        (None, None) => true,
+        (Some(left), Some(right)) => Arc::ptr_eq(left, right),
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -281,6 +656,14 @@ mod tests {
         let word = Selection::expand(&frame, Position { row: 1, col: 1 }, false).unwrap();
         assert_eq!(word.text(&frame), "123");
     }
+    #[test]
+    fn moving_a_selection_keeps_its_range() {
+        let selection = Selection::new(Position { row: 2, col: 4 }, Position { row: 5, col: 9 });
+        let moved = Box::new(selection);
+        assert_eq!(moved.start, Position { row: 2, col: 4 });
+        assert_eq!(moved.end, Position { row: 5, col: 9 });
+    }
+
     #[test]
     fn fractional_pointer_maps_to_physical_cells() {
         for scale in [1., 4. / 3., 5. / 3., 2.] {

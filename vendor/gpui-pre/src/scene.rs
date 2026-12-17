@@ -287,6 +287,19 @@ pub struct ProjectiveLayer {
     pub transform: ProjectiveTransform,
     /// Ratio of device pixels to logical pixels.
     pub scale_factor: f32,
+    /// Blur radius applied to the layer when it is composited, in device pixels.
+    pub blur: ScaledPixels,
+    /// Rounded mask applied to the composited layer.
+    pub mask: Option<LayerMask>,
+}
+
+/// A rounded face that limits a composited projective layer to one region.
+#[derive(Clone, Copy, Debug)]
+pub struct LayerMask {
+    /// Visible face of the layer, in device pixels.
+    pub bounds: Bounds<ScaledPixels>,
+    /// Corner radius of the face, in device pixels.
+    pub radius: ScaledPixels,
 }
 
 /// One ordered operation for a renderer that can composite projective groups.

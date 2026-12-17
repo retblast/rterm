@@ -710,7 +710,7 @@ impl LineLayoutCache {
                 .layout_line(&text, font_size, runs);
 
             if let Some(force_width) = force_width {
-                apply_force_width_to_layout(&mut layout, force_width);
+                apply_force_width_to_layout(&mut layout, force_width, text.as_str());
             }
 
             let key = Arc::new(CacheKey {
@@ -750,7 +750,18 @@ impl LineLayoutCache {
 // loop must not advance the cell counter for these zero-advance glyphs,
 // otherwise they get displaced into the next cell. We detect them by checking
 // whether shaped x has advanced by at least half a cell beyond the last base.
-fn apply_force_width_to_layout(layout: &mut LineLayout, force_width: Pixels) {
+//
+// ASCII text uses the cluster offsets instead. A cell grid gives one cell to
+// every ASCII character, and a ligature merges characters into one glyph. The
+// shaper reports the byte offset of the cluster as the glyph index, so the
+// distance between the starts of two clusters is the number of characters of
+// the first cluster.
+fn apply_force_width_to_layout(layout: &mut LineLayout, force_width: Pixels, text: &str) {
+    if text.is_ascii() {
+        apply_force_width_to_ascii_layout(layout, force_width);
+        return;
+    }
+
     let mut glyph_pos: usize = 0;
     // NEG_INFINITY ensures the first glyph is always classified as a base.
     let mut last_base_shaped_x = px(f32::NEG_INFINITY);
@@ -769,6 +780,57 @@ fn apply_force_width_to_layout(layout: &mut LineLayout, force_width: Pixels) {
                 last_base_actual_x = glyph.position.x;
                 glyph_pos += 1;
             } else {
+                glyph.position.x = last_base_actual_x + (shaped_x - last_base_shaped_x);
+            }
+        }
+    }
+}
+
+// Places the glyphs of ASCII text on a fixed cell grid.
+//
+// Every ASCII character has one cell. A ligature merges the characters of
+// several cells into one glyph, so the cluster keeps the cells of the
+// characters it replaces. The shaper reports the byte offset of the cluster
+// as the glyph index, and the distance between the starts of two clusters is
+// the number of characters of the first cluster.
+//
+// A glyph that shares the index of the previous glyph belongs to the same
+// cluster. It keeps the offset from the first glyph of the cluster, so a
+// mark stays on its base.
+fn apply_force_width_to_ascii_layout(layout: &mut LineLayout, force_width: Pixels) {
+    // The cell of the current cluster.
+    let mut cell: usize = 0;
+    // The byte offset of the current cluster.
+    let mut cluster_start: usize = 0;
+    // The byte offset of the cluster of the last glyph.
+    let mut cluster_index: Option<usize> = None;
+    // NEG_INFINITY ensures the first glyph is always classified as a base.
+    let mut last_base_shaped_x = px(f32::NEG_INFINITY);
+    let mut last_base_actual_x = px(0.);
+
+    for run in layout.runs.iter_mut() {
+        for glyph in run.glyphs.iter_mut() {
+            let shaped_x = glyph.position.x;
+            let index = glyph.index;
+
+            if cluster_index != Some(index) {
+                // A new cluster starts here. The cluster before it covered
+                // the bytes between the two starts.
+                if cluster_index.is_some() {
+                    cell += index.saturating_sub(cluster_start).max(1);
+                }
+                cluster_start = index;
+
+                let forced_x = cell * force_width;
+                if (shaped_x - forced_x).abs() > px(1.) {
+                    glyph.position.x = forced_x;
+                }
+                last_base_shaped_x = shaped_x;
+                last_base_actual_x = glyph.position.x;
+                cluster_index = Some(index);
+            } else {
+                // A glyph of the same cluster keeps the offset from the
+                // first glyph of the cluster.
                 glyph.position.x = last_base_actual_x + (shaped_x - last_base_shaped_x);
             }
         }
@@ -977,10 +1039,35 @@ mod tests {
         let cell_width = px(8.);
         let mut layout = make_layout(vec![glyph_at(0., 0), glyph_at(8., 1), glyph_at(16., 2)]);
 
-        apply_force_width_to_layout(&mut layout, cell_width);
+        apply_force_width_to_layout(&mut layout, cell_width, "abc");
 
         let positions = glyph_x_positions(&layout);
         assert_eq!(positions, vec![0., 8., 16.]);
+    }
+
+    #[test]
+    fn test_force_width_ascii_ligature_keeps_its_cells() {
+        let cell_width = px(8.);
+        // A ligature merges "fi" into one glyph. The glyph keeps the two
+        // cells of the characters it replaces, so "x" starts at cell two.
+        let mut layout = make_layout(vec![glyph_at(0., 0), glyph_at(10., 2)]);
+
+        apply_force_width_to_layout(&mut layout, cell_width, "fix");
+
+        let positions = glyph_x_positions(&layout);
+        assert_eq!(positions, vec![0., 16.]);
+    }
+
+    #[test]
+    fn test_force_width_ascii_cluster_keeps_its_glyphs() {
+        let cell_width = px(8.);
+        // Two glyphs of one cluster keep the offset from the first glyph.
+        let mut layout = make_layout(vec![glyph_at(0., 0), glyph_at(2., 0)]);
+
+        apply_force_width_to_layout(&mut layout, cell_width, "a");
+
+        let positions = glyph_x_positions(&layout);
+        assert_eq!(positions, vec![0., 2.]);
     }
 
     #[test]
@@ -992,7 +1079,7 @@ mod tests {
             glyph_at(0., 3), // ี (combining mark, same x)
         ]);
 
-        apply_force_width_to_layout(&mut layout, cell_width);
+        apply_force_width_to_layout(&mut layout, cell_width, "กี");
 
         let positions = glyph_x_positions(&layout);
         assert_eq!(positions, vec![0., 0.]);
@@ -1003,7 +1090,7 @@ mod tests {
         let cell_width = px(8.);
         let mut layout = make_layout(vec![glyph_at(0., 0), glyph_at(0., 3), glyph_at(8., 6)]);
 
-        apply_force_width_to_layout(&mut layout, cell_width);
+        apply_force_width_to_layout(&mut layout, cell_width, "กีก");
 
         let positions = glyph_x_positions(&layout);
         assert_eq!(positions, vec![0., 0., 8.]);
@@ -1020,7 +1107,7 @@ mod tests {
             glyph_at(8., 9), // next base
         ]);
 
-        apply_force_width_to_layout(&mut layout, cell_width);
+        apply_force_width_to_layout(&mut layout, cell_width, "ก้่ก");
 
         let positions = glyph_x_positions(&layout);
         assert_eq!(positions, vec![0., 0., 0., 8.]);
@@ -1036,7 +1123,7 @@ mod tests {
             glyph_at(19.8, 2), // >1px off from 16.0, corrected
         ]);
 
-        apply_force_width_to_layout(&mut layout, cell_width);
+        apply_force_width_to_layout(&mut layout, cell_width, "abc");
 
         let positions = glyph_x_positions(&layout);
         assert_eq!(positions, vec![0.5, 8., 16.]);
@@ -1049,7 +1136,7 @@ mod tests {
         // The combining mark must align to the base's actual position, not the grid slot.
         let mut layout = make_layout(vec![glyph_at(0.5, 0), glyph_at(0.5, 3)]);
 
-        apply_force_width_to_layout(&mut layout, cell_width);
+        apply_force_width_to_layout(&mut layout, cell_width, "กี");
 
         let positions = glyph_x_positions(&layout);
         assert_eq!(positions, vec![0.5, 0.5]);

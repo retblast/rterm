@@ -34,6 +34,17 @@
           noto-fonts-color-emoji
         ];
       };
+      # The smoke fixture needs a font with ligatures to compare the shaped
+      # glyphs with the plain ones. The package keeps its own font set.
+      smokeFonts = pkgs.makeFontsConf {
+        fontDirectories = with pkgs; [
+          cantarell-fonts
+          dejavu_fonts
+          fira-code
+          noto-fonts-cjk-sans
+          noto-fonts-color-emoji
+        ];
+      };
       terminal = pkgs.rustPlatform.buildRustPackage {
         pname = "rterm";
         RTERM_FC_MATCH = "${pkgs.fontconfig.bin}/bin/fc-match";
@@ -45,7 +56,9 @@
             ./Cargo.lock
             ./build.rs
             ./assets
+            ./scripts/shell-integration
             ./src
+            ./tests
             ./vendor
             ./docs/design/Lucide-LICENSE.txt
           ];
@@ -62,6 +75,9 @@
         runtimeDependencies = map lib.getLib libraries;
         nativeCheckInputs = [
           pkgs.bashInteractive
+          pkgs.fish
+          pkgs.zsh
+          pkgs.dbus
           pkgs.coreutils
         ];
         preCheck = ''
@@ -71,6 +87,7 @@
           export FONTCONFIG_FILE=${fonts}
         '';
         postInstall = ''
+          install -Dm644 -t "$out/share/rterm/shell-integration" scripts/shell-integration/rterm.{bash,fish,zsh}
           install -Dm644 docs/design/Lucide-LICENSE.txt "$out/share/licenses/rterm/Lucide-LICENSE.txt"
           install -Dm644 vendor/gpui-pre/LICENSE-APACHE "$out/share/licenses/rterm/GPUI-LICENSE"
           mkdir -p "$out/share/applications"
@@ -85,6 +102,8 @@
           Terminal=false
           EOF
           wrapProgram "$out/bin/rterm" \
+            --suffix PATH : "${lib.makeBinPath [ pkgs.libnotify pkgs.xdg-utils ]}" \
+            --set RTERM_SHELL_INTEGRATION_DIR "$out/share/rterm/shell-integration" \
             --run 'if [[ -z "$FONTCONFIG_FILE" && ! -r /etc/fonts/fonts.conf ]]; then export FONTCONFIG_FILE=${fonts}; fi'
         '';
         meta.mainProgram = "rterm";
@@ -107,23 +126,34 @@
               rustc
               rustfmt
               clippy
+              dbus
+              libnotify
+              fish
+              zsh
               zig_0_16
               git
               fontconfig.bin
             ]);
           buildInputs = libraries;
           LD_LIBRARY_PATH = lib.makeLibraryPath libraries;
+          # The stdenv bash is built without interactive prompt decoding.
+          # Shell-integration tests need the real interactive build.
+          shellHook = ''
+            export PATH=${pkgs.bashInteractive}/bin:$PATH
+          '';
         };
         smoke = pkgs.mkShell {
           RTERM_TEST_FONTS = "${pkgs.dejavu_fonts}:${pkgs.cantarell-fonts}";
           LD_LIBRARY_PATH = lib.makeLibraryPath libraries;
-          FONTCONFIG_FILE = fonts;
+          FONTCONFIG_FILE = smokeFonts;
           inputsFrom = [ self.devShells.${system}.default ];
           packages = with pkgs; [
             sway-unwrapped
+            hyprland
             wtype
             grim
             fish
+            zsh
             nodejs
             vim
             htop

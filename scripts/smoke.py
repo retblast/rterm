@@ -2,9 +2,11 @@
 """Run the Wayland acceptance checks in a disposable session."""
 
 import argparse
+import base64
 import json
 import os
 import shutil
+import signal
 import socket
 import statistics
 import struct
@@ -12,11 +14,21 @@ import subprocess as sp
 import sys
 import tempfile
 import time
+import tomllib
 from pathlib import Path
+
+# The root of the checkout. The nested compositor uses the helpers that
+# live next to the smoke suite.
+ROOT = Path(__file__).resolve().parents[1]
 
 # The 1360 × 928 fixture uses a 9 × 21 cell and a 5 px glass border.
 GUTTER, HEADER, STATUS = 5, 40, 40
 GRID_X, GRID_Y = GUTTER + 10, HEADER + 8
+
+# The ligature check runs the fixture twice. The first run turns the
+# feature on, the second run turns it off.
+LIGATURE_RUNS = []
+LIGATURE_FEATURE = True
 
 # All input goes to this isolated Bash session. A marker requires the shell
 # to receive and execute the command. A screen capture alone cannot prove it.
@@ -45,10 +57,20 @@ flood() { bash --noprofile --norc -c 'echo $$ > "$HOME/writer"; exec yes streami
 afterload() { touch "$HOME/afterload"; }
 resumed() { touch "$HOME/resumed"; }
 peer() { echo "$$" > "$HOME/peer"; }
+closing() { echo "$$" > "$HOME/closing"; }
 original() { echo "$$" > "$HOME/original"; }
 cliptext() { printf '\e[2J\e[Hcopied\n'; }
 copied() { touch "$HOME/pasted"; }
 paint() { printf '\e[2J\e[H\e[48;2;248;42;10m%60s\e[0m\n' ' '; }
+bands() {
+    local i colour
+    printf '\e[2J\e[H'
+    for i in {1..19}; do
+        if ((i<=9)); then colour='255;0;0'; else colour='0;255;255'; fi
+        printf '\e[%d;1H\e[48;2;%sm\e[2K\e[0m' "$i" "$colour"
+    done
+    printf '\e[21;1H'
+}
 resetgrid() { printf '\e[2J\e[H'; }
 load() {
     echo "$EPOCHREALTIME" > "$HOME/start-time"
@@ -185,7 +207,7 @@ def check_monitor(home):
         assert count > 3000, f"Missing htop {band} ({count} coloured pixels)"
 
 
-def check_status():
+def check_status(home):
     def ink(x):
         y = 928 - STATUS // 2 - 9
         strip = run("grim", "-g", f"{x},{y} 360x18", "-t", "ppm", "-")
@@ -194,12 +216,1597 @@ def check_status():
     assert ink(10) > 60, "Missing working directory"
     before = ink(990)
     key("-k", "F10", "-k", "End", "-k", "Return")
-    key("-k", "End", "-k", "Up", "-k", "Return")
+    # Preferences extends below the main menu. Wait until its last row
+    # covers the dark grid before sending keys to the new focus target.
+    def preferences_visible():
+        pixel = run("grim", "-g", "1270,431 1x1", "-t", "ppm", "-")
+        return min(pixel.split(b"\n", 3)[3]) > 150
+
+    wait_for(preferences_visible, "mapped preferences")
+    # The Preferences panel lists the palettes, the chrome options, the
+    # notification policy and then the status fields. The memory field
+    # sits below those rows.
+    key("-k", "Home", *(["-k", "Down"] * 15), "-k", "Return")
+    wait_for(lambda: 50 < ink(990) < before - 40, "hidden process memory")
     capture("preferences")
     reduced = ink(990)
     assert 50 < reduced < before - 40, "Process memory toggle did not shrink the status"
     key("-k", "Return", "-k", "Escape")
     wait_for(lambda: ink(990) > reduced + 40, "restored process memory")
+
+    # Edit one shortcut through the native preferences panel. A conflict
+    # must leave the old value in place. A valid edit must reach the file
+    # and the running key router.
+    config = home / ".config" / "rterm" / "config.toml"
+
+    def config_text():
+        return config.read_text() if config.exists() else ""
+
+    def live_shells():
+        path = home / "pids"
+        if not path.exists():
+            return 0
+        pids = [line.strip() for line in path.read_text().splitlines()]
+        return sum(Path("/proc", pid).exists() for pid in pids if pid.isdigit())
+
+    def open_preferences():
+        key("-k", "F10", "-k", "End", "-k", "Return")
+        wait_for(preferences_visible, "mapped preferences")
+
+    open_preferences()
+    key("-k", "Home", *(["-k", "Down"] * 18), "-k", "Return")
+    time.sleep(0.25)
+    key("-M", "ctrl", "-M", "shift", "-k", "n")
+    time.sleep(0.6)
+    assert "new_tab =" not in config_text(), "conflicting shortcut was stored"
+    key("-M", "ctrl", "-M", "alt", "-k", "n")
+    wait_for(
+        lambda: 'new_tab = "ctrl-alt-n"' in config_text(),
+        "edited shortcut",
+    )
+    time.sleep(0.25)
+    key("-k", "Escape")
+    key("-M", "ctrl", "-M", "alt", "-k", "n")
+    wait_for(lambda: live_shells() == 2, "edited shortcut opened a tab")
+    shortcut("w")
+    wait_for(lambda: live_shells() == 1, "edited shortcut tab closed")
+    open_preferences()
+    key("-k", "Home", *(["-k", "Down"] * 34), "-k", "Return")
+    wait_for(lambda: "new_tab =" not in config_text(), "reset shortcut")
+    time.sleep(0.25)
+    key("-k", "Escape")
+    shortcut("t")
+    wait_for(lambda: live_shells() == 2, "reset shortcut opened a tab")
+    shortcut("w")
+    wait_for(lambda: live_shells() == 1, "reset shortcut tab closed")
+    capture("shortcut-edit")
+
+
+def profile_session(home, _pid, _pointer):
+    """Check profile arguments and live directory inheritance across sessions."""
+    def records(count):
+        path = home / "launches"
+        def complete():
+            lines = path.read_text().splitlines() if path.exists() else []
+            return lines if len(lines) >= count else None
+
+        lines = wait_for(complete, f"{count} profile launches", 15)
+        assert len(lines) == count
+        assert len({line.split("|")[0] for line in lines}) == count
+        for i, line in enumerate(lines):
+            cwd = home / "work" if i == 0 else home / "live directory"
+            assert line.split("|")[1:] == [
+                str(cwd), "profile value", "3", "", "-x", "two words"
+            ], line
+        # The PTY worker samples /proc periodically while the child is idle.
+        time.sleep(1)
+
+    records(1)
+    shortcut("t")
+    records(2)
+    shortcut("d")
+    records(3)
+    capture("profile-split")
+    shortcut("n")
+    records(4)
+    capture("profile-window")
+
+
+def prepare_target_tools(home):
+    """Install a fake Podman client for the text-only target smoke test."""
+    tools = home / "bin"
+    tools.mkdir(mode=0o700)
+    podman = tools / "podman"
+    podman.write_text(
+        """#!/bin/sh
+kind=$1
+{
+    printf '%s' "$kind"
+    shift
+    for arg in "$@"; do printf '\\t%s' "$arg"; done
+    printf '\\n'
+} >> "$HOME/target-calls"
+case "$kind" in
+    ps)
+        printf 'fake-container\\n'
+        ;;
+    exec)
+        if [ "$1" = "-i" ]; then
+            shift 4
+        else
+            shift 2
+        fi
+        exec "$@"
+        ;;
+    *)
+        exit 64
+        ;;
+esac
+"""
+    )
+    podman.chmod(0o700)
+    return tools
+
+
+def target_session(home, _pid, _pointer):
+    """Check explicit target selection and target inheritance with fake tools."""
+    calls = home / "target-calls"
+
+    def parsed_calls():
+        if not calls.exists():
+            return []
+        return [line.split("\t") for line in calls.read_text().splitlines()]
+
+    def interactive_calls():
+        return [
+            args
+            for args in parsed_calls()
+            if args[:5] == ["exec", "-i", "-t", "fake-container", "--"]
+        ]
+
+    def press(name):
+        key("-k", name)
+        time.sleep(0.25)
+
+    wait_for(
+        lambda: any(args[:1] == ["ps"] for args in parsed_calls()),
+        "container discovery",
+    )
+    press("F10")
+    time.sleep(0.4)
+    press("Home")
+    press("Down")
+    press("Down")
+    press("Down")
+    press("Return")
+    press("Home")
+    press("Down")
+    press("Return")
+    first = wait_for(
+        lambda: interactive_calls()[:1] or None,
+        "explicit container target",
+        15,
+    )[0]
+    shortcut("t")
+    second = wait_for(
+        lambda: interactive_calls()[1:2] or None,
+        "inherited container target",
+        15,
+    )[0]
+    assert first[5:] == second[5:], (first, second)
+    assert first[5] == str(home / "shell"), first
+
+
+def workspace_session(home, _pid, pointer):
+    """Check nested splits, focus movement, zoom and busy close with text only."""
+
+    def shells(count):
+        path = home / "pids"
+        return wait_for(
+            lambda: (
+                [int(pid) for pid in path.read_text().splitlines()]
+                if path.exists() and len(path.read_text().splitlines()) >= count
+                else None
+            ),
+            f"{count} shell sessions",
+        )
+
+    def focus_pid(name):
+        marker = home / name
+        marker.unlink(missing_ok=True)
+        enter(f'echo $$ > "$HOME/{name}"')
+        wait_for(
+            lambda: marker.exists() and marker.stat().st_size,
+            f"focus marker {name}",
+        )
+        return int(marker.read_text())
+
+    def directional(name):
+        key("-M", "ctrl", "-M", "shift", "-k", name)
+
+    def size(name):
+        marker = home / name
+        marker.unlink(missing_ok=True)
+        enter(f'stty size > "$HOME/{name}"')
+        wait_for(lambda: marker.exists() and marker.stat().st_size, f"size {name}")
+        rows, columns = map(int, marker.read_text().split())
+        return rows, columns
+
+    pids = shells(1)
+    assert focus_pid("focus-initial") == pids[0]
+
+    shortcut("d")
+    pids = shells(2)
+    assert focus_pid("focus-split") == pids[1]
+    directional("Left")
+    assert focus_pid("focus-left") == pids[0]
+    directional("Right")
+    assert focus_pid("focus-right") == pids[1]
+
+    shortcut("e")
+    pids = shells(3)
+    assert focus_pid("focus-nested") == pids[2]
+    directional("Up")
+    assert focus_pid("focus-up") == pids[1]
+    directional("Left")
+    assert focus_pid("focus-across") == pids[0]
+    directional("Right")
+    assert focus_pid("focus-down-right") == pids[1]
+    directional("Down")
+    assert focus_pid("focus-down") == pids[2]
+
+    before = size("size-before-zoom")
+    shortcut("z")
+    time.sleep(0.6)
+    zoomed = size("size-zoomed")
+    assert zoomed[1] > before[1], (before, zoomed)
+    shortcut("z")
+    time.sleep(0.6)
+    restored = size("size-restored")
+    assert restored == before, (before, restored)
+    assert focus_pid("focus-after-zoom") == pids[2]
+
+    enter("hold")
+    wait_for(lambda: (home / "held-job").is_file(), "busy nested pane")
+    shortcut("w")
+    time.sleep(0.3)
+    assert Path(f"/proc/{pids[2]}").exists(), "Busy pane closed without confirmation"
+    key("-k", "Escape")
+    time.sleep(0.2)
+    assert Path(f"/proc/{pids[2]}").exists(), "Cancelled close ended the pane"
+
+    shortcut("w")
+    time.sleep(0.2)
+    key("-k", "Down", "-k", "Return")
+    wait_for(lambda: not Path(f"/proc/{pids[2]}").exists(), "confirmed pane close")
+    assert all(Path(f"/proc/{pid}").exists() for pid in pids[:2])
+
+    directional("Right")
+    assert focus_pid("focus-grouped") == pids[1]
+    shortcut("t")
+    pids = shells(4)
+    assert focus_pid("focus-new-tab") == pids[3]
+    key("-M", "ctrl", "-k", "Tab")
+    assert focus_pid("focus-restored-group") == pids[1]
+
+    # The first group starts at the left gutter. Two 116 px pane faces and
+    # the 30 px Alt reveal put the group close button near x=252.
+    pointer.move(100, 24)
+    time.sleep(0.2)
+    with sp.Popen(
+        ["wtype", "-s", "350", "-M", "alt", "-s", "2500", "-m", "alt"]
+    ) as keyboard:
+        time.sleep(0.7)
+        pointer.move(252, 24)
+        pointer.button(True)
+        pointer.button(False)
+        assert keyboard.wait(timeout=4) == 0
+    wait_for(
+        lambda: not Path(f"/proc/{pids[0]}").exists()
+        and not Path(f"/proc/{pids[1]}").exists(),
+        "Alt group close",
+    )
+    assert Path(f"/proc/{pids[3]}").exists()
+
+    print("Nested split focus, zoom, busy close and group close passed")
+
+
+def transfer_session(home, _pid, pointer):
+    """Move live groups between windows without replacing their sessions."""
+
+    def shells(count):
+        path = home / "pids"
+        return wait_for(
+            lambda: (
+                [int(pid) for pid in path.read_text().splitlines()]
+                if path.exists() and len(path.read_text().splitlines()) >= count
+                else None
+            ),
+            f"{count} shell sessions",
+        )
+
+    def press(name):
+        key("-k", name)
+        time.sleep(0.35)
+
+    def open_overview():
+        press("F10")
+        time.sleep(0.5)
+        press("Home")
+        press("Down")
+        press("Down")
+        press("Return")
+
+    def choose(row):
+        press("Home")
+        for _ in range(row):
+            press("Down")
+        press("Return")
+
+    def focus_other_window():
+        nodes = []
+
+        def visit(node):
+            if (
+                node.get("type") == "con"
+                and node.get("pid")
+                and (node.get("app_id") == "rterm" or node.get("name") == "rterm")
+            ):
+                nodes.append(node)
+            for child in node.get("nodes", []):
+                visit(child)
+
+        tree = sway("-t", "get_tree")
+        for node in tree.get("nodes", []):
+            visit(node)
+        focused = next((node for node in nodes if node.get("focused")), None)
+        other = next((node for node in nodes if focused is None or node != focused), None)
+        if other is None:
+            raise RuntimeError("No second rterm window")
+        sway(f"[con_id={other['id']}] focus")
+        time.sleep(0.4)
+
+    pids = shells(1)
+    enter("seq 1 300")
+
+    # Detach the first group. The source window closes and the destination
+    # receives the same shell process.
+    open_overview()
+    choose(4)
+    time.sleep(0.8)
+    assert Path(f"/proc/{pids[0]}").exists()
+
+    # Add a second group, then give it a nested split. Detaching this group
+    # moves both panes and their split tree together.
+    shortcut("t")
+    shells(2)
+    shortcut("d")
+    pids = shells(3)
+    open_overview()
+    choose(9)
+    time.sleep(0.8)
+    assert all(Path(f"/proc/{pid}").exists() for pid in pids)
+
+    # The newly detached window is active. Focus the older window and move
+    # its group into the window that already owns the split group.
+    focus_other_window()
+    enter("cliptext")
+    time.sleep(0.6)
+    # Select the first word on the cleared first row. The selection must
+    # remain attached to the pane until the group reaches another window.
+    pointer.move(GRID_X + 1, GRID_Y + 10)
+    pointer.button(True)
+    pointer.move(GRID_X + 48, GRID_Y + 10)
+    pointer.button(False)
+    time.sleep(0.3)
+    open_overview()
+    choose(5)
+    time.sleep(0.8)
+    assert all(Path(f"/proc/{pid}").exists() for pid in pids)
+
+    # The transferred pane still owns the old selection.
+    shortcut("c")
+    shortcut("v")
+    key("-k", "Return")
+    wait_for((home / "pasted").is_file, "selection after transfer")
+
+    # Its scrollback also survives the move.
+    enter("history 30 | grep -q 'seq 1 300' && echo survived > \"$HOME/scrollback\"")
+    wait_for((home / "scrollback").is_file, "scrollback after transfer")
+
+    print("Live detach, transfer, split tree, scrollback and selection passed")
+
+
+def restore_session(home, pid, _pointer):
+    """Restore fresh local sessions from a private versioned state file."""
+    executable = Path(f"/proc/{pid}/exe").resolve()
+
+    def shell_pids():
+        path = home / "pids"
+        if not path.exists():
+            return []
+        return [int(value) for value in path.read_text().splitlines() if value.isdigit()]
+
+    def shells(count):
+        return wait_for(
+            lambda: shell_pids() if len(shell_pids()) >= count else None,
+            f"{count} shell sessions",
+        )
+
+    def live_shell_pids():
+        return [shell for shell in shell_pids() if Path(f"/proc/{shell}").exists()]
+
+    def saved_state():
+        path = home / "state" / "rterm" / "layout.toml"
+        if not path.exists():
+            return None
+        try:
+            state = tomllib.loads(path.read_text())
+        except (OSError, tomllib.TOMLDecodeError):
+            return None
+        windows = state.get("windows", [])
+        panes = sum(
+            len(group.get("panes", []))
+            for window in windows
+            for group in window.get("groups", [])
+        )
+        if state.get("version") != 1 or len(windows) != 2 or panes != 4:
+            return None
+        return state
+
+    shells(1)
+    shortcut("d")
+    shells(2)
+    shortcut("t")
+    shells(3)
+    shortcut("n")
+    shells(4)
+    # Closing one of two windows removes only that window from the shared
+    # state. A new window then receives a fresh runtime key.
+    shortcut("w")
+    wait_for(lambda: len(live_shell_pids()) == 3, "closed-window shell exit")
+    shortcut("n")
+    shells(4)
+    state = wait_for(saved_state, "two-window layout state", 15)
+    text = (home / "state" / "rterm" / "layout.toml").read_text()
+    assert "layout-secret" not in text
+    assert "replay-command" not in text
+    assert all(
+        pane.get("profile") == "saved"
+        for window in state["windows"]
+        for group in window["groups"]
+        for pane in group["panes"]
+    )
+
+    # A restored shell must be fresh. It must not replay the command that
+    # existed before the restart.
+    enter("echo replay-command > \"$HOME/replayed\"")
+    replayed = home / "replayed"
+    wait_for(replayed.is_file, "command before restart")
+    replayed.unlink()
+    old_pids = shell_pids()
+
+    os.kill(pid, signal.SIGKILL)
+    os.waitpid(pid, 0)
+    wait_for(lambda: not Path(f"/proc/{pid}").exists(), "first application exit")
+    log = (output / "restored-client.log").open("wb")
+    restored = sp.Popen(
+        [executable, "--restore"],
+        cwd=home / "work",
+        env={**os.environ, "NO_COLOR": "1"},
+        stdout=log,
+        stderr=log,
+    )
+    try:
+        def mapped():
+            nodes = sway("-t", "get_tree").get("nodes", [])
+
+            def visit(node):
+                if node.get("pid") == restored.pid:
+                    return True
+                return any(visit(child) for child in node.get("nodes", []))
+
+            return any(visit(node) for node in nodes)
+
+        wait_for(mapped, "restored application", 30)
+        new_pids = wait_for(
+            lambda: shell_pids() if len(shell_pids()) >= len(old_pids) + 4 else None,
+            "four restored shell sessions",
+            30,
+        )
+        fresh = new_pids[len(old_pids) :]
+        assert set(fresh).isdisjoint(old_pids), (old_pids, fresh)
+        assert all(
+            Path(f"/proc/{shell}/cwd").resolve() == (home / "work").resolve()
+            for shell in fresh
+        )
+        assert not replayed.exists(), "The saved layout replayed a command"
+        print("Fresh multi-window restore, profile references and local cwd passed")
+    finally:
+        restored.terminate()
+        try:
+            restored.wait(timeout=5)
+        except sp.TimeoutExpired:
+            restored.kill()
+            restored.wait(timeout=5)
+        log.close()
+
+
+def quick_session(home, pid, _pointer):
+    """Toggle the quick terminal and keep one session across the hide."""
+    executable = Path(f"/proc/{pid}/exe").resolve()
+
+    def windows():
+        found = []
+
+        def visit(node):
+            if node.get("pid"):
+                found.append(node)
+            for child in node.get("nodes", []):
+                visit(child)
+
+        for node in sway("-t", "get_tree").get("nodes", []):
+            visit(node)
+        return found
+
+    def mapped():
+        return any(node.get("pid") == pid for node in windows())
+
+    def window(owner):
+        return next((node for node in windows() if node.get("pid") == owner), None)
+
+    def focused():
+        return next((node for node in windows() if node.get("focused")), None)
+
+    def shells():
+        path = home / "pids"
+        if not path.exists():
+            return []
+        return [int(value) for value in path.read_text().splitlines() if value.isdigit()]
+
+    def toggle(env=None):
+        # The request reaches the running owner through its socket. The
+        # process must not start a second window.
+        result = sp.run(
+            [executable, "--toggle"],
+            cwd=home / "work",
+            env=env or {**os.environ, "NO_COLOR": "1"},
+            timeout=15,
+            capture_output=True,
+        )
+        assert result.returncode == 0, (result.returncode, result.stderr.decode())
+
+    def shell(command, marker):
+        path = home / marker
+        path.unlink(missing_ok=True)
+        enter(command)
+        return wait_for(
+            lambda: path.is_file() and path.read_text().strip(), marker, 10
+        ).strip()
+
+    def screenshot():
+        """The pixels of the display with the size of the image."""
+        raw = run("grim", "-t", "ppm", "-")
+        parts = raw.split(b"\n", 3)
+        assert parts[0] == b"P6", parts[0]
+        width, height = (int(value) for value in parts[1].split())
+        return width, height, parts[3]
+
+    def content_bottom(width, height, data, column):
+        """The last row that holds a pixel of the window content."""
+        bottom = -1
+        for row in range(height):
+            index = (row * width + column) * 3
+            if data[index] or data[index + 1] or data[index + 2]:
+                bottom = row
+        return bottom
+
+    def opening_frames(settled, limit=6.0):
+        """Capture the display while the window opens."""
+        frames = []
+        started = time.monotonic()
+        while time.monotonic() - started < limit:
+            width, height, data = screenshot()
+            bottom = content_bottom(width, height, data, width // 2)
+            frames.append((round(time.monotonic() - started, 3), bottom))
+            if bottom >= settled:
+                break
+        return frames
+
+    def moving_rows(frames, settled):
+        """The rows that show the window in the middle of its movement."""
+        return [bottom for _, bottom in frames if 0 < bottom < settled - 20]
+
+    wait_for(mapped, "quick terminal window", 30)
+    first = wait_for(lambda: shells() or None, "quick terminal shell", 30)
+    assert len(first) == 1, first
+    wait_for(
+        lambda: focused() is not None and focused().get("pid") == pid,
+        "quick terminal focus",
+        15,
+    )
+    # The session keeps its size across a hide. No resize signal may reach
+    # the shell while the window is hidden.
+    before = shell("stty size > $HOME/qbefore", "qbefore")
+    enter("trap 'stty size >> $HOME/qwinch' WINCH")
+    time.sleep(0.2)
+    initial_rect = window(pid)["rect"]
+    settled = initial_rect["y"] + initial_rect["height"] - 18
+    enter("paint")
+    time.sleep(0.3)
+
+    # The second request hides the window. The process and the shell stay.
+    toggle()
+    wait_for(lambda: not mapped(), "hidden quick terminal window", 20)
+    assert Path(f"/proc/{pid}").exists(), "The owner process ended with the window"
+    assert Path(f"/proc/{first[0]}").exists(), "The shell ended with the window"
+    time.sleep(0.4)
+    assert not (home / "qwinch").exists(), (home / "qwinch").read_text()
+
+    # The third request shows the window again with the same session. The
+    # window slides into place while it opens.
+    toggle()
+    frames = opening_frames(settled)
+    wait_for(mapped, "shown quick terminal window", 30)
+    wait_for(
+        lambda: focused() is not None and focused().get("pid") == pid,
+        "quick terminal focus after show",
+        15,
+    )
+    time.sleep(0.5)
+    after = shell("stty size > $HOME/qafter", "qafter")
+    assert before == after, (before, after)
+    assert window(pid)["rect"] == initial_rect, (initial_rect, window(pid)["rect"])
+    if (home / "qwinch").exists():
+        entries = (home / "qwinch").read_text().splitlines()
+        assert all(line.strip() == before for line in entries), (before, entries)
+    capture("quick-shown")
+    assert shells() == first, (first, shells())
+    moving = moving_rows(frames, settled)
+    assert moving, f"The window did not move while it opened: {frames}"
+    assert frames[-1][1] >= settled, frames
+    print("Opening frames", frames, flush=True)
+
+    # The fourth request hides the window again. The session stays alive and
+    # the shell gets no resize signal.
+    toggle()
+    wait_for(lambda: not mapped(), "hidden quick terminal window", 20)
+    time.sleep(0.4)
+    assert not (home / "qwinch").exists(), (home / "qwinch").read_text()
+    assert shells() == first, (first, shells())
+
+    # A second owner with reduced motion must open without the slide. It
+    # runs in its own home and its own runtime directory, so it does not
+    # touch the session of the first owner.
+    reduced_home = home / "reduced"
+    (reduced_home / "work").mkdir(parents=True)
+    (reduced_home / "run").mkdir(mode=0o700)
+    (reduced_home / ".config" / "rterm").mkdir(parents=True)
+    (reduced_home / ".config" / "rterm" / "config.toml").write_text(
+        "version = 1\nreduce_motion = true\n"
+    )
+    (reduced_home / ".bashrc").write_text(BASHRC)
+    bash = shutil.which("bash")
+    reduced_shell = reduced_home / "shell"
+    reduced_shell.write_text(
+        f'#!{bash}\nexec {bash} --noprofile --rcfile "$HOME/.bashrc" -i\n'
+    )
+    reduced_shell.chmod(0o700)
+    reduced_env = {
+        **os.environ,
+        "HOME": str(reduced_home),
+        "XDG_RUNTIME_DIR": str(reduced_home / "run"),
+        "XDG_CONFIG_HOME": str(reduced_home / ".config"),
+        "XDG_STATE_HOME": str(reduced_home / "state"),
+        "SHELL": str(reduced_shell),
+        # The private runtime directory holds the socket of the second
+        # owner. The display of the fixture keeps its own path.
+        "WAYLAND_DISPLAY": str(
+            Path(os.environ["XDG_RUNTIME_DIR"]) / os.environ["WAYLAND_DISPLAY"]
+        ),
+        "NO_COLOR": "1",
+    }
+    reduced_log = (output / "quick-reduced.log").open("wb")
+    reduced = sp.Popen(
+        [str(executable), "--toggle"],
+        cwd=reduced_home / "work",
+        env=reduced_env,
+        stdout=reduced_log,
+        stderr=reduced_log,
+    )
+    try:
+        wait_for(
+            lambda: window(reduced.pid) is not None, "reduced motion window", 30
+        )
+        wait_for(
+            lambda: focused() is not None and focused().get("pid") == reduced.pid,
+            "reduced motion focus",
+            15,
+        )
+        reduced_rect = window(reduced.pid)["rect"]
+        reduced_settled = reduced_rect["y"] + reduced_rect["height"] - 18
+        toggle(reduced_env)
+        wait_for(
+            lambda: window(reduced.pid) is None, "hidden reduced motion window", 20
+        )
+        time.sleep(0.4)
+        toggle(reduced_env)
+        reduced_frames = opening_frames(reduced_settled)
+        wait_for(
+            lambda: window(reduced.pid) is not None, "shown reduced motion window", 30
+        )
+        assert not moving_rows(reduced_frames, reduced_settled), reduced_frames
+        assert reduced_frames[-1][1] >= reduced_settled, reduced_frames
+        print("Reduced motion frames", reduced_frames, flush=True)
+    finally:
+        reduced.terminate()
+        try:
+            reduced.wait(timeout=5)
+        except sp.TimeoutExpired:
+            reduced.kill()
+            reduced.wait(timeout=5)
+        reduced_log.close()
+
+    # The quick terminal comes back for the focus checks below.
+    toggle()
+    wait_for(mapped, "shown quick terminal window", 30)
+    wait_for(
+        lambda: focused() is not None and focused().get("pid") == pid,
+        "quick terminal focus",
+        15,
+    )
+
+    # A second window holds the focus. The compositor returns the focus
+    # to it when the quick terminal hides.
+    focus_home = home / "focus"
+    (focus_home / "work").mkdir(parents=True)
+    holder = focus_home / "shell"
+    holder.write_text(f"#!{shutil.which('bash')}\nexec sleep 60\n")
+    holder.chmod(0o700)
+    log = (output / "quick-focus.log").open("wb")
+    other = sp.Popen(
+        [str(executable), str(focus_home / "work")],
+        cwd=focus_home / "work",
+        env={
+            **os.environ,
+            "NO_COLOR": "1",
+            "HOME": str(focus_home),
+            "XDG_CONFIG_HOME": str(focus_home / ".config"),
+            "XDG_STATE_HOME": str(focus_home / "state"),
+            "SHELL": str(holder),
+        },
+        stdout=log,
+        stderr=log,
+    )
+    try:
+
+        def other_mapped():
+            return window(other.pid) is not None
+
+        wait_for(other_mapped, "second window", 20)
+        wait_for(
+            lambda: focused() is not None and focused().get("pid") == other.pid,
+            "second window focus",
+            15,
+        )
+        toggle()
+        wait_for(lambda: not mapped(), "hidden quick terminal window", 20)
+        wait_for(
+            lambda: focused() is not None and focused().get("pid") == other.pid,
+            "focus return to the second window",
+            15,
+        )
+        assert Path(f"/proc/{pid}").exists(), "The owner process ended with the window"
+        assert shells() == first, (first, shells())
+        # A fifth request shows it again and a sixth hides it. The focus
+        # returns to the second window each time.
+        toggle()
+        wait_for(mapped, "shown quick terminal window", 30)
+        wait_for(
+            lambda: focused() is not None and focused().get("pid") == pid,
+            "quick terminal focus",
+            15,
+        )
+        toggle()
+        wait_for(lambda: not mapped(), "hidden quick terminal window", 20)
+        wait_for(
+            lambda: focused() is not None and focused().get("pid") == other.pid,
+            "focus return to the second window",
+            15,
+        )
+        assert shells() == first, (first, shells())
+    finally:
+        other.terminate()
+        try:
+            other.wait(timeout=5)
+        except sp.TimeoutExpired:
+            other.kill()
+            other.wait(timeout=5)
+        log.close()
+    print("Quick terminal toggle, hidden session and single owner passed")
+
+
+def hypr_config(rules):
+    """The Hyprland configuration of the nested compositor."""
+    return "\n".join(
+        [
+            'hl.monitor({output="",mode="1360x928@60",position="auto-right",scale="1"})',
+            """hl.config({
+ xwayland={enabled=false},
+ animations={enabled=false},
+ general={gaps_in=0,gaps_out=0,border_size=0},
+ decoration={blur={enabled=false},rounding=0,shadow={enabled=false}},
+ misc={disable_hyprland_logo=true,disable_splash_rendering=true,disable_watchdog_warning=true,disable_hyprland_guiutils_check=true,disable_xdg_env_checks=true},
+ ecosystem={no_update_news=true,no_donation_nag=true},
+})""",
+            *rules,
+            "",
+        ]
+    )
+
+
+def hypr_start(root, rules):
+    """Start a nested Hyprland and return the environment of its clients."""
+    # The socket of the compositor lives below its runtime directory. The
+    # path has to stay short, so the runtime directory has its own short
+    # name in the temporary directory.
+    run_dir = Path(tempfile.mkdtemp(prefix="rh", dir="/tmp"))
+    run_dir.chmod(0o700)
+    home = root / "home"
+    for name in (".config", ".cache", ".local/share", ".local/state"):
+        (home / name).mkdir(parents=True, exist_ok=True)
+    # The nested compositor runs inside the outer fixture. Its own socket
+    # lives in a private runtime directory.
+    outer = Path(os.environ["XDG_RUNTIME_DIR"]) / os.environ["WAYLAND_DISPLAY"]
+    (run_dir / "outer-wl").symlink_to(outer)
+    config = root / "hyprland.lua"
+    config.write_text(hypr_config(rules))
+    env = {
+        **os.environ,
+        "HOME": str(home),
+        "XDG_RUNTIME_DIR": str(run_dir),
+        "XDG_CONFIG_HOME": str(home / ".config"),
+        "XDG_CACHE_HOME": str(home / ".cache"),
+        "XDG_DATA_HOME": str(home / ".local/share"),
+        "XDG_STATE_HOME": str(home / ".local/state"),
+        "LIBSEAT_BACKEND": "disabled",
+        "HYPRLAND_NO_SD_VARS": "1",
+        "HYPRLAND_NO_SD_NOTIFY": "1",
+        "HYPRLAND_NO_RT": "1",
+        "XDG_CURRENT_DESKTOP": "Hyprland",
+        "WAYLAND_DISPLAY": "outer-wl",
+    }
+    env.pop("HYPRLAND_INSTANCE_SIGNATURE", None)
+    env.pop("SWAYSOCK", None)
+    log = (root / "hyprland.log").open("wb")
+    # The version clamp keeps the nested compositor inside the protocol
+    # versions of the outer fixture.
+    server = sp.Popen(
+        [
+            sys.executable,
+            str(ROOT / "scripts" / "wayland_bind_clamp.py"),
+            "--",
+            "Hyprland",
+            "--config",
+            str(config),
+        ],
+        env=env,
+        stdout=log,
+        stderr=log,
+        start_new_session=True,
+    )
+    try:
+        signature = None
+        end = time.monotonic() + 30
+        while time.monotonic() < end:
+            if server.poll() is not None:
+                log.flush()
+                tail = (root / "hyprland.log").read_text(errors="replace")[-800:]
+                raise RuntimeError(f"The nested Hyprland ended. {tail}")
+            for path in (run_dir / "hypr").glob("*"):
+                if (path / ".socket.sock").exists():
+                    signature = path.name
+                    break
+            if signature:
+                break
+            time.sleep(0.1)
+        if not signature:
+            log.flush()
+            tail = (root / "hyprland.log").read_text(errors="replace")[-800:]
+            raise RuntimeError(f"The nested Hyprland did not start. {tail}")
+        control = {**env, "HYPRLAND_INSTANCE_SIGNATURE": signature}
+        instance = next(
+            item
+            for item in json.loads(run("hyprctl", "-j", "instances", env=control))
+            if item["instance"] == signature
+        )
+        client = {**control, "WAYLAND_DISPLAY": instance["wl_socket"]}
+    except Exception:
+        # The compositor never started. Stop it and remove its runtime
+        # directory, so a failed run leaves nothing behind.
+        try:
+            os.killpg(server.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            server.wait(timeout=5)
+        except sp.TimeoutExpired:
+            os.killpg(server.pid, signal.SIGKILL)
+            server.wait(timeout=5)
+        log.close()
+        shutil.rmtree(run_dir, ignore_errors=True)
+        raise
+    return server, log, client, run_dir
+
+
+def hypr_shell_home(root, name):
+    """A home directory with the shell of the fixture."""
+    home = root / name
+    for part in (".config", ".cache", ".local/share", ".local/state", "work"):
+        (home / part).mkdir(parents=True, exist_ok=True)
+    (home / ".bashrc").write_text(BASHRC)
+    bash = shutil.which("bash")
+    shell = home / "shell"
+    shell.write_text(
+        f'#!{bash}\nexec {bash} --noprofile --rcfile "$HOME/.bashrc" -i\n'
+    )
+    shell.chmod(0o700)
+    return home, shell
+
+
+def hypr_phase(root, rules, executable, label, focus_return=False):
+    """Run the quick terminal inside a nested Hyprland compositor."""
+    server, log, compositor, run_dir = hypr_start(root, rules)
+    client = None
+    other = None
+    try:
+        errors = run("hyprctl", "configerrors", env=compositor).decode().strip()
+        assert not errors, errors
+        monitors = json.loads(run("hyprctl", "-j", "monitors", env=compositor))
+        assert len(monitors) == 1, monitors
+        monitor = monitors[0]
+        width, height = monitor["width"], monitor["height"]
+        home, shell = hypr_shell_home(root, "client")
+        env = {
+            **compositor,
+            "HOME": str(home),
+            "XDG_CONFIG_HOME": str(home / ".config"),
+            "XDG_CACHE_HOME": str(home / ".cache"),
+            "XDG_DATA_HOME": str(home / ".local/share"),
+            "XDG_STATE_HOME": str(home / ".local/state"),
+            "SHELL": str(shell),
+            "SMOKE_PATH": os.environ["PATH"],
+            "NO_COLOR": "1",
+        }
+        client = sp.Popen(
+            [str(executable), "--toggle"],
+            cwd=home / "work",
+            env=env,
+            stdout=log,
+            stderr=log,
+        )
+
+        def clients():
+            return json.loads(run("hyprctl", "-j", "clients", env=compositor))
+
+        def quick():
+            return next(
+                (item for item in clients() if item.get("pid") == client.pid), None
+            )
+
+        def active():
+            return json.loads(run("hyprctl", "-j", "activewindow", env=compositor))
+
+        def request():
+            result = sp.run(
+                [str(executable), "--toggle"],
+                cwd=home / "work",
+                env=env,
+                timeout=15,
+                capture_output=True,
+            )
+            assert result.returncode == 0, (result.returncode, result.stderr.decode())
+
+        wait_for(lambda: quick(), "the quick terminal window", 30)
+        wait_for(lambda: (home / "pids").exists(), "the quick terminal shell", 30)
+        time.sleep(0.8)
+        window = quick()
+        assert window["floating"], window
+        if label == "panel":
+            # The window rule of the compositor owns the placement.
+            assert window["at"] == [40, 60], window
+            assert window["size"] == [760, 300], window
+        else:
+            # Without a size rule the window keeps the size that it asked
+            # for: the full width and 42 percent of the height.
+            assert window["size"][0] == width, window
+            assert abs(window["size"][1] - height * 0.42) <= 1.5, window
+        size = window["size"]
+        # The fixture uses a 9 × 21 cell.
+        rows = int((size[1] - 16) / 21)
+        pad = 10 if size[0] > 400 else 6
+        columns = int((size[0] - 2 * pad) / 9)
+
+        def type_command(command):
+            sp.run(
+                ["wtype", "-s", "500", "-d", "20", command, "-k", "Return"],
+                env=compositor,
+                check=True,
+                timeout=10,
+            )
+
+        def grid_size(marker):
+            path = home / marker
+            path.unlink(missing_ok=True)
+            type_command(f"stty size > $HOME/{marker}")
+            return wait_for(
+                lambda: path.is_file() and path.read_text().strip(), marker, 10
+            ).strip()
+
+        assert grid_size("size") == f"{rows} {columns}", (rows, columns)
+        first_shell = (home / "pids").read_text().split()
+
+        # The window hides and shows again with the same session and the
+        # same size.
+        request()
+        wait_for(lambda: not quick(), "the hidden quick terminal window", 20)
+        time.sleep(0.4)
+        request()
+        wait_for(lambda: quick(), "the shown quick terminal window", 30)
+        time.sleep(0.6)
+        shown = quick()
+        assert shown["at"] == window["at"], (window, shown)
+        assert shown["size"] == window["size"], (window, shown)
+        assert (home / "pids").read_text().split() == first_shell
+        assert grid_size("size2") == f"{rows} {columns}"
+        sp.run(
+            ["grim", str(output / f"hypr-{label}.png")],
+            env=compositor,
+            check=True,
+            timeout=15,
+        )
+
+        if focus_return:
+            # A second window holds the focus. The compositor returns the
+            # focus to it when the quick terminal hides.
+            other_home, other_shell = hypr_shell_home(root, "other")
+            other_env = {
+                **compositor,
+                "HOME": str(other_home),
+                "XDG_CONFIG_HOME": str(other_home / ".config"),
+                "XDG_CACHE_HOME": str(other_home / ".cache"),
+                "XDG_DATA_HOME": str(other_home / ".local/share"),
+                "XDG_STATE_HOME": str(other_home / ".local/state"),
+                "SHELL": str(other_shell),
+                "SMOKE_PATH": os.environ["PATH"],
+                "NO_COLOR": "1",
+            }
+            other = sp.Popen(
+                [str(executable), str(other_home / "work")],
+                cwd=other_home / "work",
+                env=other_env,
+                stdout=log,
+                stderr=log,
+            )
+            wait_for(lambda: len(clients()) >= 2, "the second window", 30)
+            wait_for(
+                lambda: active().get("pid") == other.pid,
+                "the focus of the second window",
+                15,
+            )
+            request()
+            wait_for(lambda: not quick(), "the hidden quick terminal window", 20)
+            assert active().get("pid") == other.pid, active()
+        print(
+            f"Hyprland {label} window",
+            window["at"],
+            window["size"],
+            f"{rows} {columns}",
+            flush=True,
+        )
+    finally:
+        for process in (client, other):
+            if process is None:
+                continue
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except sp.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+        try:
+            os.killpg(server.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            server.wait(timeout=5)
+        except sp.TimeoutExpired:
+            try:
+                os.killpg(server.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            server.wait(timeout=5)
+        log.close()
+        shutil.rmtree(run_dir, ignore_errors=True)
+
+
+def hypr_session(_home, executable, _pointer):
+    """Check the quick terminal inside a nested Hyprland compositor.
+
+    The second argument is the path of the client. The outer fixture runs
+    no client of its own, so the output of the nested compositor keeps the
+    size of the fixture.
+    """
+    executable = Path(executable)
+    root = Path(tempfile.mkdtemp(prefix="rterm-hypr-", dir="/tmp"))
+    root.chmod(0o700)
+    try:
+        hypr_phase(
+            root / "float",
+            [
+                'hl.window_rule({ name="float", match={ class="^rterm$" },'
+                " float=true })"
+            ],
+            executable,
+            "float",
+        )
+        hypr_phase(
+            root / "panel",
+            [
+                'hl.window_rule({ name="panel", match={ class="^rterm$" },'
+                ' float=true, move="40 60", size="760 300" })'
+            ],
+            executable,
+            "panel",
+            focus_return=True,
+        )
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+    print("Hyprland placement, session size and focus return passed")
+
+
+def links_session(home, _pid, pointer):
+    """Open a link only after the user confirms the real destination."""
+    opened = home / "opened"
+
+    def pixels(region):
+        return run("grim", "-g", region, "-t", "ppm", "-").split(b"\n", 3)[3]
+
+    def grey_count(region):
+        strip = pixels(region)
+        return sum(
+            1
+            for index in range(0, len(strip), 3)
+            if abs(strip[index] - 80) < 12
+            and abs(strip[index + 1] - 80) < 12
+            and abs(strip[index + 2] - 80) < 12
+        )
+
+    def panel_visible():
+        # The confirmation panel draws a grey border near the bottom of the
+        # pane. The paper of the grid is dark and has no such border.
+        return grey_count("30,780 1300x100") > 20
+
+    def confirm(x, y):
+        """Control click a cell and wait for the confirmation panel."""
+        wait_for(lambda: not panel_visible(), "no open panel")
+        # The modifier must stay held while the pointer clicks.
+        with sp.Popen(["wtype", "-M", "ctrl", "-s", "2500"]) as keyboard:
+            time.sleep(0.4)
+            pointer.move(x, y)
+            time.sleep(0.2)
+            pointer.button(True)
+            pointer.button(False)
+            wait_for(panel_visible, "the link panel", 6)
+            capture("link-panel")
+        assert keyboard.wait(timeout=8) == 0
+
+    def uri_of(text):
+        """The destination that the opener received."""
+        wait_for(opened.is_file, "the desktop opener")
+        lines = opened.read_text().splitlines()
+        assert lines[-1] == text, lines
+        return lines[-1]
+
+    wait_for((home / "pids").is_file, "initial prompt")
+    time.sleep(0.6)
+    # An OSC 8 link and a link that the terminal finds in the text. Both
+    # sit in the fifth row of the grid.
+    enter("linkprobe")
+    time.sleep(0.8)
+
+    confirm(GRID_X + 2 * 9 + 4, GRID_Y + 4 * 21 + 8)
+    key("-k", "Return")
+    assert uri_of("https://example.com/docs") == "https://example.com/docs"
+
+    confirm(GRID_X + 12 * 9 + 4, GRID_Y + 4 * 21 + 8)
+    key("-k", "Return")
+    assert uri_of("https://example.org/plain") == "https://example.org/plain"
+
+    # A cancelled confirmation must not reach the opener.
+    before = len(opened.read_text().splitlines())
+    confirm(GRID_X + 2 * 9 + 4, GRID_Y + 4 * 21 + 8)
+    key("-k", "Escape")
+    time.sleep(0.6)
+    assert not panel_visible(), "The panel stayed open after Escape"
+    assert len(opened.read_text().splitlines()) == before, "A cancelled link was opened"
+    print("Link activation, cancellation and the desktop opener passed")
+
+
+def graphics_session(home, _pid, pointer):
+    """Show a Kitty image, move it and delete it."""
+    def pixels(region):
+        return run("grim", "-g", region, "-t", "ppm", "-").split(b"\n", 3)[3]
+
+    def red_at(col, row):
+        """The image covers two cells from the given cell."""
+        x = GRID_X + col * 9
+        y = GRID_Y + row * 21
+        data = pixels(f"{x},{y} 18x21")
+        return data.count(bytes([255, 0, 0])) > 200
+
+    wait_for((home / "pids").is_file, "initial prompt")
+    time.sleep(0.6)
+    enter("imageprobe")
+    wait_for(lambda: red_at(4, 2), "the Kitty image", 8)
+    capture("kitty-image")
+    # A second image at another row proves that the placement follows the
+    # cursor and that the pane keeps more than one image.
+    enter("imageprobe2")
+    wait_for(lambda: red_at(4, 4), "the second Kitty image", 8)
+    capture("kitty-image-2")
+    # The delete command removes the image from the screen.
+    enter("imagedelete")
+    wait_for(lambda: not red_at(4, 2), "the deleted Kitty image", 8)
+    capture("kitty-image-deleted")
+    # A malformed transfer must not take the pane down.
+    enter("imagebroken")
+    time.sleep(0.6)
+    assert Path(f"/proc/{_pid}").exists(), "A malformed image ended the client"
+    print("Kitty image, placement, deletion and a refused transfer passed")
+
+
+def drops_session(home, _pid, pointer):
+    """Drop a file into the pane and check the quoted path."""
+    import struct
+
+    from wayland_input import (
+        POINTER_BUTTON,
+        POINTER_ENTER,
+        Client,
+        FileDrag,
+        Surface,
+        VirtualPointer,
+    )
+
+    runtime = home / "run"
+    dropped = home / "dropped"
+    target = home / "drop file.txt"
+    target.write_text("private\n")
+
+    wait_for((home / "pids").is_file, "initial prompt")
+    time.sleep(0.6)
+    # The peer client holds the pointer on a small surface before the
+    # command is typed. The keyboard is then the last input of the pane
+    # before the drag, so the drop must not need a pointer move first.
+    client = Client(runtime / os.environ["WAYLAND_DISPLAY"])
+    surface = None
+    drag = None
+    try:
+        pointer_ = VirtualPointer(client)
+        # The peer surface holds the pointer focus. The drag starts
+        # there, so the compositor knows the source of the drag.
+        surface = Surface(client)
+        pointer_.move(10, 10)
+        time.sleep(0.3)
+        client.wait_event("wl_pointer", POINTER_ENTER, timeout=6)
+
+        # The line of the shell holds the redirect before the drop. The
+        # pasted path becomes the argument of the command.
+        key("-d", "30", "printf '%s' > \"$HOME/dropped\" ")
+        time.sleep(0.5)
+
+        drag = FileDrag(client, [target])
+        pointer_.button(True)
+        # The compositor checks the serial of the button press when
+        # the drag starts. The serial of the pointer enter event is
+        # not valid for a drag.
+        _, _, payload = client.wait_event("wl_pointer", POINTER_BUTTON, timeout=6)
+        serial = struct.unpack_from("I", payload)[0]
+        drag.start(surface.surface, serial)
+        # The drag grab owns the pointer. Move the pointer off the
+        # small peer surface into the grid of the application, so
+        # the drag enters the window where the drop should land.
+        pointer_.move(GRID_X + 120, GRID_Y + 60)
+        time.sleep(0.5)
+        # The compositor asks the source for the file list when the
+        # pane accepts the offer.
+        drag.serve()
+        # The pane reads the list in the background. The release must
+        # wait for that read. A release that arrives too early leaves
+        # the pane without a drop target.
+        time.sleep(0.6)
+        # The release ends the drag. The compositor then sends the
+        # drop to the pane.
+        pointer_.button(False)
+        time.sleep(0.5)
+    finally:
+        if drag is not None:
+            drag.close()
+        client.close()
+        if surface is not None:
+            surface.close()
+    time.sleep(0.8)
+    capture("file-drop")
+    key("-k", "Return")
+    wait_for(dropped.is_file, "the dropped path", 8)
+    assert dropped.read_text() == str(target), dropped.read_text()
+    print("File drop, quoted path and the shell input passed")
+
+
+def ink_bands(region):
+    """The rows of ink in one region of the screen.
+
+    The result holds one entry per band of text. Every entry holds the
+    first row, the last row and the columns that carry ink.
+    """
+    data = run("grim", "-g", region, "-t", "ppm", "-").split(b"\n", 3)[3]
+    size = region.split()[-1]
+    width, height = (int(value) for value in size.split("x"))
+    bands = []
+    for y in range(height):
+        line = data[y * width * 3 : (y + 1) * width * 3]
+        columns = [x for x in range(width) if max(line[x * 3 : x * 3 + 3]) > 60]
+        if not columns:
+            continue
+        if bands and bands[-1][1] == y - 1:
+            bands[-1][1] = y
+            bands[-1][2].extend(columns)
+        else:
+            bands.append([y, y, list(columns)])
+    return bands
+
+
+def ligature_session(home, _pid, pointer):
+    """Capture the shaped glyphs of a ligature row."""
+    wait_for((home / "pids").is_file, "initial prompt")
+    time.sleep(0.6)
+    # The first row holds a pair that the font can merge. The second row
+    # holds the same letters with a space between them. The third row
+    # holds the marker of the last column alone.
+    enter("ligatureprobe")
+    time.sleep(0.8)
+    capture("ligatures")
+    rows = ink_bands(f"{GRID_X},{GRID_Y} 400x200")
+    assert len(rows) >= 3, f"Only {len(rows)} rows of text in the probe"
+    LIGATURE_RUNS.append(
+        {
+            "merged": sorted(set(rows[0][2])),
+            "plain": sorted(set(rows[1][2])),
+            "marker": sorted(set(rows[2][2])),
+        }
+    )
+
+
+def check_ligature_runs():
+    """Compare the two runs of the fixture with and without the feature."""
+    assert len(LIGATURE_RUNS) == 2, LIGATURE_RUNS
+    with_feature, without = LIGATURE_RUNS
+    # The marker of the last column must sit in the same place in both
+    # runs. The grid of the cells does not move.
+    assert with_feature["marker"] == without["marker"], (
+        with_feature["marker"],
+        without["marker"],
+    )
+    # The plain row keeps the same glyphs in both runs.
+    assert with_feature["plain"] == without["plain"], (
+        with_feature["plain"],
+        without["plain"],
+    )
+    # The merged row changes. The feature turned the pair into one glyph.
+    assert with_feature["merged"] != without["merged"], "The ligature did not change"
+    print(
+        "Ligature glyphs",
+        with_feature["merged"][:8],
+        without["merged"][:8],
+        "marker",
+        with_feature["marker"],
+    )
+    print("Ligature plain row", with_feature["plain"][:8], without["plain"][:8])
+
+
+def command_state_session(home, _pid, pointer):
+    """Exercise OSC 133 through a real shell without relying on installed hooks."""
+    def shells(count):
+        wait_for(
+            lambda: (home / "pids").exists()
+            and len((home / "pids").read_text().splitlines()) == count,
+            f"{count} shell sessions",
+        )
+
+    def pixels(region):
+        return run("grim", "-g", region, "-t", "ppm", "-").split(b"\n", 3)[3]
+
+    def warmth():
+        # Clear strip between the tabs and tools, outside the text grid.
+        strip = pixels("500,10 60x6")
+        return statistics.mean(strip[::3]) - statistics.mean(strip[1::3])
+
+    def check_ink():
+        row = pixels(f"30,{GRID_Y} 490x20")
+        assert row.count(bytes([248, 42, 10])) > 8000, "Command state tinted the grid"
+
+    shells(1)
+    pointer.move(200, 180)
+    enter("paint")
+    wait_for(lambda: pixels(f"30,{GRID_Y} 1x1") == bytes([248, 42, 10]), "truecolour")
+    baseline = warmth()
+
+    def normal():
+        return abs(warmth() - baseline) < 2
+
+    def failed():
+        return warmth() > baseline + 5
+
+    enter("failprobe")
+    wait_for(failed, "error tint for exit 101")
+    # The wash fades in over a few frames. The measurement waits for the
+    # paint to settle, so the value describes the settled surface.
+    time.sleep(0.6)
+    failed_warmth = warmth()
+    print(
+        f"Command state warmth {baseline:.2f} {failed_warmth:.2f}",
+        flush=True,
+    )
+    assert failed_warmth > baseline + 5, (baseline, failed_warmth)
+    capture("failed-command")
+    check_ink()
+    key("-d", "30", "echo")
+    assert failed(), "Typing cleared the last command result"
+    key("-M", "ctrl", "-k", "u")
+    shortcut("t")
+    shells(2)
+    wait_for(normal, "fresh tab")
+    key("-M", "ctrl", "-k", "Tab")
+    wait_for(failed, "restored failed tab")
+    check_ink()
+    shortcut("d")
+    shells(3)
+    wait_for(normal, "fresh split")
+    shortcut("j")
+    wait_for(failed, "restored failed pane")
+    capture("failed-pane")
+    enter("runprobe")
+    wait_for((home / "running").is_file, "running marker")
+    wait_for(normal, "cleared error on command start")
+    # Headless Sway drops keyboard focus when the last wtype client exits.
+    # Keep a virtual keyboard connected while the foreground job finishes.
+    with sp.Popen(["wtype", "-s", "1800"]) as keyboard:
+        time.sleep(0.5)
+        (home / "finish").touch()
+        wait_for((home / "finished").is_file, "command completion")
+        capture("successful-command")
+        assert keyboard.poll() is None
+    assert normal(), "Success restored a stale error"
+    enter("failprobe")
+    wait_for(failed, "second failure")
+    enter("unknownprobe")
+    wait_for(normal, "missing status")
+    assert not (home / "notices").exists(), "Focused command raised a notice"
+    enter("backgroundprobe")
+    wait_for((home / "waiting").is_file, "background command started")
+    shortcut("t")
+    shells(4)
+    (home / "release").touch()
+    notices = home / "notices"
+    wait_for(lambda: notices.exists() and "Exit 101" in notices.read_text(), "notice")
+    assert normal(), "Hidden failure tinted the active tab"
+    (home / "activate").touch()
+    wait_for(failed, "notice activation restored the failed split")
+    capture("notice-focus")
+    def menu_from_end(steps, screenshot=False):
+        # Keep the same keyboard connected from opening the menu
+        # through activating its item, even on a seat without hardware.
+        args = ["wtype", "-s", "650", "-k", "F10", "-s", "1500", "-k", "End"]
+        args.extend(["-k", "Up"] * steps)
+        with sp.Popen([*args, "-k", "Return", "-s", "300"]) as keyboard:
+            wait_for(lambda: min(pixels("1300,210 1x1")) > 140, "mapped history menu")
+            if screenshot:
+                capture("history-menu")
+            assert keyboard.wait(timeout=6) == 0
+        wait_for(lambda: max(pixels("1300,210 1x1")) < 90, "menu closed")
+
+    # End selects Preferences. Six steps up reach "Select last output".
+    # It must never repeat a notice that already activated this pane.
+    menu_from_end(6, screenshot=True)
+    enter("activationprobe")
+    wait_for((home / "activated-pid").is_file, "typing after notice activation")
+    assert (home / "activated-pid").read_text().strip() == (
+        home / "pids"
+    ).read_text().splitlines()[0]
+    lines = notices.read_text().splitlines()
+    assert lines[:4] == [
+        "--app-name=rterm", "--expire-time=15000", "--action=focus=Focus", "Command failed"
+    ], lines
+    assert len(lines) == 5 and lines[4].startswith("Exit 101 · "), lines
+
+    # Exercise the native menu and clipboard with a controlled marker
+    # stream. The next prompt shares the final output row.
+    enter("copyprobe")
+    wait_for(normal, "copy fixture completed")
+    # Seven steps up from the last row reach "Copy last output".
+    menu_from_end(7)
+    key("-d", "30", "captureprobe ")
+    shortcut("v")
+    key("-k", "Return")
+    copied = home / "copied"
+    wait_for(copied.is_file, "paste from Copy last output")
+    assert copied.read_text() == "result-only", copied.read_text()
+
+
+def frost_session(home, _pid, pointer):
+    """Check that the menu softens a sharp colour boundary in the grid."""
+    def solid(colour):
+        # Sample above and below the boundary at y=237. Keep both rows
+        # away from the focused row, which carries a tint in both modes.
+        for y in (134, 355):
+            ppm = run("grim", "-g", f"1270,{y} 1x1", "-t", "ppm", "-")
+            if ppm.split(b"\n", 3)[3] != colour:
+                return False
+        return True
+
+    wait_for((home / "pids").is_file, "initial prompt")
+    time.sleep(0.6)
+    pointer.move(100, 280)
+    enter("bands")
+    capture("bands")
+
+    def green_samples():
+        # The ninth row ends at y=237. Sample a clear column between
+        # menu labels and shortcut hints, away from row separators.
+        ppm = run("grim", "-g", "1240,215 1x41", "-t", "ppm", "-")
+        green = ppm.split(b"\n", 3)[3][1::3]
+        return [green[y - 215] for y in (219, 233, 241, 253)]
+
+    assert green_samples() == [0, 0, 255, 255], "Missing sharp grid boundary"
+    key("-k", "F10")
+    capture("glass")
+    levels = green_samples()
+    print("Menu green samples", levels, flush=True)
+    # The two intermediate steps distinguish blur from a translucent tint.
+    assert min(levels) > 180 and all(
+        b - a >= 2 for a, b in zip(levels, levels[1:])
+    ), f"Missing frosted transition: {levels}"
+
+    for n in (4, 5, 6, 3):
+        scale = n / 3
+        sway(
+            f"output HEADLESS-1 mode {round(1360 * scale)}x{round(928 * scale)} scale {scale}"
+        )
+        capture(f"glass-{n}", 1)
+    key("-k", "End", "-k", "Return")
+    capture("preferences")
+    # The transparency row sits below the palette rows. The setting
+    # reaches the window through the settings worker, so wait for the
+    # panel to repaint before sampling it.
+    key("-k", "Home", *(["-k", "Down"] * 7), "-k", "Return")
+    wait_for(
+        lambda: solid(bytes.fromhex("f6f8fb")), "opaque panel after reduced transparency"
+    )
+    capture("reduced-transparency")
+    key("-k", "Return", "-k", "Up", "-k", "Return")
+    wait_for(
+        lambda: solid(bytes.fromhex("ffffff")), "opaque panel in high contrast"
+    )
+    capture("high-contrast")
+    key("-k", "Return", "-k", "Escape")
+    shortcut("d")
+    wait_for(lambda: len((home / "pids").read_text().splitlines()) >= 2, "split")
+    sway("output HEADLESS-1 mode 490x580 scale 1")
+    time.sleep(0.6)
+    enter("bands")
+    key("-k", "F10")
+    capture("glass-across-divider")
 
 
 def keyboard_session(home, _pid, pointer):
@@ -377,7 +1984,7 @@ def accept(home, pid, pointer):
         f"Idle CPU over 3 s (% of one core) {100 * cpu / (time.monotonic() - start):.2f}"
     )
 
-    check_status()
+    check_status(home)
     check_monitor(home)
     timings = []
     for _ in range(7):
@@ -485,13 +2092,63 @@ def accept(home, pid, pointer):
 def check_split_group(home, pointer):
     """Exercise the pair after a single neighbor, on the 1360 px output."""
 
-    def click(x):
+    def active_group():
+        row = run("grim", "-g", "0,10 700x1", "-t", "ppm", "-").split(b"\n", 3)[3]
+        segments = []
+        start = None
+        gap = 0
+        for x in range(700):
+            dark = max(row[x * 3 : x * 3 + 3]) < 130
+            if dark:
+                if start is None:
+                    start = x
+                gap = 0
+            elif start is not None:
+                gap += 1
+                if gap > 4:
+                    segments.append((start, x - gap))
+                    start = None
+                    gap = 0
+        if start is not None:
+            segments.append((start, 699))
+        if not segments:
+            return 0, 0
+        return max(segments, key=lambda span: span[1] - span[0])
+
+    def group_width():
+        start, end = active_group()
+        return end - start
+
+    def active_tabs():
+        start, end = active_group()
+        return start + (end - start) // 4, start + 3 * (end - start) // 4, end
+
+    def click(x, side=None):
         pointer.move(x, 24)
         pointer.button(True)
         pointer.button(False)
+        if side is not None:
+            # Observe the selected face before injecting keyboard input.
+            # The shell PID assertion below checks actual input routing.
+            start, end = active_group()
 
-    def record(x, name):
-        click(x)
+            def selected():
+                band = run(
+                    "grim",
+                    "-g",
+                    f"{start + 20},10 {end - start - 40}x1",
+                    "-t",
+                    "ppm",
+                    "-",
+                )
+                pixels = band.split(b"\n", 3)[3]
+                delta = pixels[0] - pixels[-3]
+                return delta > 10 if side == "left" else delta < -10
+
+            wait_for(selected, f"{side} pane selection")
+
+    def record(x, name, side=None):
+        click(x, side)
         enter(f"echo $$ > ../{name}")
         marker = home / name
         wait_for(lambda: marker.exists() and marker.stat().st_size, name)
@@ -504,9 +2161,13 @@ def check_split_group(home, pointer):
     count = len(procs())
     shortcut("d")
     wait_for(lambda: len(procs()) == count + 1, "grouped split")
+    # The new shell can start before the grouped tab receives its first
+    # frame. Wait until the active group covers both pane faces.
+    wait_for(lambda: group_width() >= 180, "grouped tab face")
     right = procs()[-1]
-    assert record(166, "left") == left
-    assert record(277, "right") == right
+    left_x, right_x, _ = active_tabs()
+    assert record(left_x, "left", "left") == left
+    assert record(right_x, "right", "right") == right
     # Cycle across whole tabs and return to the last focused pane.
     for name, expected in [("neighbor", neighbor), ("restored", right)]:
         key("-M", "ctrl", "-k", "Tab")
@@ -515,54 +2176,61 @@ def check_split_group(home, pointer):
         wait_for(lambda marker=marker: marker.is_file() and marker.stat().st_size, name)
         assert int(marker.read_text()) == expected
     capture("group")
+    left_x, right_x, _ = active_tabs()
     # The two pane buttons share a single, unbroken upper edge.
-    join = run("grim", "-g", "236,10 10x1", "-t", "ppm", "-").split(b"\n", 3)[3]
+    start, end = active_group()
+    join = run(
+        "grim", "-g", f"{start + 10},10 {end - start - 20}x1", "-t", "ppm", "-"
+    ).split(b"\n", 3)[3]
     assert max(join) < 130, "Split buttons have separate tab outlines"
 
-    click(166)
+    click(left_x, "left")
     enter("hold")
     job = home / "held-job"
     wait_for(lambda: job.is_file() and job.stat().st_size, "busy left pane")
     busy = int(job.read_text())
-    click(277)  # The busy pane is not focused.
+    click(right_x, "right")  # The busy pane is not focused.
 
     def expanded():
-        band = run("grim", "-g", "358,12 22x1", "-t", "ppm", "-")
-        return sum(v < 130 for v in band.split(b"\n", 3)[3][::3])
+        return group_width() >= 244
 
     def reveal(close):
-        pointer.move(178, 24)
+        start, end = active_group()
+        right_x = start + 3 * (end - start) // 4
+        close_x = end + 15
+        pointer.move(right_x, 24)
         time.sleep(0.3)
-        assert expanded() <= 2, "Group close visible before Alt"
+        assert not expanded(), "Group close visible before Alt"
         with sp.Popen(
             ["wtype", "-s", "350", "-M", "alt", "-s", "1500", "-m", "alt"]
         ) as keyboard:
             samples = []
             deadline = time.monotonic() + 1.4
             while time.monotonic() < deadline:
-                samples.append(expanded())
-                if samples[-1] >= 20:
+                samples.append(group_width())
+                if samples[-1] >= 244:
                     break
-            assert samples[-1] >= 20, "Alt did not expand the hovered split"
+            assert samples[-1] >= 244, "Alt did not expand the hovered split"
             print("Group close reveal widths", sorted(set(samples)))
             if close:
-                click(372)
+                click(close_x)
             else:
                 capture("group-expanded", 0.16)
             assert keyboard.wait(timeout=3) == 0
 
     reveal(False)
-    wait_for(lambda: expanded() <= 2, "group collapse after releasing Alt")
+    wait_for(lambda: not expanded(), "group collapse after releasing Alt")
     reveal(True)
     capture("group-confirm")
     key("-k", "Escape")
     assert all(Path(f"/proc/{p}").exists() for p in (neighbor, left, right, busy))
-    assert record(277, "after-cancel") == right
+    assert record(right_x, "after-cancel", "right") == right
     reveal(True)
     key("-k", "Down", "-k", "Return")
     for pid in (left, right, busy):
         wait_for(lambda p=pid: not Path(f"/proc/{p}").exists(), "split process exit")
-    assert record(48, "survivor") == neighbor
+    survivor_x, _, _ = active_tabs()
+    assert record(survivor_x, "survivor", "left") == neighbor
     capture("group-closed")
 
 
@@ -639,6 +2307,13 @@ def notebook(home, pointer):
     capture("drag")
     shortcut("e")
     capture("rows")
+    # The rows split creates a new branch and focuses it. That pane owns
+    # the busy session that the close prompt stops, so record its shell.
+    enter("closing")
+    wait_for((home / "closing").is_file, "closing shell")
+    closing_pid = int((home / "closing").read_text())
+    peer_pid = int((home / "peer").read_text())
+    assert closing_pid != peer_pid
     enter("flood")
     writer = home / "writer"
     wait_for(lambda: writer.is_file() and writer.stat().st_size, "output writer")
@@ -656,8 +2331,11 @@ def notebook(home, pointer):
     capture("busy-split")
     key("-k", "Down", "-k", "Return")
     wait_for(lambda: not Path(f"/proc/{second}").exists(), "writer exit")
-    child_pid = int((home / "peer").read_text())
-    wait_for(lambda: not Path(f"/proc/{child_pid}").exists(), "peer exit")
+    wait_for(
+        lambda: not Path(f"/proc/{closing_pid}").exists(), "closing shell exit"
+    )
+    # The other split keeps its own shell.
+    assert Path(f"/proc/{peer_pid}").exists(), "Closing a pane stopped a peer pane"
     key("-k", "F6")
     key("-k", "Return")
     shells(3)
@@ -863,6 +2541,17 @@ def session(home, command, fish, ime, check=accept):
     )
     render_node = os.environ.get("WLR_RENDER_DRM_DEVICE")
     env = {k: os.environ[k] for k in keep if k in os.environ}
+    if check is target_session:
+        tools = prepare_target_tools(home)
+        env["PATH"] = f"{tools}:{env['PATH']}"
+    if check is links_session:
+        # The desktop opener of the isolated home records every request.
+        tools = home / "bin"
+        tools.mkdir(mode=0o700)
+        opener = tools / "xdg-open"
+        opener.write_text('#!/bin/sh\nprintf \'%s\\n\' "$1" >> "$HOME/opened"\n')
+        opener.chmod(0o700)
+        env["PATH"] = f"{tools}:{env['PATH']}"
     os.environ.clear()
     os.environ.update(
         env,
@@ -871,13 +2560,79 @@ def session(home, command, fish, ime, check=accept):
         XDG_RUNTIME_DIR=str(runtime),
         SHELL=str(wrapper),
         XDG_CONFIG_HOME=str(home / ".config"),
+        XDG_STATE_HOME=str(home / "state"),
         LANG="C.UTF-8",
         WLR_BACKENDS="headless",
-        WLR_RENDERER="gles2" if render_node else "pixman",
+        # The nested compositor of the Hyprland check needs the GL renderer
+        # of the outer fixture. Every other mode uses the software renderer
+        # of the compositor.
+        WLR_RENDERER="gles2"
+        if render_node or check is hypr_session
+        else "pixman",
         WLR_LIBINPUT_NO_DEVICES="1",
     )
     if render_node:
         os.environ["WLR_RENDER_DRM_DEVICE"] = render_node
+    if check is profile_session:
+        (home / "live directory").mkdir()
+        program = home / "profile shell"
+        program.write_text(
+            f"#!{bash}\n"
+            + r"""
+printf '%s|%s|%s|%s|%s|%s|%s\n' "$$" "$PWD" "$PROFILE_VALUE" "$#" "$1" "$2" "$3" >> "$HOME/launches"
+cd "$HOME/live directory" || exit 1
+printf 'Profile ready\n'
+while read -r line; do printf '%s\n' "$line"; done
+"""
+        )
+        program.chmod(0o700)
+        config = home / ".config" / "rterm" / "config.toml"
+        config.parent.mkdir(parents=True)
+        config.write_text(f"""version = 1
+default_profile = "check"
+[profiles.check]
+program = {json.dumps(str(program))}
+args = ["", "-x", "two words"]
+[profiles.check.env]
+PROFILE_VALUE = "profile value"
+""")
+    if check is restore_session:
+        config = home / ".config" / "rterm" / "config.toml"
+        config.parent.mkdir(parents=True)
+        config.write_text(f"""version = 1
+default_profile = "saved"
+[profiles.saved]
+program = {json.dumps(str(wrapper))}
+[profiles.saved.env]
+LAYOUT_SECRET = "layout-secret"
+""")
+    if check is command_state_session:
+        helper = home / "fake-notify"
+        helper.write_text(
+            f"#!{shutil.which('bash')}\n"
+            + r"""
+printf '%s\n' "$@" >> "$HOME/notices"
+for ((i=0; i<200; i++)); do
+    [[ -e "$HOME/activate" ]] && break
+    sleep .05
+done
+[[ -e "$HOME/activate" ]] || exit 1
+echo focus
+"""
+        )
+        helper.chmod(0o700)
+        os.environ.update(
+            RTERM_NOTIFY_COMMAND=str(helper),
+            RTERM_NOTIFICATIONS="unfocused",
+            RTERM_NOTIFICATION_THRESHOLD="0",
+        )
+    if check is ligature_session:
+        config = home / ".config" / "rterm" / "config.toml"
+        config.parent.mkdir(parents=True)
+        config.write_text(
+            "version = 1\n[font]\ngrid = \"Fira Code\"\n"
+            f"ligatures = {'true' if LIGATURE_FEATURE else 'false'}\n"
+        )
     # Do not activate desktop services such as the document portal.
     config = home / "bus.conf"
     config.write_text("""<busconfig>
@@ -907,46 +2662,64 @@ def session(home, command, fish, ime, check=accept):
                 os.environ["WAYLAND_DISPLAY"] = socket("wayland-*").name
                 os.environ["SWAYSOCK"] = str(socket("sway-ipc.*.sock"))
                 assert sway("-t", "get_outputs")[0]["name"] == "HEADLESS-1"
-                with (output / "client.log").open("wb") as log:
-                    # Simulate a launcher that disables its own coloured output.
-                    client = sp.Popen(
-                        [*command, home / "work"],
-                        env={**os.environ, "NO_COLOR": "1"},
-                        stdout=log,
-                        stderr=log,
-                    )
+                # Simulate a launcher that disables its own coloured output.
+                arguments = list(command)
+                if Path(arguments[0]).exists():
+                    arguments[0] = str(Path(arguments[0]).resolve())
+                if check is quick_session:
+                    # The quick terminal action stands alone. It has
+                    # no directory and no other launch option.
+                    arguments.append("--toggle")
+                elif check is not restore_session:
+                    arguments.append(home / "work")
                 try:
-
-                    def window():
-                        if client.poll() is not None:
-                            raise RuntimeError("Client exited. Check client.log.")
-                        return sway("-t", "get_tree").get("nodes", [])
-
-                    def focused():
-                        nodes = window()
-                        while nodes:
-                            node = nodes.pop()
-                            if node.get("focused") and node.get("pid"):
-                                return node["pid"]
-                            nodes.extend(node["nodes"])
-
-                    pid = wait_for(focused, "mapped client", 60)
-                    pointer = Pointer(runtime)
+                    if check is hypr_session:
+                        # The nested compositor starts its own clients. The
+                        # outer fixture stays empty, so the output of the
+                        # nested compositor keeps the size of the fixture.
+                        check(home, Path(arguments[0]), None)
+                        return
+                    with (output / "client.log").open("wb") as log:
+                        client = sp.Popen(
+                            arguments,
+                            cwd=home / "work",
+                            env={**os.environ, "NO_COLOR": "1"},
+                            stdout=log,
+                            stderr=log,
+                        )
                     try:
-                        if ime:
-                            ime_session(home, pointer)
-                        elif fish:
-                            fish_session(home, pointer)
-                        else:
-                            check(home, pid, pointer)
+
+                        def window():
+                            if client.poll() is not None:
+                                raise RuntimeError("Client exited. Check client.log.")
+                            return sway("-t", "get_tree").get("nodes", [])
+
+                        def focused():
+                            nodes = window()
+                            while nodes:
+                                node = nodes.pop()
+                                if node.get("focused") and node.get("pid"):
+                                    return node["pid"]
+                                nodes.extend(node["nodes"])
+
+                        pid = wait_for(focused, "mapped client", 60)
+                        pointer = Pointer(runtime)
+                        try:
+                            if ime:
+                                ime_session(home, pointer)
+                            elif fish:
+                                fish_session(home, pointer)
+                            else:
+                                check(home, pid, pointer)
+                        finally:
+                            pointer.connection.close()
                     finally:
-                        pointer.connection.close()
+                        client.terminate()
+                        client.wait(timeout=5)
                 except Exception:
-                    capture("failure")
+                    if check not in (target_session, workspace_session):
+                        capture("failure")
                     raise
-                finally:
-                    client.terminate()
-                    client.wait(timeout=5)
             finally:
                 server.terminate()
                 server.wait(timeout=5)
@@ -957,6 +2730,45 @@ def session(home, command, fish, ime, check=accept):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--profile", action="store_true", help="check profile inheritance")
+    modes.add_argument(
+        "--command-state", action="store_true", help="check per-pane command status"
+    )
+    modes.add_argument(
+        "--targets", action="store_true", help="check text-only target selection and inheritance"
+    )
+    modes.add_argument(
+        "--workspace", action="store_true", help="check text-only split and focus behavior"
+    )
+    modes.add_argument(
+        "--transfer", action="store_true", help="check live group transfer between windows"
+    )
+    modes.add_argument(
+        "--restore", action="store_true", help="check fresh multi-window layout restoration"
+    )
+    modes.add_argument(
+        "--quick", action="store_true", help="check the quick terminal toggle and its session"
+    )
+    modes.add_argument(
+        "--hypr",
+        action="store_true",
+        help="check the quick terminal inside a nested Hyprland compositor",
+    )
+    modes.add_argument(
+        "--links", action="store_true", help="check deliberate link activation and the opener"
+    )
+    modes.add_argument(
+        "--graphics", action="store_true", help="check a native Kitty image and its placement"
+    )
+    modes.add_argument(
+        "--ligatures", action="store_true", help="check the glyphs and cells of a ligature"
+    )
+    modes.add_argument(
+        "--drops", action="store_true", help="check a real file drop into the pane"
+    )
+    modes.add_argument(
+        "--frost", action="store_true", help="check native popup blur and capture fallbacks"
+    )
     modes.add_argument(
         "--keys", action="store_true", help="test terminal and chrome keyboard routing"
     )
@@ -985,11 +2797,114 @@ if __name__ == "__main__":
     ):
         if not shutil.which(tool):
             sys.exit(f"Missing {tool}. Use nix develop .#smoke.")
+    if args.hypr:
+        for tool in ("Hyprland", "hyprctl"):
+            if not shutil.which(tool):
+                sys.exit(f"Missing {tool}. Use nix develop .#smoke.")
+    check = accept
+    if args.profile:
+        check = profile_session
+    elif args.targets:
+        check = target_session
+    elif args.workspace:
+        check = workspace_session
+    elif args.transfer:
+        check = transfer_session
+    elif args.restore:
+        check = restore_session
+    elif args.quick:
+        check = quick_session
+    elif args.hypr:
+        check = hypr_session
+    elif args.command_state:
+        check = command_state_session
+        BASHRC += r"""
+failprobe() {
+    printf '\e]133;C\a'
+    (exit 101)
+    printf '\e]133;D;%d\a\e]133;A\a' "$?"
+}
+runprobe() {
+    printf '\e]133;C\a'
+    touch "$HOME/running"
+    while [[ ! -e "$HOME/finish" ]]; do sleep .05; done
+    printf '\e]133;D;0\a\e]133;A\a'
+    touch "$HOME/finished"
+}
+activationprobe() { echo "$$" > "$HOME/activated-pid"; }
+copyprobe() { printf '\e]133;C\aresult-only\e]133;D;0\a\e]133;A\a'; }
+captureprobe() { printf '%s' "$*" > "$HOME/copied"; }
+backgroundprobe() {
+    printf '\e]133;C\a'
+    touch "$HOME/waiting"
+    while [[ ! -e "$HOME/release" ]]; do sleep .05; done
+    printf 'private-output\n\e]133;D;101\a\e]133;A\a'
+}
+unknownprobe() { printf '\e]133;C\a\e]133;D\a\e]133;A\a'; }
+"""
+    elif args.frost:
+        check = frost_session
+    elif args.keys:
+        check = keyboard_session
+    elif args.links:
+        check = links_session
+        BASHRC += r"""
+linkprobe() {
+    printf '\e[2J\e[H\e[5;3H'
+    printf '\e]8;;https://example.com/docs\e\\document\e]8;;\e\\'
+    printf ' https://example.org/plain\n'
+}
+"""
+    elif args.graphics:
+        check = graphics_session
+        # Eight red pixels in the RGB format of the Kitty protocol.
+        payload = base64.b64encode(bytes([255, 0, 0]) * 64).decode()
+        BASHRC += r"""
+imageprobe() {
+    printf '\e[2J\e[H\e[3;5H'
+    printf '\e_Gf=24,s=8,v=8,c=2,r=1,a=T;PAYLOAD\e\\'
+    printf '\n'
+}
+imageprobe2() {
+    printf '\e[5;5H'
+    printf '\e_Gf=24,s=8,v=8,c=2,r=1,a=T;PAYLOAD\e\\'
+    printf '\n'
+}
+imagedelete() { printf '\e_Ga=d,d=A;\e\\'; printf '\n'; }
+imagebroken() {
+    printf '\e_Gf=24,s=8,v=8,c=2,r=1,a=T;not base64 at all\e\\'
+    printf '\n'
+}
+""".replace("PAYLOAD", payload)
+    elif args.drops:
+        check = drops_session
+    elif args.ligatures:
+        check = ligature_session
+        BASHRC += r"""
+ligatureprobe() {
+    printf '\e[2J\e[H\e[3;1H=>\e[3;20H|\e[4;1H= >\e[4;20H|\n'
+}
+"""
+    if args.ligatures:
+        # The fixture runs twice. The first run turns the ligature feature
+        # on, the second run turns it off. The cells must stay the same.
+        for feature in (True, False):
+            LIGATURE_FEATURE = feature
+            with tempfile.TemporaryDirectory(prefix="rterm-") as directory:
+                session(
+                    Path(directory),
+                    args.command or ["target/debug/rterm"],
+                    args.fish,
+                    args.ime,
+                    check,
+                )
+        check_ligature_runs()
+        raise SystemExit(0)
     with tempfile.TemporaryDirectory(prefix="rterm-") as directory:
         session(
             Path(directory),
             args.command or ["target/debug/rterm"],
             args.fish,
             args.ime,
-            keyboard_session if args.keys else accept,
+            check,
         )
