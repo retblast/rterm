@@ -496,6 +496,20 @@ impl Pane {
     /// of the images that the frame no longer uses are released.
     fn paint_images(&self, w: &mut Window, cx: &mut App, frame: &Snapshot, layer: Layer) {
         let screen = &frame.graphics;
+        let mut cache = self.images.borrow_mut();
+        // The textures of the images that the frame no longer uses are
+        // released. This runs before the early return, so an image that
+        // left the screen releases its texture at once.
+        let stale: Vec<u32> = cache
+            .keys()
+            .filter(|id| !screen.has_image(**id))
+            .copied()
+            .collect();
+        for id in stale {
+            if let Some(texture) = cache.remove(&id) {
+                release(w, cx, texture.image);
+            }
+        }
         if screen.placements.is_empty() {
             return;
         }
@@ -506,8 +520,6 @@ impl Pane {
             .filter(|placement| Layer::of(placement.z) == layer)
             .collect();
         ordered.sort_by_key(|placement| (placement.z, placement.image_id, placement.placement_id));
-        let mut cache = self.images.borrow_mut();
-        let mut stale: Vec<u32> = Vec::new();
         for placement in ordered {
             if !placement.visible {
                 continue;
@@ -572,14 +584,6 @@ impl Pane {
                 0,
                 false,
             );
-        }
-        // The textures of the images that the frame no longer uses are
-        // released.
-        stale.extend(cache.keys().filter(|id| !screen.has_image(**id)).copied());
-        for id in stale {
-            if let Some(texture) = cache.remove(&id) {
-                release(w, cx, texture.image);
-            }
         }
     }
 }
