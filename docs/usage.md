@@ -80,15 +80,23 @@ and about 42 percent of its height. The usable area leaves out the
 panels of the compositor. The compositor owns the placement: rterm
 never changes a compositor setting, so a panel rule, a window rule or
 a float rule still applies. The window opens with a short slide. The
-slide is instant when the system or the settings file asks for reduced
-motion. The focus returns to the window that had it when the quick
-terminal hides.
+slide is instant when the settings file asks for reduced motion. The
+focus returns to the window that had it when the quick terminal hides.
 
 Bind the action in Hyprland. Put the binding in
 `~/.config/hypr/hyprland.conf`.
 
 ```ini
 bind = $mainMod, grave, exec, rterm --toggle
+```
+
+A window rule can turn the quick terminal into a panel. The rule of the
+compositor wins over the size that rterm asks for.
+
+```ini
+windowrulev2 = float, class:^(rterm)$, 1
+windowrulev2 = move 40 60, class:^(rterm)$, 1
+windowrulev2 = size 760 300, class:^(rterm)$, 1
 ```
 
 Use `rterm` from the installed package. A development build needs the
@@ -435,8 +443,20 @@ nested split focus, directional movement, reversible pane zoom, tab focus
 restoration and busy close confirmation without taking screenshots. The
 `--quick` mode starts the client with `--toggle` and sends two more
 requests. It checks that the window hides and shows again, that the owner
-process and its shell stay alive across the hide, and that the session is
-the same one after the show.
+process and its shell stay alive across the hide, that the session is
+the same one after the show, that the shell gets no resize signal while
+the window is hidden, that the window moves while it opens, and that a
+second owner with reduced motion opens at once. The `--hypr` mode runs the
+same client inside a nested Hyprland compositor. It checks the size that
+the client asks for, the place and the size of a window rule of the
+compositor, the size of the session across a hide and the focus return.
+The nested compositor needs the GL renderer of the outer fixture, so the
+mode uses it instead of the software renderer.
+
+The modes `--links`, `--drops`, `--graphics` and `--ligatures` cover the
+hyperlinks, the file drops, the Kitty images and the shaped glyphs. They
+use the pointer of the fixture, a private peer client for the drag and a
+private font set for the ligatures.
 
 For a debug build, first run `nix develop -c cargo build --locked`.
 Omit the arguments after the output directory to test that build.

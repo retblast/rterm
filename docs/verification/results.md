@@ -183,14 +183,13 @@ own shell.
 
 ## Harness defect
 
-The split group phase of the harness still uses fixed tab strip
-coordinates from the earlier single pair layout. It fails after the
-close check above. The current strip holds two groups, one inactive with
-two panes and one active with one pane. The harness must read the pane
-button positions from the strip instead of using fixed coordinates. This
-is a test defect, not a product defect. The product group close already
-removes every shell in the group, and the harness proves that with the
-group close check.
+The split group phase of the harness used fixed tab strip coordinates from
+the earlier single pair layout. It failed after the close check above. The
+strip holds two groups, one inactive with two panes and one active with one
+pane. The harness now locates the active group in the strip and derives the
+tab centres from it. The group close check passes. The menu checks count
+their rows from the end of the current menu, and the frost check waits for
+the settings worker before it samples the panel.
 
 ## Links and drops
 
@@ -207,9 +206,25 @@ refusal of a drop in a remote session, the danger check, and the
 control character preview. The core test writes an OSC 8 sequence and
 reads the destination of the cells.
 
-The desktop opener is available through `xdg-utils`. The native pointer
-path and a real drop are not part of the smoke suite, so deliberate
-activation and the confirmation panel remain unproven on a live desktop.
+The desktop opener is available through `xdg-utils`. The native checks
+cover the pointer path and a real drop. The `--links` mode writes an OSC 8
+link and a plain text link, moves the virtual pointer over both of them,
+holds the control key with a virtual keyboard and clicks. The confirmation
+panel appears in the capture, Enter calls the desktop opener of the
+isolated home with the exact destination, and Escape closes the panel
+without calling the opener.
+
+The `--drops` mode drags a file from a private peer client into the grid.
+The compositor sends the file list, the pane reads it in the background and
+the release ends the drag. The shell receives the path as one quoted
+argument and writes it to a private file.
+
+The first native run of the drop found a defect in the vendored window
+loop. The loop kept the keyboard modality after a key press, and the pane
+skipped the drop because the pointer never moved. The loop now treats a
+file drag as pointer input. The change lives in
+`scripts/gpui-drop-modality.patch`, and `scripts/reference.py` reverses it
+before it compares the file with the pinned bytes.
 
 The OSC 8 read costs one viewport grid lookup per cell of a row that
 holds a hyperlink. A row without a hyperlink skips the lookup through
@@ -237,8 +252,11 @@ pinned rshell bytes. That check passes with six vendor files.
 
 The cursor, the selection and the hit test use the cells, so they stay
 correct with ligatures, wide characters and combining marks. The native
-run does not compare the glyph positions yet, so the visual result is
-unproven.
+`--ligatures` mode runs the fixture twice with Fira Code. The first run
+turns the ligature feature on, the second run turns it off. The row with
+the merged pair changes its ink, the row with the same letters and a space
+keeps its ink, and the marker in the last column stays in the same place in
+both runs. The cells of the grid do not move.
 
 ## Graphics
 
@@ -273,8 +291,7 @@ so the position, the grid size and the source rectangle follow a scroll
 or a resize. The pane keeps one texture per image and releases it when
 the image leaves the screen or when the pane closes. The texture is
 uploaded as blue, green, red and alpha bytes, which is the order the
-atlas of the renderer expects. The native smoke suite does not show an
-image, so the visual result remains unproven.
+atlas of the renderer expects.
 
 The pane paints the images in the same three layers as the renderer of
 the library. An image with a z-index below the lower limit sits under
@@ -283,6 +300,16 @@ backgrounds and under the text, and an image with a z-index of zero or
 more sits over the text. The cursor is painted after every image, so an
 image never hides it. The placements of a layer are painted from the
 lowest z-index to the highest.
+
+The native `--graphics` mode sends a Kitty RGB image through the shell. The
+capture shows the red pixels at the requested cell, a second image at
+another row, and the empty grid after the delete command. A malformed
+payload leaves the client alive.
+
+The first native run found a defect. The pane released the textures of the
+images that left the screen only after it returned early for an empty
+placement list, so an image that scrolled away kept its texture. The
+release now runs before the early return.
 
 ## Quick terminal
 
@@ -315,9 +342,81 @@ actions.
 
 The window asks for the usable area of the display and a part of its
 height. The compositor owns the placement, and rterm never writes a
-compositor setting. The smoke run used headless Sway. A Hyprland panel
-rule, the session size across a hide on a live desktop, the focus return
-and the open and close motion remain unverified.
+compositor setting.
+
+The native checks of the quick terminal found three more defects. The
+platform of Wayland names no primary display, so the window always asked
+for a fixed size of 960 × 420 pixels. It now uses the display of the
+active window, or the first display when no window has the focus. The
+window asked for the size of the usable area on every show, so a tiling
+compositor resized the session twice. It now asks for the size that the
+compositor gave it before, as long as the display area stays the same. A
+late close of an old window could take the focus from a new window and
+quit the owner. The close observer now compares the window identifier with
+the window that hides itself.
+
+The `--quick` mode checks the full cycle in the private Sway fixture. The
+owner process and its shell stay alive across the hide, the shell gets no
+resize signal while the window is hidden, and the same session and the same
+grid come back. The window moves while it opens. The bottom edge of the
+pane passed through several intermediate heights before it reached the full
+height of 910 pixels. One run held 224, 387, 577 and 771 pixels before the
+last frame. A second owner with `reduce_motion = true` in its settings file
+opens at once, so its first visible frame already holds the full height.
+The focus returns to a second window of the application twice.
+
+The `--hypr` mode runs the same client inside a nested Hyprland 0.57.2 at
+1360 × 928 pixels. The nested compositor runs in the outer Sway fixture
+with a private bus, an isolated home and the GL renderer of the fixture. A
+Wayland version clamp keeps the nested compositor inside the protocol
+versions of the outer fixture. The outer fixture runs no client, so the
+output of the nested compositor keeps the size of the fixture.
+
+Without a size rule the quick window keeps the size that it asked for:
+1360 × 389 pixels, which is the full width and 42 percent of the height of
+the output. The grid holds 17 rows and 148 columns. A Hyprland window rule
+that floats the window at 40, 60 with a size of 760 × 300 pixels wins over
+the request. The grid then holds 13 rows and 82 columns. The window keeps
+its place and its size across a hide, the session keeps the same shell, and
+the focus returns to a second window of the application.
+
+The close of the quick terminal has no movement. The hide closes the
+window at once.
+
+## Command failure tint
+
+The wash of a failed command uses the vermilion `0xc23b22` with an alpha of
+`0x32`. That is 39 percent above the previous `0x24`. The native
+`--command-state` run measures a clear strip of the chrome. The warm value,
+the mean red minus the mean green, rises from -13.98 in the normal state to
+6.77 after a failure. The run prints both values. The same change gives the
+chrome text a contrast of 7.8:1 over the washed surface, above the 4.5:1
+rule of the design.
+
+## Native feature gate
+
+The gate of 17 December 2026 passed rustfmt, strict Clippy with denied
+warnings, the 260 library tests, the 7 command-line tests, the path-based
+flake checks, the package build and the offline reference check. The
+reference check reports 7 ids, 7 shared blocks and 6 vendor files.
+
+Every native mode of the smoke suite passed against the debug build in the
+private fixture: `--profile`, `--command-state`, `--targets`, `--workspace`,
+`--transfer`, `--restore`, `--quick`, `--hypr`, `--links`, `--graphics`,
+`--ligatures`, `--drops`, `--frost`, `--keys`, `--ime` and `--fish`. The
+checks that the earlier report called unproven now have a native test: the
+pointer path of a link with the confirmation panel, a real file drop, the
+shaped glyphs of a ligature, a Kitty image, the placement and the size of
+the quick terminal under a Hyprland window rule, the session size across a
+hide, the focus return and the movement of the window while it opens.
+
+The six new modes and the extended `--quick` mode also pass against the
+packaged binary of the flake. The packaged run of `--quick` moved the bottom
+edge of the pane through 197, 458 and 739 pixels before it reached the full
+height of 910 pixels.
+
+The runs use a disposable compositor. They do not cover a live desktop, a
+panel of the user or a scale factor above one.
 
 ## Screenshots
 
@@ -385,7 +484,11 @@ Bash wrote to a private file. It does not exercise a candidate window.
 - Native tests used a disposable compositor. They do not establish
   accuracy for every Hyprland scaling policy, screen reader, input
   method, font or keyboard layout.
+- The nested Hyprland check uses one headless output inside another
+  compositor. It does not cover a live desktop with panels, a scale factor
+  above one or a panel rule of the user.
 - The Sway runs used the opaque fallback. No automatic desktop
-  accessibility preference sync was tested.
+  accessibility preference sync was tested. The reduced motion check uses
+  the setting of the settings file.
 - No long-duration soak or daily application compatibility survey was
   performed. Keep a second terminal available during initial use.
