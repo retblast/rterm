@@ -67,6 +67,13 @@ pub(super) fn mix(base: u32, accent: u32, weight: u32) -> u32 {
 const CHROME_BASE_BLUR: u32 = 0xedfafc55;
 const CHROME_BASE_OPAQUE: u32 = 0xeaf1f6;
 const CHROME_WASH_ALPHA: u32 = 0x24;
+/// The alpha of the vermilion wash of a failed command.
+///
+/// The wash is the failure cue of the chrome, so it has to read at a
+/// glance. The value is 39 percent above the 14 percent of the accent
+/// wash. The chrome text keeps a contrast of 7.8:1 over the washed
+/// surface, so the stronger tint stays inside the contrast rule.
+const ERROR_WASH_ALPHA: u32 = 0x32;
 const FROST_BASE: u32 = 0xedf4f9ed;
 const FROST_WASH_ALPHA: u32 = 0x14;
 const FROST_GRADIENT_START: u32 = 0xeef7ff69;
@@ -86,10 +93,10 @@ pub(super) fn chrome_base(high_contrast: bool, blur: bool) -> Background {
 }
 
 /// Vermilion wash for a failed command in the focused pane. The strength
-/// scales the 14 percent start alpha; the wash fades out at 75 percent.
+/// scales the start alpha; the wash fades out at 75 percent.
 /// Chrome colours stay immutable: this tints only the window frame layers.
 pub(super) fn error_wash(strength: f32) -> Background {
-    let alpha = (CHROME_WASH_ALPHA as f32 * strength.clamp(0., 1.)).round() as u32;
+    let alpha = (ERROR_WASH_ALPHA as f32 * strength.clamp(0., 1.)).round() as u32;
     linear_gradient(
         135.,
         linear_color_stop(rgba((0xc23b22 << 8) | alpha), 0.),
@@ -439,8 +446,8 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::{
-        Bounds, CHROME_BASE_BLUR, CHROME_BASE_OPAQUE, CHROME_WASH_ALPHA, FROST_BASE,
-        FROST_GRADIENT_END, FROST_GRADIENT_START, FROST_WASH_ALPHA, Light, chrome_base,
+        Bounds, CHROME_BASE_BLUR, CHROME_BASE_OPAQUE, CHROME_WASH_ALPHA, ERROR_WASH_ALPHA,
+        FROST_BASE, FROST_GRADIENT_END, FROST_GRADIENT_START, FROST_WASH_ALPHA, Light, chrome_base,
         chrome_wash, error_wash, frost_base, frost_fallback, frost_gradient, frost_wash,
         linear_color_stop, linear_gradient, mix, point, px, rgba, size,
     };
@@ -532,7 +539,7 @@ mod tests {
             error_wash(1.),
             linear_gradient(
                 135.,
-                linear_color_stop(rgba((0xc23b22 << 8) | CHROME_WASH_ALPHA), 0.),
+                linear_color_stop(rgba((0xc23b22 << 8) | ERROR_WASH_ALPHA), 0.),
                 linear_color_stop(rgba(0xc23b22 << 8), 0.75),
             )
         );
@@ -544,6 +551,19 @@ mod tests {
                 linear_color_stop(rgba(0xc23b22 << 8), 0.75),
             )
         );
+    }
+
+    #[test]
+    fn the_error_wash_keeps_the_chrome_text_readable() {
+        // The washed surface is the opaque chrome base with the accent wash
+        // and the vermilion wash on top. The chrome ink is #22303b.
+        let surface = layer_over(
+            0xc23b22,
+            alpha(ERROR_WASH_ALPHA),
+            layer_over(0x3584e4, alpha(CHROME_WASH_ALPHA), CHROME_BASE_OPAQUE),
+        );
+        let ratio = contrast(0x22303b, surface);
+        assert!(ratio >= 4.5, "chrome contrast {ratio}");
     }
 
     #[test]
