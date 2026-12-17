@@ -24,12 +24,19 @@ with that revision when updating GPUI.
 
 - gpui-pre/src/text_system/line_layout.rs
 
+The local drop fix sits in the window loop. It treats a file drag as pointer
+input, so a drop still lands when the last local input was a key. It does
+not match a rshell revision. The file is:
+
+- gpui-pre/src/window.rs
+
 The local patches live next to the sources:
 
+- scripts/gpui-drop-modality.patch
 - scripts/reference-renderer.patch
 - scripts/reference-shaper.patch
 
-Run `scripts/reference.py` to reverse both patches in a temporary tree and
+Run `scripts/reference.py` to reverse the patches in a temporary tree and
 compare the result with the pinned bytes.
 
 The upstream source revision in the Cargo manifests is

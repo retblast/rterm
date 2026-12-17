@@ -21,7 +21,15 @@ RENDERER_FILES = (
 RENDERER_PATCH = ROOT / "scripts/reference-renderer.patch"
 SHAPER_FILES = ("gpui-pre/src/text_system/line_layout.rs",)
 SHAPER_PATCH = ROOT / "scripts/reference-shaper.patch"
-PATCH_GROUPS = ((RENDERER_FILES, RENDERER_PATCH), (SHAPER_FILES, SHAPER_PATCH))
+DROP_FILES = ("gpui-pre/src/window.rs",)
+DROP_PATCH = ROOT / "scripts/gpui-drop-modality.patch"
+# The drop patch changes window.rs too. Reverse it before the renderer patch
+# restores the pinned line numbers of that file.
+PATCH_GROUPS = (
+    (DROP_FILES, DROP_PATCH),
+    (RENDERER_FILES, RENDERER_PATCH),
+    (SHAPER_FILES, SHAPER_PATCH),
+)
 
 
 class Preview(HTMLParser):
@@ -120,7 +128,7 @@ def main():
                 restored = temporary / path
                 assert restored.read_bytes() == pinned(path), f"Drift in {path}"
     print("Preview SHA-256", hashlib.sha256(html.encode()).hexdigest())
-    checked = sum(len(files) for files, _ in PATCH_GROUPS)
+    checked = len({name for files, _ in PATCH_GROUPS for name in files})
     print(f"{len(refs)} ids, {len(blocks)} shared blocks and {checked} vendor files verified")
 
 

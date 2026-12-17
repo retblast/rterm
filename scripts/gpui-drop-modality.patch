@@ -1,0 +1,13 @@
+diff --git a/vendor/gpui-pre/src/window.rs b/vendor/gpui-pre/src/window.rs
+index 791998b..099a413 100644
+--- a/vendor/gpui-pre/src/window.rs
++++ b/vendor/gpui-pre/src/window.rs
+@@ -5948,0 +5949,8 @@ impl Window {
++            // A file drag comes from a pointer gesture in another client.
++            // It must lift keyboard hover suppression, or the pane skips
++            // the drop while the last local input was a key.
++            PlatformInput::FileDrop(
++                FileDropEvent::Entered { .. }
++                | FileDropEvent::Pending { .. }
++                | FileDropEvent::Submit { .. },
++            ) => InputModality::Mouse,
