@@ -294,9 +294,15 @@ pub struct Quick {
     preferences: PanePreferences,
     /// The window that had the focus before the quick terminal opened.
     previous: Option<AnyWindowHandle>,
-    /// True when the quick terminal hides itself. The process stays
-    /// alive, so the next request can show the window again.
-    hiding: bool,
+    /// The window that hides itself. The process stays alive, so the next
+    /// request can show the window again. The identifier keeps a late
+    /// close of an older window from the window that is open now.
+    hiding: Option<WindowId>,
+    /// The size of the window before it hid and the display area that gave
+    /// it. The next show requests this size, so the layout that the
+    /// compositor chose does not resize the session between the request and
+    /// the new window. A different display area starts a new size.
+    remembered: Option<RememberedSize>,
     /// True when the movement of the window must be instant.
     reduced: bool,
 }
@@ -312,7 +318,8 @@ impl Quick {
             spec,
             preferences,
             previous: None,
-            hiding: false,
+            hiding: None,
+            remembered: None,
             reduced,
         }
     }
@@ -327,13 +334,19 @@ impl Quick {
             return;
         }
         // The window that has the focus gets it back when the quick
-        // terminal hides.
-        self.previous = cx.active_window();
+        // terminal hides. A window that hides itself is not a previous
+        // window, so a late close cannot take the focus back to it.
+        let active = cx.active_window();
+        if let Some(handle) = active
+            && Some(handle.window_id()) != self.hiding
+        {
+            self.previous = Some(handle);
+        }
         let pane = self.pane.clone();
         let spec = self.spec.clone();
         let preferences = self.preferences.clone();
         let reduced = self.reduced;
-        let options = window_options(cx);
+        let options = window_options(cx, self.remembered);
         let opened = gpui_kit::open_window(options, cx, move |window, cx| {
             let pane = match pane {
                 Some(pane) => {
@@ -370,7 +383,7 @@ impl Quick {
     fn hide(&mut self) -> Option<AnyWindowHandle> {
         let (handle, _) = self.window.take()?;
         // The window closes on purpose. The process stays alive.
-        self.hiding = true;
+        self.hiding = Some(handle.window_id());
         Some(handle)
     }
 
@@ -401,34 +414,48 @@ impl Quick {
         });
     }
 
-    /// Handles the close of the window of the quick terminal.
+    /// Handles the close of a window of the quick terminal.
     ///
-    /// The result is true when the quick terminal hides itself. The
-    /// process stays alive in that case, so the next request can show
-    /// the window again with the same session. A close from the user
-    /// ends the process.
-    pub fn closed(cx: &mut App) -> bool {
+    /// The window identifier separates the window that hides itself from a
+    /// late close of an older window and from a close by the user. The
+    /// result is true when the process stays alive. A close from the user
+    /// ends the process. A late close of an older window leaves the open
+    /// window and its focus unchanged.
+    pub fn closed(cx: &mut App, window_id: WindowId) -> bool {
         if !cx.has_global::<Quick>() {
             return false;
         }
-        let (hiding, previous) = {
+        let (alive, previous) = {
             let quick = cx.global_mut::<Quick>();
-            let hiding = std::mem::take(&mut quick.hiding);
-            if !hiding {
-                // The user closed the window. The handle is dead now.
+            if quick.hiding == Some(window_id) {
+                quick.hiding = None;
+                // A new window may own the focus by the time this close
+                // arrives. It must not lose the focus to the old window.
+                let current = quick.window.as_ref().map(|(handle, _)| handle.window_id());
+                let previous = if current.is_some_and(|current| current != window_id) {
+                    None
+                } else {
+                    quick.previous.take()
+                };
+                (true, previous)
+            } else if quick
+                .window
+                .as_ref()
+                .is_some_and(|(handle, _)| handle.window_id() == window_id)
+            {
                 quick.window = None;
+                quick.previous = None;
+                (false, None)
+            } else {
+                (true, None)
             }
-            (hiding, quick.previous.take())
         };
-        if !hiding {
-            return false;
-        }
         // The window is gone. The focus goes back to the window that had
         // it before the quick terminal opened.
         if let Some(previous) = previous {
             let _ = previous.update(cx, |_, window, _| window.activate_window());
         }
-        true
+        alive
     }
 }
 
@@ -447,6 +474,24 @@ pub fn handle(request: Request, cx: &mut App) {
     // Remove the window after the global is released. The close observer
     // reads the global, and a lease would hide it.
     if let Some(handle) = close {
+        // Remember the size that the compositor gave the window. The next
+        // show requests it, so a tiling or a window rule keeps the session
+        // at one size instead of resizing it twice on every show.
+        let remembered = handle
+            .update(cx, |_, window, cx| {
+                let size = window.bounds().size;
+                window.display(cx).map(|display| RememberedSize {
+                    area: display.visible_bounds(),
+                    size,
+                })
+            })
+            .ok()
+            .flatten();
+        if let Some(remembered) = remembered
+            && cx.has_global::<Quick>()
+        {
+            cx.global_mut::<Quick>().remembered = Some(remembered);
+        }
         let _ = handle.update(cx, |_, window, _| window.remove_window());
     }
 }
@@ -536,18 +581,31 @@ impl Render for QuickView {
     }
 }
 
+/// The size of a hidden quick terminal window.
+///
+/// The compositor owns the size of the window. The next show asks for the
+/// same size, so the session keeps its grid and the shell gets no resize
+/// signal while the window comes back.
+#[derive(Clone, Copy)]
+struct RememberedSize {
+    /// The usable area of the display that gave the window its size.
+    area: Bounds<Pixels>,
+    /// The size that the compositor gave the window.
+    size: Size<Pixels>,
+}
+
 /// The options of the quick terminal window.
 ///
 /// The window asks for the full width of the usable area of the display
 /// and a part of its height. The compositor owns the placement: it can
 /// move the window or shrink it.
-fn window_options(cx: &App) -> WindowOptions {
+fn window_options(cx: &mut App, remembered: Option<RememberedSize>) -> WindowOptions {
     WindowOptions {
         app_id: Some("rterm".into()),
         titlebar: None,
         app_owns_titlebar_drag: true,
         window_min_size: Some(size(px(MIN_WIDTH), px(MIN_HEIGHT))),
-        window_bounds: Some(WindowBounds::Windowed(quick_bounds(cx))),
+        window_bounds: Some(WindowBounds::Windowed(quick_bounds(cx, remembered))),
         ..Default::default()
     }
 }
@@ -557,16 +615,41 @@ fn window_options(cx: &App) -> WindowOptions {
 /// The window uses the usable area of the display. The usable area
 /// leaves out the panels of the compositor. The window asks for the top
 /// of that area.
-fn quick_bounds(cx: &App) -> Bounds<Pixels> {
-    let Some(display) = cx.primary_display() else {
-        return Bounds::new(point(px(0.), px(0.)), size(px(960.), px(420.)));
+fn quick_bounds(cx: &mut App, remembered: Option<RememberedSize>) -> Bounds<Pixels> {
+    let Some(area) = display_bounds(cx) else {
+        return Bounds::new(
+            point(px(0.), px(0.)),
+            remembered
+                .map(|remembered| remembered.size)
+                .unwrap_or_else(|| size(px(960.), px(420.))),
+        );
     };
-    let area = display.visible_bounds();
-    let width = area.size.width;
-    Bounds::new(
-        area.origin,
-        size(width, px(height(f32::from(area.size.height)))),
-    )
+    let requested = match remembered {
+        // The same display area keeps the size that the compositor chose.
+        Some(remembered) if remembered.area.size == area.size => remembered.size,
+        // Another display area starts a new size.
+        _ => size(area.size.width, px(height(f32::from(area.size.height)))),
+    };
+    Bounds::new(area.origin, requested)
+}
+
+/// The usable area of the display that the quick terminal opens on.
+///
+/// The platform names a primary display on some systems. Wayland does
+/// not name one, so the display of the active window is used there, or
+/// the first connected display when no window has the focus.
+fn display_bounds(cx: &mut App) -> Option<Bounds<Pixels>> {
+    if let Some(display) = cx.primary_display() {
+        return Some(display.visible_bounds());
+    }
+    if let Some(handle) = cx.active_window()
+        && let Ok(Some(display)) = handle.update(cx, |_, window, cx| window.display(cx))
+    {
+        return Some(display.visible_bounds());
+    }
+    cx.displays()
+        .first()
+        .map(|display| display.visible_bounds())
 }
 
 /// The height of the quick terminal for a usable area.

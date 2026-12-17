@@ -120,12 +120,12 @@ fn main() -> ExitCode {
         // so the session of the quick terminal survives the hide.
         if let Some(owner) = owner {
             cx.set_quit_mode(gpui_kit::QuitMode::Explicit);
-            cx.on_window_closed(move |cx, _window_id| {
+            cx.on_window_closed(move |cx, window_id| {
                 // The quick terminal hides itself on request. The
                 // process stays alive, so the next request can show the
                 // window again with the same session. A close from the
                 // user ends the process.
-                if quick::Quick::closed(cx) {
+                if quick::Quick::closed(cx, window_id) {
                     return;
                 }
                 cx.quit();
