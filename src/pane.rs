@@ -115,6 +115,8 @@ pub struct Pane {
     wheel: f32,
     /// The textures of the images of the session.
     images: RefCell<HashMap<u32, ImageTexture>>,
+    /// Cached git branch of the session directory.
+    git: crate::git::Watcher,
 }
 
 impl Pane {
@@ -308,6 +310,7 @@ impl Pane {
             preedit: String::new(),
             wheel: 0.,
             images: RefCell::new(HashMap::new()),
+            git: crate::git::Watcher::new(),
         }
     }
 
@@ -420,6 +423,13 @@ impl Pane {
     pub fn context_tint(&self) -> Option<u32> {
         context_tint_for(&self.target, self.target_evidence(), self.local_uid)
     }
+    /// Returns the branch of the repository that contains the working
+    /// directory of the session, when the session is inside one. The
+    /// result is cached and refreshed at a low rate.
+    pub(crate) fn git_branch(&self) -> Option<crate::git::Branch> {
+        self.git.branch(&self.cwd())
+    }
+
     pub fn title(&self) -> String {
         self.snapshot
             .as_ref()

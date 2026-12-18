@@ -38,11 +38,13 @@ macro_rules! icons {
         #[derive(Clone, Copy)]
         pub(super) enum Icon { $($name),* }
         impl Icon {
-            pub(super) fn draw(self, size: f32, color: u32) -> Svg {
-                let data: &[u8] = match self {
+            pub(super) fn bytes(self) -> &'static [u8] {
+                match self {
                     $(Self::$name => include_bytes!(concat!("../../assets/", $file, ".svg"))),*
-                };
-                svg().data(data).size(px(size)).flex_none().text_color(rgb(color))
+                }
+            }
+            pub(super) fn draw(self, size: f32, color: u32) -> Svg {
+                svg().data(self.bytes()).size(px(size)).flex_none().text_color(rgb(color))
             }
         }
     }
@@ -51,6 +53,7 @@ macro_rules! icons {
 icons! {
     Memory => "memory-stick", Terminal => "term", Close => "close", Plus => "plus", Menu => "menu",
     Columns => "split", Rows => "rows-2", Search => "search", Preferences => "prefs",
+    Branch => "branch",
     Left => "left", Right => "right", Copy => "copy", Paste => "clipboard",
     Minus => "minus", Check => "check", Contrast => "contrast", Motion => "move-horizontal",
     Bell => "bell"
