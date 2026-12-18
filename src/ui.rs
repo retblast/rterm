@@ -151,6 +151,21 @@ pub struct Workspace {
     error_from: f32,
     error_to: f32,
     error_since: Option<Instant>,
+    /// The axis the split button uses on the next click. Flips between
+    /// the two axes on every click.
+    split_pending: Axis,
+    /// True while the pointer hovers the split button. Holding Alt on
+    /// hover arms the opposite axis, the same way the tab reveal works.
+    split_hovered: bool,
+    /// Increments every time the visible split direction changes, so the
+    /// icon animation replays.
+    split_icon_nonce: u64,
+    /// The angle the split icon showed before the last change.
+    split_icon_from: f32,
+    split_icon_to: f32,
+    /// Panes whose session ended. Drained at the top of the next frame,
+    /// where the window is available.
+    exited_panes: Vec<PaneId>,
 }
 
 impl Drop for Workspace {
@@ -335,6 +350,12 @@ fn workspace_with_settings_and_start(
         error_from: 0.,
         error_to: 0.,
         error_since: None,
+        split_pending: Axis::Columns,
+        split_hovered: false,
+        split_icon_nonce: 0,
+        split_icon_from: 0.,
+        split_icon_to: 0.,
+        exited_panes: Vec::new(),
     };
     if start_tab {
         view.open_tab(window, cx);
@@ -652,6 +673,50 @@ impl Workspace {
         self.current_group()?.tree.branch_axis(branch)
     }
 
+    /// The axis the split button uses right now.
+    ///
+    /// A plain click uses the pending axis. Alt held while the pointer
+    /// hovers the button arms the other axis, so the button shows and
+    /// splits the flipped orientation without changing the pending axis.
+    fn split_effective_axis(&self, alt: bool) -> Axis {
+        match alt && self.split_hovered {
+            true => self.split_pending.flipped(),
+            false => self.split_pending,
+        }
+    }
+
+    /// Track the visible split axis for the icon animation.
+    ///
+    /// The icon rotates from the previous axis to the new one. The nonce
+    /// remounts the icon so the animation replays on every change.
+    fn note_split_axis(&mut self, axis: Axis) {
+        let target = match axis {
+            Axis::Columns => 0.,
+            Axis::Rows => std::f32::consts::FRAC_PI_2,
+        };
+        if (target - self.split_icon_to).abs() < f32::EPSILON && self.split_icon_nonce != 0 {
+            return;
+        }
+        self.split_icon_from = self.split_icon_to;
+        self.split_icon_to = target;
+        self.split_icon_nonce += 1;
+    }
+
+    /// Clicking the split button toggles the split axis.
+    ///
+    /// Alt held while the pointer hovers the button splits the armed
+    /// axis instead and the pending axis stays put. Otherwise the
+    /// pending axis flips, so repeated clicks alternate between right
+    /// and down.
+    fn split_toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let alt = window.modifiers().alt;
+        let axis = self.split_effective_axis(alt);
+        if !(alt && self.split_hovered) {
+            self.split_pending = self.split_pending.flipped();
+        }
+        self.split(axis, window, cx);
+    }
+
     fn group_panes(&self, group: TabId) -> Vec<PaneId> {
         self.groups
             .iter()
@@ -878,6 +943,9 @@ impl Workspace {
                 last = current;
                 if pane.read(cx).target_is_local() {
                     view.layout_dirty = true;
+                }
+                if pane.read(cx).session_ended() && !view.exited_panes.contains(&pane_id) {
+                    view.exited_panes.push(pane_id);
                 }
                 cx.notify();
             }
@@ -1671,6 +1739,14 @@ fn shortcut_label(keystroke: &Keystroke) -> String {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Sessions whose shell exited close their panes. The window
+        // follows the panes, so the last exit removes the window.
+        if !self.exited_panes.is_empty() {
+            let panes = std::mem::take(&mut self.exited_panes);
+            for pane_id in panes {
+                self.close_pane(pane_id, window, cx);
+            }
+        }
         let accent = cx.global::<Theme>().accent;
         let blur = cx.global::<Theme>().blur && !self.high_contrast && !self.reduce_transparency;
         if self.blurred != blur {
@@ -1775,7 +1851,7 @@ impl Render for Workspace {
             )
             .capture_key_down(cx.listener(Self::key))
             .on_modifiers_changed(cx.listener(|view, _, _, cx| {
-                if view.reveal.hovered.is_some() {
+                if view.reveal.hovered.is_some() || view.split_hovered {
                     cx.notify();
                 }
             }))

@@ -117,6 +117,7 @@ impl Workspace {
         let pane = self.current().read(cx);
         let frame = pane.frame().filter(|frame| frame.error.is_none());
         let context = pane.context_label();
+        let git = pane.git_branch();
         let path = if frame.is_none() {
             pane.status()
         } else if self.status.enabled(Directory) && pane.target_is_local() {
@@ -139,6 +140,26 @@ impl Workspace {
             .text_size(px(12.))
             .font_features(FontFeatures(vec![("tnum".to_owned(), 1)].into()))
             .text_color(rgb(ink))
+            .when_some(git, |child, branch| {
+                let detached = branch.detached;
+                let label = if detached {
+                    format!("Detached HEAD {}", branch.name)
+                } else {
+                    format!("Git branch {}", branch.name)
+                };
+                let colour = if detached { 0x9a5b00 } else { ink };
+                child.child(
+                    div()
+                        .id("git-branch")
+                        .aria_label(label)
+                        .flex_none()
+                        .items_center()
+                        .gap(px(5.))
+                        .text_color(rgb(colour))
+                        .child(Icon::Branch.draw(13., colour))
+                        .child(branch.name),
+                )
+            })
             .child(
                 div()
                     .id("target-context")

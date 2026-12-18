@@ -1,6 +1,7 @@
 mod blur;
 pub mod core;
 pub mod fonts;
+mod git;
 pub mod launch;
 pub mod layout;
 pub mod links;

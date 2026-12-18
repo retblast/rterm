@@ -43,6 +43,16 @@ pub(super) enum Axis {
     Rows,
 }
 
+impl Axis {
+    /// The opposite axis.
+    pub(super) fn flipped(self) -> Self {
+        match self {
+            Axis::Columns => Axis::Rows,
+            Axis::Rows => Axis::Columns,
+        }
+    }
+}
+
 /// The direction used for keyboard focus movement.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum FocusDirection {

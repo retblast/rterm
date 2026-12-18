@@ -130,6 +130,7 @@
               libnotify
               fish
               zsh
+              nushell
               zig_0_16
               git
               fontconfig.bin
@@ -154,6 +155,7 @@
             grim
             fish
             zsh
+            nushell
             nodejs
             vim
             htop

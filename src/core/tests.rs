@@ -1439,6 +1439,27 @@ fn sourced_zsh_hook_publishes_command_results() {
 }
 
 #[test]
+fn nushell_publishes_command_results_out_of_the_box() {
+    // Nushell emits OSC 133 by default. No integration file is needed.
+    let mut command = Command::new("nu");
+    command.arg("-i");
+    let Ok(session) = Session::start(command, 80, 8) else {
+        return;
+    };
+    // `^false` runs the external false; `false` is a boolean in nu.
+    session.send(b"^false\r".to_vec());
+    let failed = wait(&session, |s| s.command.status == CommandStatus::Failure);
+    assert_eq!(failed.command.exit_code, Some(1));
+    let seq = failed.command.seq;
+    session.send(b"^echo nu-mark\r".to_vec());
+    wait(&session, |s| {
+        s.command.seq > seq && s.command.status == CommandStatus::Success
+    });
+    session.send(b"exit\r".to_vec());
+    wait(&session, |s| s.exited);
+}
+
+#[test]
 fn explicit_spawn_keeps_literal_arguments_and_environment() {
     let mut command = Command::new("/bin/sh");
     command
