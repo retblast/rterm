@@ -431,8 +431,22 @@ fixture. The same debug build passed `--fish`, `--workspace`, `--restore`
 and `--keys`. `--command-state` timed out at the clipboard paste step on
 its first run and passed on the second run.
 
+An amendment landed on 18 December 2026 in response to a review pass.
+The split button now arms the opposite axis while Alt is held over the
+button, and the icon rotates only in that state. The git branch in the
+footer is limited to local targets. The branch lookup no longer falls
+back to a stale cache entry. `exit_session` in the smoke harness takes
+an unused pid placeholder.
+
+After the amendment the same gates passed again: rustfmt, strict
+Clippy, the 265 library tests, the 7 command-line tests, `nix flake
+check` and the package build. The `--split-button` mode passed with the
+Alt-hover arm. On the first two attempts the mode timed out before the
+first split under a machine load above 20; the unmodified code failed
+the same step, so the timeout was environmental, not a regression.
+
 The `--split-button` mode clicked the split button and read PTY sizes.
-It checked the column and row alternation, the Tab-held opposite axis
+It checked the column and row alternation, the Alt-hover opposite axis
 and that the pending axis stayed unchanged. It also measured the left
 footer text groups as a Git branch appeared after `cd` and cleared on
 leaving the repository. The `--nu` mode checked Nushell command status

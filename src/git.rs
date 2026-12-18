@@ -100,11 +100,9 @@ impl Watcher {
     /// The filesystem is consulted at most once per [`CACHE`] per
     /// directory. Between checks the previous answer is returned.
     pub(crate) fn branch(&self, cwd: &Path) -> Option<Branch> {
-        let mut cache = match self.inner.try_borrow_mut() {
-            Ok(cache) => cache,
-            // Another reader holds the cache. Report the last answer.
-            Err(_) => return self.inner.try_borrow().ok()?.branch.clone(),
-        };
+        // The watcher is only called from the footer render path and
+        // never from inside a borrow.
+        let mut cache = self.inner.borrow_mut();
         let stale = cache.directory.as_deref() != Some(cwd)
             || cache.checked.is_none_or(|t| t.elapsed() >= CACHE);
         if stale {

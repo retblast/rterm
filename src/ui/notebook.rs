@@ -598,7 +598,7 @@ impl Workspace {
                 );
             }
         }
-        let effective = self.split_effective_axis();
+        let effective = self.split_effective_axis(window.modifiers().alt);
         self.note_split_axis(effective);
         let label = if effective == Axis::Columns {
             "Split vertically"
@@ -634,7 +634,14 @@ impl Workspace {
                     self.button(Command::SplitToggle, label, icon, cx)
                         .size(px(30.))
                         .flex_none()
-                        .mb(px(5.)),
+                        .mb(px(5.))
+                        .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
+                        .on_hover(cx.listener(|view, hover, _, cx| {
+                            if view.split_hovered != *hover {
+                                view.split_hovered = *hover;
+                                cx.notify();
+                            }
+                        })),
                 ),
             )
             .child(

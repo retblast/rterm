@@ -312,8 +312,9 @@ peer. Ctrl+Shift+Arrow moves focus in the visible direction.
 Each split command creates a branch at the focused pane. Columns and
 rows can be nested in the same group. The split button in the header
 alternates between a column split and a row split on each click. Hold
-Tab while clicking it to split on the opposite axis. The pending axis
-does not change, and the icon rotates to the axis in effect.
+Alt while the pointer hovers over it to preview the opposite axis: the
+icon rotates and a click splits on that axis. The pending axis does not
+change.
 The menu's `Join panes` action
 detaches the nearest branch into a separate tab group without closing a
 session. Drag a divider to resize its branch. rterm keeps both panes

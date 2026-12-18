@@ -512,7 +512,7 @@ def workspace_session(home, _pid, pointer):
 
 
 def split_button_session(home, _pid, pointer):
-    """Check the split button toggle, Tab arm and git branch footer."""
+    """Check the split button toggle, Alt arm and git branch footer."""
 
     def shells(count):
         path = home / "pids"
@@ -605,13 +605,16 @@ def split_button_session(home, _pid, pointer):
     down = size("size-down")
     assert down[1] == right[1] and down[0] < right[0] * 0.75, (right, down)
 
-    # Holding Tab while clicking arms the opposite axis and leaves the
-    # pending axis alone. The next plain click splits horizontally.
-    with sp.Popen(["wtype", "-s", "350", "-P", "Tab", "-s", "1600", "-p", "Tab"]):
-        time.sleep(0.6)
+    # Hovering the button with Alt held arms the opposite axis and
+    # leaves the pending axis alone. The next plain click splits
+    # horizontally. Alt stays held through the click, then releases
+    # before any text is typed.
+    with sp.Popen(["wtype", "-s", "350", "-M", "alt", "-s", "1100", "-m", "alt"]):
+        time.sleep(0.5)
         click_split()
-        shells(4)
-        armed = size("size-armed")
+        time.sleep(1.0)
+    shells(4)
+    armed = size("size-armed")
     assert armed[1] == down[1] and armed[0] < down[0] * 0.75, (down, armed)
     time.sleep(0.9)
 
@@ -620,7 +623,7 @@ def split_button_session(home, _pid, pointer):
     toggled = size("size-toggled")
     assert toggled[0] == armed[0] and toggled[1] < armed[1] * 0.75, (armed, toggled)
 
-    print("Split button toggle, Tab arm and git footer passed")
+    print("Split button toggle, Alt arm and git footer passed")
 
 
 def launch_error_session(home, pid, _pointer):
@@ -1466,7 +1469,7 @@ def hypr_phase(root, rules, executable, label, focus_return=False):
         shutil.rmtree(run_dir, ignore_errors=True)
 
 
-def exit_session(home, executable, _pointer):
+def exit_session(home, _pid, _pointer):
     """Marker for the exit check. The work happens in the harness."""
     raise AssertionError("exit_session runs inside the fixture")
 
@@ -2986,7 +2989,7 @@ if __name__ == "__main__":
     modes.add_argument(
         "--split-button",
         action="store_true",
-        help="check the split button toggle, Tab arm and git footer",
+        help="check the split button toggle, Alt arm and git footer",
     )
     modes.add_argument(
         "--transfer", action="store_true", help="check live group transfer between windows"

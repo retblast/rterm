@@ -154,8 +154,9 @@ pub struct Workspace {
     /// The axis the split button uses on the next click. Flips between
     /// the two axes on every click.
     split_pending: Axis,
-    /// True while the user holds Tab. Arms the opposite split axis.
-    split_tab_held: bool,
+    /// True while the pointer hovers the split button. Holding Alt on
+    /// hover arms the opposite axis, the same way the tab reveal works.
+    split_hovered: bool,
     /// Increments every time the visible split direction changes, so the
     /// icon animation replays.
     split_icon_nonce: u64,
@@ -350,7 +351,7 @@ fn workspace_with_settings_and_start(
         error_to: 0.,
         error_since: None,
         split_pending: Axis::Columns,
-        split_tab_held: false,
+        split_hovered: false,
         split_icon_nonce: 0,
         split_icon_from: 0.,
         split_icon_to: 0.,
@@ -674,10 +675,11 @@ impl Workspace {
 
     /// The axis the split button uses right now.
     ///
-    /// A plain click uses the pending axis. Holding Tab arms the other
-    /// axis, so the button shows and splits the flipped orientation.
-    fn split_effective_axis(&self) -> Axis {
-        match self.split_tab_held {
+    /// A plain click uses the pending axis. Alt held while the pointer
+    /// hovers the button arms the other axis, so the button shows and
+    /// splits the flipped orientation without changing the pending axis.
+    fn split_effective_axis(&self, alt: bool) -> Axis {
+        match alt && self.split_hovered {
             true => self.split_pending.flipped(),
             false => self.split_pending,
         }
@@ -702,12 +704,14 @@ impl Workspace {
 
     /// Clicking the split button toggles the split axis.
     ///
-    /// While Tab is held the button splits the armed axis instead and
-    /// the pending axis stays put. Otherwise the pending axis flips, so
-    /// repeated clicks alternate between right and down.
+    /// Alt held while the pointer hovers the button splits the armed
+    /// axis instead and the pending axis stays put. Otherwise the
+    /// pending axis flips, so repeated clicks alternate between right
+    /// and down.
     fn split_toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let axis = self.split_effective_axis();
-        if !self.split_tab_held {
+        let alt = window.modifiers().alt;
+        let axis = self.split_effective_axis(alt);
+        if !(alt && self.split_hovered) {
             self.split_pending = self.split_pending.flipped();
         }
         self.split(axis, window, cx);
@@ -1845,21 +1849,9 @@ impl Render for Workspace {
                         layer.bg(error_wash(self.error_wash))
                     }),
             )
-            .capture_key_down(cx.listener(|view, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "tab" && !view.split_tab_held {
-                    view.split_tab_held = true;
-                    cx.notify();
-                }
-            }))
-            .capture_key_up(cx.listener(|view, event: &KeyUpEvent, _, cx| {
-                if event.keystroke.key == "tab" && view.split_tab_held {
-                    view.split_tab_held = false;
-                    cx.notify();
-                }
-            }))
             .capture_key_down(cx.listener(Self::key))
             .on_modifiers_changed(cx.listener(|view, _, _, cx| {
-                if view.reveal.hovered.is_some() {
+                if view.reveal.hovered.is_some() || view.split_hovered {
                     cx.notify();
                 }
             }))

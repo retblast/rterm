@@ -427,6 +427,11 @@ impl Pane {
     /// directory of the session, when the session is inside one. The
     /// result is cached and refreshed at a low rate.
     pub(crate) fn git_branch(&self) -> Option<crate::git::Branch> {
+        if !self.target_is_local() {
+            // The cwd comes from the far side of a container or SSH
+            // hop. The local filesystem cannot answer for it.
+            return None;
+        }
         self.git.branch(&self.cwd())
     }
 
