@@ -2,6 +2,7 @@
 mod controls;
 pub mod notebook;
 mod popup;
+mod prefs;
 mod projection;
 mod status;
 mod tree;
@@ -26,7 +27,7 @@ use crate::{
     pane::{Pane, PanePreferences},
     settings::{
         KeyBindingAction, KeyBindings, PaletteChoice, Settings, SettingsChange, SettingsHandle,
-        SettingsUpdate, keystrokes_match,
+        keystrokes_match,
     },
     theme::Theme,
 };
@@ -122,6 +123,7 @@ pub struct Workspace {
     reveal: notebook::Reveal,
     popup: Option<Popup>,
     popup_focus: FocusHandle,
+    panel_motion: popup::PanelMotion,
     toolbar: FocusHandle,
     choice: usize,
     scroll: ScrollHandle,
@@ -322,6 +324,7 @@ fn workspace_with_settings_and_start(
         reveal: notebook::Reveal::default(),
         popup: None,
         popup_focus: cx.focus_handle(),
+        panel_motion: popup::PanelMotion::default(),
         toolbar: cx.focus_handle(),
         choice: 0,
         scroll: ScrollHandle::new(),
@@ -786,30 +789,6 @@ impl Workspace {
         .detach();
     }
 
-    /// Sends one settings change to the settings worker.
-    ///
-    /// The worker writes the file and publishes the new values. The
-    /// window applies them when the change arrives. A failed write
-    /// keeps the last good values.
-    fn update_setting(&mut self, update: SettingsUpdate, cx: &mut Context<Self>) {
-        let Some(handle) = self.settings_handle.clone() else {
-            self.settings_error = Some("The settings service is unavailable.".into());
-            cx.notify();
-            return;
-        };
-        cx.spawn(async move |view, cx| {
-            let result = handle.update(update).await;
-            let _ = view.update(cx, |view, cx| {
-                match result {
-                    Ok(settings) => view.apply_settings(settings, cx),
-                    Err(error) => view.settings_error = Some(error.to_string()),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
     /// Builds the session options for a new pane.
     ///
     /// A launch profile may name its own palette. The profile wins
@@ -840,6 +819,12 @@ impl Workspace {
     fn focus_grid(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.remember_pane();
         self.current().focus_handle(cx).focus(window, cx);
+    }
+
+    /// Applies a font zoom step to the focused pane. Used by the
+    /// preferences window, which lives in its own window.
+    pub(crate) fn zoom_pane(&mut self, delta: i32, cx: &mut Context<Self>) {
+        self.current().update(cx, |pane, cx| pane.zoom(delta, cx));
     }
 
     /// Focus the pane that owns the session. The tab switches when the
@@ -1759,6 +1744,17 @@ impl Render for Workspace {
         }
         self.persist_layout(window, cx);
         self.refresh_tree_layout(window);
+        // The panel owns its own frame schedule while it animates: the
+        // emerge/retract runs on the popup motion, and the frame that lands
+        // on the final value tears the popup down when it is leaving.
+        let panel_now = Instant::now();
+        let panel_progress = self.panel_motion.progress(panel_now, self.motion.reduced);
+        if panel_progress != self.panel_motion.target() {
+            window.request_animation_frame();
+        } else if self.panel_motion.closing() && self.popup.is_some() && panel_progress == 0.0 {
+            self.popup = None;
+            self.focus_grid(window, cx);
+        }
         let width = f32::from(window.viewport_size().width);
         let footer = self.footer(width, cx);
         self.motion.tick(window);
@@ -1865,7 +1861,7 @@ impl Render for Workspace {
             .child(self.sheet(window, cx))
             .child(footer)
             .when_some(self.popup, |root, popup| {
-                root.child(self.panel(popup, window, cx))
+                root.child(self.panel(popup, panel_progress, window, cx))
             })
     }
 }
