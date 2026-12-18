@@ -463,6 +463,13 @@ impl Pane {
     pub fn exited(&self) -> bool {
         self.error.is_some() || self.snapshot.as_ref().is_some_and(|s| s.exited)
     }
+    /// True only when a started shell session ended on its own.
+    ///
+    /// A launch error keeps its pane open so the footer can show the
+    /// reason. Only an ended session closes its pane.
+    pub fn session_ended(&self) -> bool {
+        self.snapshot.as_ref().is_some_and(|s| s.exited)
+    }
     pub fn busy(&self) -> bool {
         self.snapshot.as_ref().is_some_and(|s| s.busy && !s.exited)
     }

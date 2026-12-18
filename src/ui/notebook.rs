@@ -7,7 +7,7 @@ use super::{
     tree::{PaneId, TabId},
 };
 use gpui_kit::{prelude::*, *};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 pub(super) const GUTTER: f32 = 5.;
 pub(super) const HEADER: f32 = 40.;
@@ -598,27 +598,43 @@ impl Workspace {
                 );
             }
         }
-        let axis = self.current_branch_axis().unwrap_or(Axis::Columns);
+        let effective = self.split_effective_axis();
+        self.note_split_axis(effective);
+        let label = if effective == Axis::Columns {
+            "Split vertically"
+        } else {
+            "Split horizontally"
+        };
+        let angle_from = self.split_icon_from;
+        let angle_to = self.split_icon_to;
+        let icon = svg()
+            .data(Icon::Columns.bytes())
+            .size(px(16.))
+            .flex_none()
+            .text_color(rgb(0x344351));
+        let icon = if self.motion.reduced {
+            icon.with_transformation(Transformation::rotate(radians(angle_to)))
+                .into_any_element()
+        } else {
+            icon.with_animation(
+                ("split-toggle-icon", self.split_icon_nonce),
+                Animation::new(Duration::from_millis(160)).with_easing(ease_out_quint()),
+                move |icon, t| {
+                    let angle = angle_from + (angle_to - angle_from) * t;
+                    icon.with_transformation(Transformation::rotate(radians(angle)))
+                },
+            )
+            .into_any_element()
+        };
         strip
             .child(div().flex_1().min_w_0())
             .child(
                 self.project(
-                    Command::Split(axis),
-                    self.tool(
-                        Command::Split(axis),
-                        if axis == Axis::Rows {
-                            "Split horizontally"
-                        } else {
-                            "Split vertically"
-                        },
-                        if axis == Axis::Rows {
-                            Icon::Rows
-                        } else {
-                            Icon::Columns
-                        },
-                        cx,
-                    )
-                    .mb(px(5.)),
+                    Command::SplitToggle,
+                    self.button(Command::SplitToggle, label, icon, cx)
+                        .size(px(30.))
+                        .flex_none()
+                        .mb(px(5.)),
                 ),
             )
             .child(
