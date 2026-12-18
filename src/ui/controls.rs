@@ -55,7 +55,7 @@ icons! {
     Columns => "split", Rows => "rows-2", Search => "search", Preferences => "prefs",
     Branch => "branch",
     Left => "left", Right => "right", Copy => "copy", Paste => "clipboard",
-    Minus => "minus", Check => "check", Contrast => "contrast", Motion => "move-horizontal",
+    Check => "check",
     Bell => "bell"
 }
 
