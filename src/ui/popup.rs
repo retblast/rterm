@@ -530,8 +530,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         use Command::*;
-        // While the panel is on its way out it stops taking input.
-        if self.panel_motion.closing() {
+        // While the panel is on its way out it stops taking input. A fresh
+        // show request still lands: it reverses the retract into an emerge.
+        if self.panel_motion.closing() && !matches!(command, Command::Show(_)) {
             return;
         }
         let popup = self.popup;
