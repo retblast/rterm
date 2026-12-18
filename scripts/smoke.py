@@ -511,6 +511,142 @@ def workspace_session(home, _pid, pointer):
     print("Nested split focus, zoom, busy close and group close passed")
 
 
+def split_button_session(home, _pid, pointer):
+    """Check the split button toggle, Tab arm and git branch footer."""
+
+    def shells(count):
+        path = home / "pids"
+        return wait_for(
+            lambda: (
+                [int(pid) for pid in path.read_text().splitlines()]
+                if path.exists() and len(path.read_text().splitlines()) >= count
+                else None
+            ),
+            f"{count} shell sessions",
+        )
+
+    def size(name):
+        marker = home / name
+        marker.unlink(missing_ok=True)
+        enter(f'stty size > "$HOME/{name}"')
+        wait_for(lambda: marker.exists() and marker.stat().st_size, f"size {name}")
+        rows, columns = map(int, marker.read_text().split())
+        return rows, columns
+
+    def click_split():
+        # The split button is the 30 px control between the flexible
+        # tab area and the 5 px gap before the menu button.
+        pointer.move(1305, 20)
+        pointer.button(True)
+        pointer.button(False)
+        time.sleep(0.45)
+
+    def clusters():
+        # Dark text groups in the left part of the status strip.
+        x0, y, width = 6, 928 - STATUS // 2 - 9, 520
+        strip = run("grim", "-g", f"{x0},{y} {width}x18", "-t", "ppm", "-")
+        data = strip.split(b"\n", 3)[3]
+        spans = []
+        start = None
+        blank = 0
+        for x in range(width):
+            ink = sum(data[(row * width + x) * 3] < 150 for row in range(18)) >= 2
+            if ink:
+                if start is None:
+                    start = x
+                blank = 0
+            elif start is not None:
+                blank += 1
+                if blank >= 8:
+                    spans.append((x0 + start, x0 + x - blank + 1))
+                    start = None
+                    blank = 0
+        if start is not None:
+            spans.append((x0 + start, x0 + width))
+        return spans
+
+    def first_width():
+        spans = clusters()
+        return spans[0][1] - spans[0][0] if spans else 0
+
+    time.sleep(0.8)
+    pointer.move(130, 160)
+    pointer.button(True)
+    pointer.button(False)
+    wait_for(lambda: first_width() > 0, "footer text")
+    time.sleep(0.3)
+    plain = clusters()
+    # Outside a repository the context label is the first text group.
+    assert 0 < first_width() < 60, plain
+
+    repo = home / "work" / "repo"
+    (repo / ".git").mkdir(parents=True)
+    (repo / ".git" / "HEAD").write_text("ref: refs/heads/feature/ux-check\n")
+    enter('cd "$HOME/work/repo"')
+    wait_for(lambda: first_width() > 70, "git branch in the footer")
+    branch = clusters()
+    assert branch[0][0] == plain[0][0], (branch, plain)
+    assert branch[1][0] - branch[0][1] >= 14, branch
+
+    enter('cd "$HOME/work"')
+    wait_for(lambda: clusters()[:1] == plain[:1], "git branch cleared")
+
+    # A plain click alternates the axis. Each focused pane sees the
+    # expected dimension shrink.
+    shells(1)
+    base = size("size-base")
+    click_split()
+    shells(2)
+    right = size("size-right")
+    assert right[0] == base[0] and right[1] < base[1] * 0.75, (base, right)
+
+    click_split()
+    shells(3)
+    down = size("size-down")
+    assert down[1] == right[1] and down[0] < right[0] * 0.75, (right, down)
+
+    # Holding Tab while clicking arms the opposite axis and leaves the
+    # pending axis alone. The next plain click splits horizontally.
+    with sp.Popen(["wtype", "-s", "350", "-P", "Tab", "-s", "1600", "-p", "Tab"]):
+        time.sleep(0.6)
+        click_split()
+        shells(4)
+        armed = size("size-armed")
+    assert armed[1] == down[1] and armed[0] < down[0] * 0.75, (down, armed)
+    time.sleep(0.9)
+
+    click_split()
+    shells(5)
+    toggled = size("size-toggled")
+    assert toggled[0] == armed[0] and toggled[1] < armed[1] * 0.75, (armed, toggled)
+
+    print("Split button toggle, Tab arm and git footer passed")
+
+
+def launch_error_session(home, pid, _pointer):
+    """Check that a launch error keeps its pane and window open."""
+    time.sleep(1.5)
+    assert Path(f"/proc/{pid}").exists(), "The client exited after a launch error"
+
+    def find(nodes):
+        for node in nodes:
+            if node.get("type") == "con" and node.get("pid") == pid:
+                return True
+            if find(node.get("nodes", [])):
+                return True
+        return False
+
+    assert find(sway("-t", "get_tree").get("nodes", [])), "The window closed"
+    # The footer shows the start error instead of a directory.
+    y = 928 - STATUS // 2 - 9
+    strip = run("grim", "-g", f"6,{y} 600x18", "-t", "ppm", "-")
+    data = strip.split(b"\n", 3)[3]
+    ink = sum(1 for i in range(0, len(data), 3) if data[i] < 150)
+    assert ink > 100, f"Missing launch error text ({ink} ink pixels)"
+    capture("launch-error")
+    print("Launch error kept the pane and window open")
+
+
 def transfer_session(home, _pid, pointer):
     """Move live groups between windows without replacing their sessions."""
 
@@ -1328,6 +1464,11 @@ def hypr_phase(root, rules, executable, label, focus_return=False):
             server.wait(timeout=5)
         log.close()
         shutil.rmtree(run_dir, ignore_errors=True)
+
+
+def exit_session(home, executable, _pointer):
+    """Marker for the exit check. The work happens in the harness."""
+    raise AssertionError("exit_session runs inside the fixture")
 
 
 def hypr_session(_home, executable, _pointer):
@@ -2516,7 +2657,56 @@ def fish_session(home, pointer):
     capture("fish")
 
 
-def session(home, command, fish, ime, check=accept):
+def nu_session(home, pointer):
+    """Check Nushell as the interactive shell with only the banner disabled."""
+    # Nushell's `>` is not a stdout redirect. The `o>` operator writes
+    # a pipeline result to a file.
+    time.sleep(0.8)
+    pointer.move(130, 160)
+    pointer.button(True)
+    pointer.button(False)
+    enter("pwd o> ../nucwd")
+    cwd = home / "nucwd"
+    wait_for(lambda: cwd.exists() and cwd.stat().st_size, "nu working directory")
+    assert cwd.read_text().strip() == str(home / "work")
+    key(
+        "-d",
+        "20",
+        "echo fih",
+        "-k",
+        "Left",
+        "s",
+        "-k",
+        "End",
+        " o> ../nu-result",
+        "-k",
+        "Return",
+    )
+    result = home / "nu-result"
+    wait_for(lambda: result.exists() and result.stat().st_size, "nu cursor editing")
+    assert result.read_text().strip() == "fish"
+    (home / "work" / "completion-target").write_text("completed\n")
+    key(
+        "-d",
+        "20",
+        "cat completion-tar",
+        "-k",
+        "Tab",
+        "-s",
+        "350",
+        " o> ../nu-tab",
+        "-k",
+        "Return",
+    )
+    completed = home / "nu-tab"
+    wait_for(
+        lambda: completed.exists() and completed.stat().st_size, "nu Tab completion"
+    )
+    assert completed.read_text() == "completed\n"
+    capture("nu")
+
+
+def session(home, command, fish, ime, check=accept, nu=False):
     runtime = home / "run"
     runtime.mkdir(mode=0o700)
     (home / "work").mkdir()
@@ -2531,6 +2721,14 @@ def session(home, command, fish, ime, check=accept):
         if not shell:
             raise RuntimeError("No fish executable")
         wrapper.write_text(f"#!{bash}\nexec {shell} --no-config --interactive\n")
+    if nu:
+        shell = shutil.which("nu")
+        if not shell:
+            raise RuntimeError("No nu executable")
+        nurc = home / ".config" / "nushell"
+        nurc.mkdir(parents=True)
+        (nurc / "config.nu").write_text("$env.config.show_banner = false\n")
+        wrapper.write_text(f"#!{bash}\nexec {shell} --interactive\n")
     wrapper.chmod(0o700)
     keep = (
         "PATH",
@@ -2596,6 +2794,19 @@ args = ["", "-x", "two words"]
 [profiles.check.env]
 PROFILE_VALUE = "profile value"
 """)
+    if check is launch_error_session:
+        broken = home / "broken-program"
+        broken.write_text("#!/nonexistent/interpreter\necho should not run\n")
+        broken.chmod(0o700)
+        config = home / ".config" / "rterm" / "config.toml"
+        config.parent.mkdir(parents=True)
+        config.write_text(
+            f"""version = 1
+default_profile = "broken"
+[profiles.broken]
+program = {json.dumps(str(broken))}
+"""
+        )
     if check is restore_session:
         config = home / ".config" / "rterm" / "config.toml"
         config.parent.mkdir(parents=True)
@@ -2670,7 +2881,7 @@ echo focus
                     # The quick terminal action stands alone. It has
                     # no directory and no other launch option.
                     arguments.append("--toggle")
-                elif check is not restore_session:
+                elif check not in (restore_session, exit_session):
                     arguments.append(home / "work")
                 try:
                     if check is hypr_session:
@@ -2678,6 +2889,36 @@ echo focus
                         # outer fixture stays empty, so the output of the
                         # nested compositor keeps the size of the fixture.
                         check(home, Path(arguments[0]), None)
+                        return
+                    if check is exit_session:
+                        # The pane closes itself when the shell exits. The
+                        # last pane closes the window, so the whole client
+                        # exits without input.
+                        with (output / "client.log").open("wb") as log:
+                            client = sp.Popen(
+                                [
+                                    *arguments,
+                                    "--no-restore",
+                                    "-e",
+                                    "sh",
+                                    "-c",
+                                    "sleep 2; exit 7",
+                                ],
+                                cwd=home / "work",
+                                env={**os.environ, "NO_COLOR": "1"},
+                                stdout=log,
+                                stderr=log,
+                            )
+                            try:
+                                rc = client.wait(timeout=20)
+                            except sp.TimeoutExpired:
+                                client.kill()
+                                client.wait()
+                                raise RuntimeError(
+                                    "The client did not exit after the shell exited"
+                                )
+                        assert rc == 0, (rc, (output / "client.log").read_text(errors="replace"))
+                        print("Shell exit closed the pane and the window")
                         return
                     with (output / "client.log").open("wb") as log:
                         client = sp.Popen(
@@ -2709,6 +2950,8 @@ echo focus
                                 ime_session(home, pointer)
                             elif fish:
                                 fish_session(home, pointer)
+                            elif nu:
+                                nu_session(home, pointer)
                             else:
                                 check(home, pid, pointer)
                         finally:
@@ -2739,6 +2982,11 @@ if __name__ == "__main__":
     )
     modes.add_argument(
         "--workspace", action="store_true", help="check text-only split and focus behavior"
+    )
+    modes.add_argument(
+        "--split-button",
+        action="store_true",
+        help="check the split button toggle, Tab arm and git footer",
     )
     modes.add_argument(
         "--transfer", action="store_true", help="check live group transfer between windows"
@@ -2778,6 +3026,17 @@ if __name__ == "__main__":
     modes.add_argument(
         "--fish", action="store_true", help="test fish with no startup files"
     )
+    modes.add_argument(
+        "--nu", action="store_true", help="test nushell with the default config"
+    )
+    modes.add_argument(
+        "--exit", action="store_true", help="check that a shell exit closes the pane and the window"
+    )
+    modes.add_argument(
+        "--launch-error",
+        action="store_true",
+        help="check that a launch error keeps the pane and window open",
+    )
     parser.add_argument("output", type=Path, help="new directory for test captures")
     parser.add_argument(
         "command", nargs=argparse.REMAINDER, help="client command before directory"
@@ -2808,12 +3067,18 @@ if __name__ == "__main__":
         check = target_session
     elif args.workspace:
         check = workspace_session
+    elif args.split_button:
+        check = split_button_session
     elif args.transfer:
         check = transfer_session
     elif args.restore:
         check = restore_session
     elif args.quick:
         check = quick_session
+    elif args.exit:
+        check = exit_session
+    elif args.launch_error:
+        check = launch_error_session
     elif args.hypr:
         check = hypr_session
     elif args.command_state:
@@ -2897,6 +3162,7 @@ ligatureprobe() {
                     args.fish,
                     args.ime,
                     check,
+                    args.nu,
                 )
         check_ligature_runs()
         raise SystemExit(0)
@@ -2907,4 +3173,5 @@ ligatureprobe() {
             args.fish,
             args.ime,
             check,
+            args.nu,
         )

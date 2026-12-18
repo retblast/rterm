@@ -418,6 +418,30 @@ height of 910 pixels.
 The runs use a disposable compositor. They do not cover a live desktop, a
 panel of the user or a scale factor above one.
 
+## Git status, Nushell and exit close gate
+
+The gate of 17 December 2026 passed rustfmt, strict Clippy with denied
+warnings, the 265 library tests and the 7 command-line tests. `nix flake
+check` passed the formatting check and the package build. The command
+`nix build .# --no-link` produced the package.
+
+The native modes `--split-button`, `--nu`, `--exit` and `--launch-error`
+passed against the debug build and the packaged binary in the private
+fixture. The same debug build passed `--fish`, `--workspace`, `--restore`
+and `--keys`. `--command-state` timed out at the clipboard paste step on
+its first run and passed on the second run.
+
+The `--split-button` mode clicked the split button and read PTY sizes.
+It checked the column and row alternation, the Tab-held opposite axis
+and that the pending axis stayed unchanged. It also measured the left
+footer text groups as a Git branch appeared after `cd` and cleared on
+leaving the repository. The `--nu` mode checked Nushell command status
+in the library test and cursor editing and Tab completion in the smoke
+fixture, with no startup file except the banner setting. The `--exit`
+mode checked that a shell exit closed the pane and the window. The
+`--launch-error` mode checked that a failed program exec kept the pane
+and window open with the error text visible.
+
 ## Screenshots
 
 | State | Native evidence |

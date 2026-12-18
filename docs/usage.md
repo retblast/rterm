@@ -184,6 +184,13 @@ excludes the renderer and other tabs. Linux reports approximate RSS
 through `/proc/PID/status`. The PTY thread samples it every two seconds
 and after input. Unavailable values stay hidden.
 
+Inside a Git work tree the strip starts with a branch icon and the
+current branch. The branch comes from the nearest `.git` directory,
+including the `.git` pointer file of a linked work tree. A detached
+`HEAD` shows its short hash in amber. rterm reads `HEAD` itself and
+refreshes the answer at most every two seconds. It does not run `git`,
+so the label shows no dirty state and no ahead or behind counts.
+
 New shells receive `TERM=xterm-256color` and `COLORTERM=truecolor`.
 rterm clears the launcher's `NO_COLOR` for interactive sessions. Set
 it in your shell startup file if you prefer monochrome output.
@@ -200,6 +207,9 @@ that same command. Screen output, colours and process names never
 create a result by themselves.
 
 Standard shell integrations that already emit OSC 133 also work.
+Nushell emits these markers from its default configuration
+(`$env.config.shell_integration.osc133`), so it needs no integration
+file.
 The Nix package sets `RTERM_SHELL_INTEGRATION_DIR` for its child shells.
 To opt in, source the file for your shell from that directory. For a
 development build, use the checkout's `scripts/shell-integration` directory.
@@ -300,7 +310,11 @@ last focused pane in each group. Ctrl+Shift+J selects the nearest split
 peer. Ctrl+Shift+Arrow moves focus in the visible direction.
 
 Each split command creates a branch at the focused pane. Columns and
-rows can be nested in the same group. The menu's `Join panes` action
+rows can be nested in the same group. The split button in the header
+alternates between a column split and a row split on each click. Hold
+Tab while clicking it to split on the opposite axis. The pending axis
+does not change, and the icon rotates to the axis in effect.
+The menu's `Join panes` action
 detaches the nearest branch into a separate tab group without closing a
 session. Drag a divider to resize its branch. rterm keeps both panes
 at or above the practical minimum size when the window has enough room.
@@ -322,8 +336,9 @@ replacement shell.
 
 The terminal asks for confirmation if it sees another foreground process
 group. This check cannot identify every shell builtin or background job.
-When a shell exits, the final screen and history remain available until
-you close the tab.
+When a shell process exits, including after Ctrl+D or `exit`, its pane
+closes automatically. The window closes when its last pane exits. A
+launch error keeps its pane open so the footer can show the error.
 
 ## Search and export
 
@@ -433,6 +448,10 @@ nix develop .#smoke -c python3 -u scripts/smoke.py --keys /tmp/rterm-keys-test e
 nix develop .#smoke -c python3 -u scripts/smoke.py --ime /tmp/rterm-ime-test env -u LD_LIBRARY_PATH nix run .# --
 nix develop .#smoke -c python3 -u scripts/smoke.py --targets /tmp/rterm-targets-test env -u LD_LIBRARY_PATH nix run .# --
 nix develop .#smoke -c python3 -u scripts/smoke.py --workspace /tmp/rterm-workspace-test env -u LD_LIBRARY_PATH nix run .# --
+nix develop .#smoke -c python3 -u scripts/smoke.py --split-button /tmp/rterm-split-button-test env -u LD_LIBRARY_PATH nix run .# --
+nix develop .#smoke -c python3 -u scripts/smoke.py --nu /tmp/rterm-nu-test env -u LD_LIBRARY_PATH nix run .# --
+nix develop .#smoke -c python3 -u scripts/smoke.py --exit /tmp/rterm-exit-test env -u LD_LIBRARY_PATH nix run .# --
+nix develop .#smoke -c python3 -u scripts/smoke.py --launch-error /tmp/rterm-launch-error-test env -u LD_LIBRARY_PATH nix run .# --
 nix develop .#smoke -c python3 -u scripts/smoke.py --quick /tmp/rterm-quick-test env -u LD_LIBRARY_PATH nix run .# --
 ```
 
@@ -441,7 +460,14 @@ selection and new-tab target inheritance through text markers. It does not
 inspect screenshots. The `--workspace` mode also uses text markers. It checks
 nested split focus, directional movement, reversible pane zoom, tab focus
 restoration and busy close confirmation without taking screenshots. The
-`--quick` mode starts the client with `--toggle` and sends two more
+`--split-button` mode clicks the split button and reads PTY sizes. It checks
+the axis alternation, the Tab arm and the Git branch label in the status
+strip. The `--nu` mode checks that Nushell runs as the interactive shell
+and keeps Tab completion and cursor editing. The `--exit` mode starts a
+short shell command and checks that its exit closes the pane and the window.
+The `--launch-error` mode uses a profile whose program has a missing
+interpreter and checks that the window stays open with the error text.
+The `--quick` mode starts the client with `--toggle` and sends two more
 requests. It checks that the window hides and shows again, that the owner
 process and its shell stay alive across the hide, that the session is
 the same one after the show, that the shell gets no resize signal while
