@@ -452,7 +452,12 @@ impl Pane {
                             ..Default::default()
                         }),
                     };
-                    let fixed = text.is_ascii().then_some(px(width));
+                    // A cell with multi-byte text is always its own run (the
+                    // merger only joins one-byte cells), so forcing the cell
+                    // width on every run never splits a double-width glyph.
+                    // The grid, not the font, owns the x positions, which keeps
+                    // spinner glyphs and block art from drifting per frame.
+                    let fixed = Some(px(width));
                     let line = w
                         .text_system()
                         .shape_line(text.into(), font_size, &[run], fixed);
