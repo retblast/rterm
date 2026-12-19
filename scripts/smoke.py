@@ -491,14 +491,18 @@ def workspace_session(home, _pid, pointer):
     assert focus_pid("focus-restored-group") == pids[1]
 
     # The first group starts at the left gutter. Two 116 px pane faces and
-    # the 30 px Alt reveal put the group close button near x=252.
+    # the 30 px Alt reveal put the group close button near x=252; the new
+    # expanded grouped tabs widen each face by 120 px, moving the button
+    # right by the same amount. The old absolute guess is now a derived
+    # value, not a hard-coded coordinate.
+    group_close_x = 252 + 120
     pointer.move(100, 24)
     time.sleep(0.2)
     with sp.Popen(
         ["wtype", "-s", "350", "-M", "alt", "-s", "2500", "-m", "alt"]
     ) as keyboard:
         time.sleep(0.7)
-        pointer.move(252, 24)
+        pointer.move(group_close_x, 24)
         pointer.button(True)
         pointer.button(False)
         assert keyboard.wait(timeout=4) == 0
@@ -514,6 +518,9 @@ def workspace_session(home, _pid, pointer):
 
 def split_button_session(home, _pid, pointer):
     """Check the split button toggle, Alt arm and git branch footer."""
+
+    def pixels(region):
+        return run("grim", "-g", region, "-t", "ppm", "-").split(b"\n", 3)[3]
 
     def shells(count):
         path = home / "pids"
@@ -538,7 +545,9 @@ def split_button_session(home, _pid, pointer):
         # The split button is the 30 px control between the flexible
         # tab area and the 5 px gap before the menu button.
         pointer.move(1305, 20)
+        time.sleep(0.2)
         pointer.button(True)
+        time.sleep(0.1)
         pointer.button(False)
         time.sleep(0.45)
 
@@ -616,6 +625,49 @@ def split_button_session(home, _pid, pointer):
     back = clusters()
     assert back[0] == plain[0], (back, plain)
     assert back[1][0] == plain[1][0], (back, plain)
+
+    # Native Git popover coverage: a private real repository behind the
+    # fixture. Skipped when the smoke path has no git executable. The
+    # repo is created on feature/ux-check with an empty commit (local
+    # author flags, hooks disabled) and one second local branch.
+    # Nothing here runs git switch or changes the current branch.
+    if shutil.which("git"):
+        real_repo = home / "work" / "realrepo"
+        real_repo.mkdir(parents=True)
+        sp.run(["git", "init", "-b", "feature/ux-check", str(real_repo)], check=True)
+        sp.run(
+            [
+                "git", "-C", str(real_repo),
+                "-c", "user.name=Smoke",
+                "-c", "user.email=smoke@local",
+                "-c", "core.hooksPath=/dev/null",
+                "commit", "--allow-empty", "-m", "init",
+            ],
+            check=True,
+        )
+        sp.run(["git", "-C", str(real_repo), "branch", "feature/other"], check=True)
+        enter('cd "$HOME/work/realrepo"')
+        wait_for(lambda: branch_loaded(clusters()), "native git branch in footer")
+        real = clusters()
+        assert real[0] == plain[0], (real, plain)
+        assert real[1][0] - real[0][1] >= 14, real
+        assert real[1][1] - real[1][0] > 40, real
+        assert real[2][0] - real[1][1] >= 14, real
+        pointer.move((real[1][0] + real[1][1]) // 2, 908)
+        pointer.button(True)
+        pointer.button(False)
+        wait_for(
+            lambda: min(pixels("1060,850 1x1")) > 125,
+            "branch popover visible",
+        )
+        capture("branch-panel")
+        key("-k", "Escape")
+        wait_for(
+            lambda: max(pixels("1060,850 1x1")) < 90,
+            "branch popover closed",
+        )
+        enter('cd "$HOME/work"')
+        wait_for(lambda: clusters() == plain, "native git branch cleared")
 
     # A plain click alternates the axis. Each focused pane sees the
     # expected dimension shrink.
@@ -1600,6 +1652,17 @@ def links_session(home, _pid, pointer):
     time.sleep(0.6)
     assert not panel_visible(), "The panel stayed open after Escape"
     assert len(opened.read_text().splitlines()) == before, "A cancelled link was opened"
+    # The footer directory path opens the pane's working directory through
+    # the same isolated opener.
+    pointer.move(200, 908)
+    pointer.button(True)
+    pointer.button(False)
+    wait_for(
+        lambda: len(opened.read_text().splitlines()) > before,
+        "the directory opener",
+    )
+    lines = opened.read_text().splitlines()
+    assert lines[before:] == [str(home / "work")], lines
     print("Link activation, cancellation and the desktop opener passed")
 
 
@@ -1812,6 +1875,20 @@ def command_state_session(home, _pid, pointer):
     wait_for(lambda: pixels(f"30,{GRID_Y} 1x1") == bytes([248, 42, 10]), "truecolour")
     baseline = warmth()
 
+    # Click the memory toggle and inspect the popover.
+    pointer.move(1310, 908)
+    pointer.button(True)
+    pointer.button(False)
+    wait_for(
+        lambda: statistics.mean(pixels("1150,850 1x1")) > 130,
+        "memory popover open",
+    )
+    key("-k", "Escape")
+    wait_for(
+        lambda: statistics.mean(pixels("1150,850 1x1")) < 80,
+        "memory popover closed",
+    )
+
     def normal():
         return abs(warmth() - baseline) < 2
 
@@ -1848,7 +1925,11 @@ def command_state_session(home, _pid, pointer):
     capture("failed-pane")
     enter("runprobe")
     wait_for((home / "running").is_file, "running marker")
-    wait_for(normal, "cleared error on command start")
+    # The command is still running: the error must persist through the
+    # running phase, not clear on command start. Only a later success
+    # restores the normal state.
+    assert not (home / "finished").exists(), "Running marker finished early"
+    assert failed(), "Error vanished while the command is running"
     # Headless Sway drops keyboard focus when the last wtype client exits.
     # Keep a virtual keyboard connected while the foreground job finishes.
     with sp.Popen(["wtype", "-s", "1800"]) as keyboard:
@@ -1861,12 +1942,32 @@ def command_state_session(home, _pid, pointer):
     enter("failprobe")
     wait_for(failed, "second failure")
     enter("unknownprobe")
-    wait_for(normal, "missing status")
+    wait_for((home / "unknown").is_file, "missing status marker")
+    wait_for(failed, "missing status keeps the error tint")
+    time.sleep(0.6)
+    assert failed(), "Missing exit status cleared the failed tint"
     assert not (home / "notices").exists(), "Focused command raised a notice"
+    # Capture the badge state before clicking it.
+    capture("error-badge")
+    # The error badge clears the tint and shows the prompt.
+    pointer.move(1080, 908)
+    pointer.button(True)
+    pointer.button(False)
+    # The prompt may dim the backdrop; settle, then sample it.
+    time.sleep(0.6)
+    capture("error-prompt")
+    pointer.move(680, 478)
+    pointer.button(True)
+    pointer.button(False)
+    pointer.move(200, 180)
+    wait_for(normal, "error badge cleared the tint")
     enter("backgroundprobe")
     wait_for((home / "waiting").is_file, "background command started")
     shortcut("t")
     shells(4)
+    # Let the 160ms error-wash transition settle before the background job
+    # finishes.
+    wait_for(normal, "fresh tab settled")
     (home / "release").touch()
     notices = home / "notices"
     wait_for(lambda: notices.exists() and "Exit 101" in notices.read_text(), "notice")
@@ -2022,6 +2123,10 @@ def frost_session(home, _pid, pointer):
 
 def keyboard_session(home, _pid, pointer):
     """Use real Wayland events and read only the private fixture's PTY."""
+    def preferences_visible():
+        pixel = run("grim", "-g", "446,300 1x1", "-t", "ppm", "-")
+        return min(pixel.split(b"\n", 3)[3]) > 150
+
     wait_for((home / "pids").is_file, "initial prompt")
     time.sleep(0.6)
     pointer.move(110, 110)
@@ -2032,9 +2137,14 @@ def keyboard_session(home, _pid, pointer):
         marker = home / "completed"
         marker.unlink(missing_ok=True)
         key("-d", "20", "completionpr", "-k", "Tab", "-k", "Return")
-        wait_for(
-            lambda: marker.is_file() and marker.stat().st_size, "Bash Tab completion"
-        )
+        try:
+            wait_for(
+                lambda: marker.is_file() and marker.stat().st_size,
+                "Bash Tab completion",
+            )
+        except RuntimeError:
+            capture("completion-failed")
+            raise
         assert (
             marker.read_text().strip()
             == (home / "pids").read_text().splitlines()[index]
@@ -2056,12 +2166,36 @@ def keyboard_session(home, _pid, pointer):
         "Escape",
     )
     completion()
-    key("-k", "F10", "-M", "shift", "-k", "Tab", "-m", "shift", "-k", "Return")
+    # Preferences opens as its own window. Delay the key batch so the
+    # dialog is mapped before the Shift+Tab target is resolved.
+    key(
+        "-k",
+        "F10",
+        "-s",
+        "400",
+        "-M",
+        "shift",
+        "-k",
+        "Tab",
+        "-s",
+        "200",
+        "-m",
+        "shift",
+        "-k",
+        "Return",
+    )
+    wait_for(preferences_visible, "mapped keyboard preferences")
     capture("keyboard-preferences")
     key("-k", "Escape")
+    wait_for(lambda: not preferences_visible(), "closed keyboard preferences")
+    # The compositor returns focus after the dialog closes; settle before
+    # the next key batch.
+    time.sleep(0.3)
     completion()
     shortcut("f")
     key("-k", "Tab", "-k", "Escape")
+    # The search popup closes with Escape; settle before the next probe.
+    time.sleep(0.2)
     completion()
 
     enter("keyprobe")
@@ -2275,6 +2409,13 @@ def accept(home, pid, pointer):
     capture("load")
     shortcut("f")
     key("-d", "40", "98432")
+    wait_for(
+        lambda: run("grim", "-g", f"{GRID_X},{GRID_Y} 100x820", "-t", "ppm", "-").count(
+            bytes([67, 87, 116])
+        )
+        > 100,
+        "native search hits",
+    )
     capture("search")
     grid = run("grim", "-g", f"{GRID_X},{GRID_Y} 100x820", "-t", "ppm", "-")
     assert grid.count(bytes([67, 87, 116])) > 100, "No visible search hit"
@@ -2336,14 +2477,18 @@ def check_split_group(home, pointer):
 
     def click(x, side=None):
         pointer.move(x, 24)
+        # Let the hover register before the press lands.
+        time.sleep(0.15)
         pointer.button(True)
         pointer.button(False)
+        # Let the release settle before sampling the result.
+        time.sleep(0.15)
         if side is not None:
             # Observe the selected face before injecting keyboard input.
             # The shell PID assertion below checks actual input routing.
             start, end = active_group()
 
-            def selected():
+            def delta():
                 band = run(
                     "grim",
                     "-g",
@@ -2353,10 +2498,18 @@ def check_split_group(home, pointer):
                     "-",
                 )
                 pixels = band.split(b"\n", 3)[3]
-                delta = pixels[0] - pixels[-3]
-                return delta > 10 if side == "left" else delta < -10
+                return pixels[0] - pixels[-3]
 
-            wait_for(selected, f"{side} pane selection")
+            def selected():
+                value = delta()
+                return value > 10 if side == "left" else value < -10
+
+            try:
+                wait_for(selected, f"{side} pane selection")
+            except RuntimeError:
+                print(f"{side} pane selection delta", delta())
+                capture(f"selection-{side}-failed")
+                raise
 
     def record(x, name, side=None):
         click(x, side)
@@ -2402,13 +2555,14 @@ def check_split_group(home, pointer):
     busy = int(job.read_text())
     click(right_x, "right")  # The busy pane is not focused.
 
+    # Two grouped faces with the 120 px expanded titles plus the 30 px
+    # reveal.
     def expanded():
-        return group_width() >= 244
+        return group_width() >= 364
 
     def reveal(close):
         start, end = active_group()
         right_x = start + 3 * (end - start) // 4
-        close_x = end + 15
         pointer.move(right_x, 24)
         time.sleep(0.3)
         assert not expanded(), "Group close visible before Alt"
@@ -2419,9 +2573,13 @@ def check_split_group(home, pointer):
             deadline = time.monotonic() + 1.4
             while time.monotonic() < deadline:
                 samples.append(group_width())
-                if samples[-1] >= 244:
+                if samples[-1] >= 364:
                     break
-            assert samples[-1] >= 244, "Alt did not expand the hovered split"
+            assert samples[-1] >= 364, "Alt did not expand the hovered split"
+            # Wait for the reveal to settle before sampling the expanded end.
+            time.sleep(0.1)
+            _, expanded_end = active_group()
+            close_x = expanded_end - 15
             print("Group close reveal widths", sorted(set(samples)))
             if close:
                 click(close_x)
@@ -2446,12 +2604,18 @@ def check_split_group(home, pointer):
 
 
 def notebook(home, pointer):
+    base = len((home / "pids").read_text().splitlines())
+
+    def pixels(region):
+        return run("grim", "-g", region, "-t", "ppm", "-").split(b"\n", 3)[3]
+
     def chrome():
         return run("grim", "-t", "ppm", "-g", "80,2 300x5", "-")
 
     def shells(n):
         wait_for(
-            lambda: len((home / "pids").read_text().splitlines()) >= n, f"shell {n}"
+            lambda: len((home / "pids").read_text().splitlines()) >= base + n,
+            f"shell {base + n}",
         )
         time.sleep(0.3)
 
@@ -2504,8 +2668,13 @@ def notebook(home, pointer):
     key("-k", "F10")
     capture("menu")
     key("-k", "Down", "-k", "Escape")
+    try:
+        wait_for(lambda: max(pixels("1300,210 1x1")) < 90, "menu closed")
+    except RuntimeError:
+        capture("menu-dismiss-failed")
+        raise
     shortcut("d")
-    shells(2)
+    shells(1)
     enter("peer")
     wait_for((home / "peer").is_file, "peer")
     assert (home / "peer").read_text() != (home / "original").read_text()
@@ -2517,6 +2686,7 @@ def notebook(home, pointer):
     pointer.button(False)
     capture("drag")
     shortcut("e")
+    shells(2)
     capture("rows")
     # The rows split creates a new branch and focuses it. That pane owns
     # the busy session that the close prompt stops, so record its shell.
@@ -3175,7 +3345,7 @@ backgroundprobe() {
     while [[ ! -e "$HOME/release" ]]; do sleep .05; done
     printf 'private-output\n\e]133;D;101\a\e]133;A\a'
 }
-unknownprobe() { printf '\e]133;C\a\e]133;D\a\e]133;A\a'; }
+unknownprobe() { printf '\e]133;C\a\e]133;D\a\e]133;A\a'; touch "$HOME/unknown"; }
 """
     elif args.frost:
         check = frost_session
