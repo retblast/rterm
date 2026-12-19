@@ -131,6 +131,7 @@ impl Workspace {
         } else {
             0x344351
         };
+        let local = pane.target_is_local();
         let mut footer = div()
             .flex()
             .flex_none()
@@ -144,6 +145,23 @@ impl Workspace {
                 1,
             )]))
             .text_color(rgb(ink))
+            .child(
+                div()
+                    .id("target-context")
+                    .aria_label(format!("Terminal context: {context}"))
+                    .flex()
+                    .flex_row()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(5.))
+                    .max_w(px(200.))
+                    .child(if local {
+                        Icon::Home.draw(13., ink)
+                    } else {
+                        Icon::Server.draw(13., ink)
+                    })
+                    .child(div().truncate().min_w_0().child(context.clone())),
+            )
             .when_some(git, |child, branch| {
                 let detached = branch.detached;
                 let label = if detached {
@@ -156,21 +174,17 @@ impl Workspace {
                     div()
                         .id("git-branch")
                         .aria_label(label)
+                        .flex()
+                        .flex_row()
                         .flex_none()
                         .items_center()
                         .gap(px(5.))
+                        .max_w(px(160.))
                         .text_color(rgb(colour))
                         .child(Icon::Branch.draw(13., colour))
-                        .child(branch.name),
+                        .child(div().truncate().min_w_0().child(branch.name)),
                 )
             })
-            .child(
-                div()
-                    .id("target-context")
-                    .aria_label(format!("Terminal context: {context}"))
-                    .flex_none()
-                    .child(context.clone()),
-            )
             .child(
                 div()
                     .flex_1()
