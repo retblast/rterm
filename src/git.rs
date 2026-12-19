@@ -7,6 +7,8 @@
 //! work tree. It does not run `git status`, so it says nothing about
 //! dirty files, ahead or behind counts.
 
+pub(crate) mod local;
+
 use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};

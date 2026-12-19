@@ -171,6 +171,13 @@ impl Workspace {
                     div()
                         .id("git-branch")
                         .aria_label(label)
+                        .focusable()
+                        .tab_stop(true)
+                        .role(Role::Button)
+                        .on_click(cx.listener(|view, _, window, cx| {
+                            view.toggle_branches(cx);
+                            view.focus_grid(window, cx);
+                        }))
                         .flex()
                         .flex_row()
                         .flex_none()
@@ -229,12 +236,45 @@ impl Workspace {
                 d.child(format!("Pane {}", self.pane_ordinal(self.active)))
             })
             .when(pane.exited(), |d| d.child("Exited"));
+        if let Some(code) = self
+            .tabs
+            .iter()
+            .find(|tab| tab.pane_id == self.active)
+            .and_then(|tab| tab.sticky_failure)
+        {
+            let active_id = self.active;
+            let label = format!("Error, exit code {code}");
+            footer = footer.child(
+                div()
+                    .id("command-exit-error-button")
+                    .focusable()
+                    .role(Role::Button)
+                    .aria_label(label.clone())
+                    .child(label.clone())
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        view.focus_grid(window, cx);
+                        let _response = window.prompt(PromptLevel::Info, &label, None, &["OK"], cx);
+                        if let Some(tab) = view.tabs.iter_mut().find(|tab| tab.pane_id == active_id)
+                        {
+                            tab.sticky_failure = None;
+                        }
+                        cx.notify();
+                    })),
+            );
+        }
         if let Some(frame) = frame {
             for (field, text) in self.status.trailing(frame, width) {
                 footer = if field == Memory {
                     footer.child(
                         div()
                             .id("foreground-memory")
+                            .focusable()
+                            .tab_stop(true)
+                            .role(Role::Button)
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                view.toggle_memory_panel(cx);
+                                view.focus_grid(window, cx);
+                            }))
                             .aria_label(format!("Foreground process resident memory, {text}"))
                             .flex()
                             .flex_none()
