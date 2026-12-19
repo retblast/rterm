@@ -54,6 +54,7 @@ icons! {
     Memory => "memory-stick", Terminal => "term", Close => "close", Plus => "plus", Menu => "menu",
     Columns => "split", Rows => "rows-2", Search => "search", Preferences => "prefs",
     Branch => "branch",
+    Home => "home", Server => "server",
     Left => "left", Right => "right", Copy => "copy", Paste => "clipboard",
     Check => "check",
     Bell => "bell"

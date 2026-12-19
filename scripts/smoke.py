@@ -577,20 +577,26 @@ def split_button_session(home, _pid, pointer):
     wait_for(lambda: first_width() > 0, "footer text")
     time.sleep(0.3)
     plain = clusters()
-    # Outside a repository the context label is the first text group.
-    assert 0 < first_width() < 60, plain
+    # Outside a repository the context chip is the first text group.
+    assert 0 < first_width() < 70, plain
+    assert len(plain) >= 2, plain
 
     repo = home / "work" / "repo"
     (repo / ".git").mkdir(parents=True)
     (repo / ".git" / "HEAD").write_text("ref: refs/heads/feature/ux-check\n")
     enter('cd "$HOME/work/repo"')
-    wait_for(lambda: first_width() > 70, "git branch in the footer")
+    wait_for(lambda: len(clusters()) >= 3, "git branch in the footer")
     branch = clusters()
-    assert branch[0][0] == plain[0][0], (branch, plain)
+    assert branch[0] == plain[0], (branch, plain)
     assert branch[1][0] - branch[0][1] >= 14, branch
+    assert branch[1][1] - branch[1][0] > 40, branch
+    assert branch[2][0] - branch[1][1] >= 14, branch
 
     enter('cd "$HOME/work"')
-    wait_for(lambda: clusters()[:1] == plain[:1], "git branch cleared")
+    wait_for(lambda: len(clusters()) == len(plain), "git branch cleared")
+    back = clusters()
+    assert back[0] == plain[0], (back, plain)
+    assert back[1][0] == plain[1][0], (back, plain)
 
     # A plain click alternates the axis. Each focused pane sees the
     # expected dimension shrink.
