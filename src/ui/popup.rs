@@ -101,9 +101,11 @@ impl PanelMotion {
         self.from + (self.target - self.from) * u
     }
 
-    /// True while the panel is on its way out and should reject input.
-    pub(super) fn closing(&self) -> bool {
-        self.target == 0.
+    /// True while a retract is in flight and the panel still covers the
+    /// screen. A settled closed panel is not "closing"; input is live
+    /// again once the animation lands.
+    pub(super) fn closing(&self, now: Instant, reduced: bool) -> bool {
+        self.started.is_some() && self.target == 0.0 && self.progress(now, reduced) > 0.0
     }
 
     /// The progress value this motion settles on.
@@ -412,7 +414,10 @@ impl Workspace {
         if popup == Popup::Targets {
             self.refresh_target_inventory(cx);
         }
-        let fresh = self.popup.is_none() || self.panel_motion.closing();
+        let fresh = self.popup.is_none()
+            || self
+                .panel_motion
+                .closing(Instant::now(), self.motion.reduced);
         self.popup = Some(popup);
         if fresh {
             self.panel_motion.emerge(self.motion.reduced);
@@ -427,7 +432,11 @@ impl Workspace {
     /// Ask the panel to retract. The panel stays mounted until the
     /// retract finishes; `render` finalizes it then.
     pub(super) fn retract_panel(&mut self) {
-        if self.popup.is_some() && !self.panel_motion.closing() {
+        if self.popup.is_some()
+            && !self
+                .panel_motion
+                .closing(Instant::now(), self.motion.reduced)
+        {
             self.panel_motion.retract(self.motion.reduced);
         }
     }
@@ -532,7 +541,11 @@ impl Workspace {
         use Command::*;
         // While the panel is on its way out it stops taking input. A fresh
         // show request still lands: it reverses the retract into an emerge.
-        if self.panel_motion.closing() && !matches!(command, Command::Show(_)) {
+        if self
+            .panel_motion
+            .closing(Instant::now(), self.motion.reduced)
+            && !matches!(command, Command::Show(_))
+        {
             return;
         }
         let popup = self.popup;
@@ -702,7 +715,11 @@ impl Workspace {
             Panel | MenuItem(_) | Show(_) | SetTitlePrefix(_) | Preferences | Back => (),
             OpenTarget(index) => self.open_target(index, window, cx),
         }
-        if self.popup.is_none() || self.panel_motion.closing() {
+        if self.popup.is_none()
+            || self
+                .panel_motion
+                .closing(Instant::now(), self.motion.reduced)
+        {
             self.focus_grid(window, cx);
         }
         cx.notify();
@@ -926,7 +943,10 @@ impl Workspace {
     ) {
         let name = key.key.as_str();
         // While the panel is on its way out it stops taking input.
-        if self.panel_motion.closing() {
+        if self
+            .panel_motion
+            .closing(Instant::now(), self.motion.reduced)
+        {
             return;
         }
         if matches!(name, "escape" | "f10") {
