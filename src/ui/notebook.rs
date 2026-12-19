@@ -271,6 +271,7 @@ const EXTENSION: f32 = 30.;
 #[derive(Default)]
 pub(super) struct Reveal {
     pub hovered: Option<TabId>,
+    pub hovered_pane: Option<PaneId>,
     group: Option<TabId>,
     amount: f32,
     last: Option<Instant>,
@@ -456,8 +457,25 @@ impl Workspace {
         window: &Window,
     ) -> f32 {
         let group = &groups[i];
-        let extra = self.reveal.width(group.id);
-        let close_alloc = if group.panes.len() > 1 { extra } else { 0. };
+        let close_alloc = if group.panes.len() > 1 {
+            self.reveal.width(group.id)
+        } else {
+            0.
+        };
+        width * group.units() as f32
+            + close_alloc
+            + self.title_extra(groups, layout, i, width, window)
+    }
+
+    fn title_extra(
+        &self,
+        groups: &[Group],
+        layout: &Layout,
+        i: usize,
+        width: f32,
+        window: &Window,
+    ) -> f32 {
+        let extra = self.reveal.width(groups[i].id);
         let ratio = if EXTENSION > 0. {
             extra / EXTENSION
         } else {
@@ -479,8 +497,7 @@ impl Workspace {
             .sum::<f32>()
             + GAP * (layout.count - 1) as f32;
         let headroom = (tabs_room - used).max(0.);
-        let title_extra = (120. * ratio).min(headroom);
-        width * group.units() as f32 + close_alloc + title_extra
+        (120. * ratio).min(headroom)
     }
 
     fn pane_buttons(
@@ -576,9 +593,17 @@ impl Workspace {
         div()
             .id(("pane-tab", id.value()))
             .flex()
-            .flex_1()
+            .flex_none()
+            .w(px(width))
             .min_w_0()
             .items_center()
+            .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
+            .on_hover(cx.listener(move |view, hover, _, cx| {
+                if *hover && view.reveal.hovered_pane != Some(id) {
+                    view.reveal.hovered_pane = Some(id);
+                    cx.notify();
+                }
+            }))
             .when(grouped && active, |d| {
                 d.rounded(px(8.)).bg(rgba(0xffffff19))
             })
@@ -636,8 +661,8 @@ impl Workspace {
                 let units = group.panes.len() as f32;
                 let close_alloc = if group.panes.len() > 1 { extra } else { 0. };
                 let seps = group.panes.len().saturating_sub(1) as f32 * 3.;
-                let per_pane = (tab_w - close_alloc - seps) / units;
-                let scroll_allowed = expanded && !self.motion.reduced;
+                let title_extra = self.title_extra(&groups, &layout, i, width, window);
+                let per_pane = (tab_w - close_alloc - title_extra - seps) / units;
                 let mut content = div()
                     .id(("split-tab", group.id.value()))
                     .flex()
@@ -658,6 +683,7 @@ impl Workspace {
                         } else if view.reveal.hovered == Some(group.id) {
                             view.reveal.hovered = None;
                             view.reveal.hover_started = None;
+                            view.reveal.hovered_pane = None;
                         }
                         cx.notify();
                     }));
@@ -672,14 +698,23 @@ impl Workspace {
                                 },
                             ));
                     }
+                    let pane_expanded = expanded && self.reveal.hovered_pane == Some(pane);
                     content = content.child(self.pane_buttons(
                         pane,
                         index + 1,
-                        per_pane,
+                        if pane_expanded {
+                            per_pane + title_extra
+                        } else {
+                            per_pane
+                        },
                         color,
                         (
                             group.panes.len() > 1,
-                            if scroll_allowed { Some(window) } else { None },
+                            if pane_expanded && !self.motion.reduced {
+                                Some(window)
+                            } else {
+                                None
+                            },
                         ),
                         cx,
                     ));

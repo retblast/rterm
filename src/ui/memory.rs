@@ -4,7 +4,6 @@
 //! an explicit unavailable state when a value cannot be read.
 use super::{
     PaneId, Workspace,
-    controls::{frost_base, frost_shadow},
     notebook::{GUTTER, STATUS},
 };
 use gpui_kit::{prelude::*, *};
@@ -132,10 +131,15 @@ impl Workspace {
         if let Some(panel) = self.memory_panel.as_ref()
             && panel.pane == self.active
         {
-            self.memory_panel = None;
+            if self.footer_motion.target() > 0. {
+                self.footer_motion.animate_to(0., self.motion.reduced);
+            } else {
+                self.footer_motion.animate_to(1., self.motion.reduced);
+            }
             cx.notify();
             return;
         }
+        self.footer_motion.animate_to(1., self.motion.reduced);
         self.branch_panel = None;
         let pane = self.current();
         let (process_name, process_rss_kib) = {
@@ -182,17 +186,15 @@ impl Workspace {
     /// Absolute-positioned compact overlay above the footer, or `None`
     /// when the snapshot belongs to another pane. All GPU memory stays
     /// when /proc/self/fdinfo reports it, unavailable otherwise.
-    pub(super) fn memory_panel_element(&self) -> Option<Stateful<Div>> {
+    pub(super) fn memory_panel_element(
+        &self,
+        progress: f32,
+        cx: &Context<Self>,
+    ) -> Option<Stateful<Div>> {
         let panel = self.memory_panel.as_ref()?;
         if panel.pane != self.active {
             return None;
         }
-        let contrast = self.high_contrast || self.reduce_transparency;
-        let background = if contrast {
-            rgb(0xffffff).into()
-        } else {
-            frost_base()
-        };
         let foreground = match panel.process_rss_kib {
             Some(kib) => format!("{} · {:.1} MiB", panel.process_name, kib as f64 / 1024.),
             None => panel.process_name.clone(),
@@ -205,30 +207,39 @@ impl Workspace {
             .gpu_vram_kib
             .map(|kib| format!("{:.1} MiB", kib as f64 / 1024.))
             .unwrap_or_else(|| "unavailable".into());
-        Some(
-            div()
-                .id("memory-panel")
-                .aria_label(format!("Memory for {}", panel.process_name))
-                .role(Role::Dialog)
-                .absolute()
-                .bottom(px(STATUS + 8.))
-                .right(px(GUTTER))
-                .w(px(280.))
-                .max_h(px(220.))
-                .rounded(px(16.))
-                .p(px(12.))
-                .bg(background)
-                .shadow(frost_shadow(contrast))
-                .occlude()
-                .flex()
-                .flex_col()
-                .gap(px(4.))
-                .text_size(px(12.))
-                .text_color(rgb(0x2e3436))
-                .child(memory_row("Foreground", &foreground))
-                .child(memory_row("rterm", &self_rss))
-                .child(memory_row("GPU", &gpu_vram)),
-        )
+        let base = div()
+            .id("memory-panel")
+            .aria_label(format!("Memory for {}", panel.process_name))
+            .role(Role::Dialog)
+            .absolute()
+            .bottom(px(STATUS + 8.))
+            .right(px(GUTTER))
+            .w(px(280.))
+            .max_h(px(220.))
+            .rounded(px(16.))
+            .p(px(12.))
+            .occlude()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .text_size(px(12.))
+            .text_color(rgb(0x2e3436));
+        let content_opacity = if self.motion.reduced {
+            progress
+        } else if progress >= 0.92 {
+            1.
+        } else {
+            0.
+        };
+        let rows = div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .opacity(content_opacity)
+            .child(memory_row("Foreground", &foreground))
+            .child(memory_row("rterm", &self_rss))
+            .child(memory_row("GPU", &gpu_vram));
+        Some(self.panel_surface(base, progress, true, cx).child(rows))
     }
 }
 

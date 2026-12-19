@@ -128,8 +128,11 @@ pub struct Workspace {
     popup: Option<Popup>,
     popup_focus: FocusHandle,
     panel_motion: popup::PanelMotion,
+    footer_motion: popup::PanelMotion,
     memory_panel: Option<memory::MemoryPanel>,
     branch_panel: Option<branches::BranchPanel>,
+    toast: Option<&'static str>,
+    toast_at: Option<Instant>,
     toolbar: FocusHandle,
     choice: usize,
     scroll: ScrollHandle,
@@ -331,8 +334,11 @@ fn workspace_with_settings_and_start(
         popup: None,
         popup_focus: cx.focus_handle(),
         panel_motion: popup::PanelMotion::default(),
+        footer_motion: popup::PanelMotion::default(),
         memory_panel: None,
         branch_panel: None,
+        toast: None,
+        toast_at: None,
         toolbar: cx.focus_handle(),
         choice: 0,
         scroll: ScrollHandle::new(),
@@ -1168,6 +1174,11 @@ impl Workspace {
         let Some(group_index) = self.group_index(self.active) else {
             return;
         };
+        let limit = max_panes();
+        if limit > 0 && self.groups[group_index].leaves().len() >= limit {
+            self.show_toast("Pane limit reached. Press Ctrl+Shift+T for a new tab", cx);
+            return;
+        }
         self.reveal = notebook::Reveal::default();
         self.zoom.clear();
         let first = self.active;
@@ -1599,16 +1610,16 @@ impl Workspace {
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
-        if key.key.as_str() == "escape" {
-            let memory_closed = self.memory_panel.take().is_some();
-            let branch_closed = self.branch_panel.take().is_some();
-            if memory_closed || branch_closed {
-                window.prevent_default();
-                cx.stop_propagation();
-                self.focus_grid(window, cx);
-                cx.notify();
-                return;
-            }
+        if key.key.as_str() == "escape"
+            && (self.memory_panel.is_some() || self.branch_panel.is_some())
+            && self.footer_motion.target() > 0.
+        {
+            window.prevent_default();
+            cx.stop_propagation();
+            self.footer_motion.animate_to(0., self.motion.reduced);
+            self.focus_grid(window, cx);
+            cx.notify();
+            return;
         }
         let closing = self.popup.is_some()
             && self
@@ -1812,6 +1823,19 @@ impl Render for Workspace {
             self.popup = None;
             self.focus_grid(window, cx);
         }
+        let footer_now = Instant::now();
+        let footer_progress = self.footer_motion.progress(footer_now, self.motion.reduced);
+        if footer_progress != self.footer_motion.target() {
+            window.request_animation_frame();
+        } else if footer_progress == 0.0 && self.footer_motion.target() == 0.0 {
+            self.memory_panel = None;
+            self.branch_panel = None;
+        } else if self.memory_panel.is_none()
+            && self.branch_panel.is_none()
+            && self.footer_motion.target() != 0.0
+        {
+            self.footer_motion.animate_to(0., self.motion.reduced);
+        }
         let width = f32::from(window.viewport_size().width);
         let footer = self.footer(width, cx);
         self.motion.tick(window);
@@ -1924,14 +1948,85 @@ impl Render for Workspace {
             .child(self.strip(window, cx))
             .child(self.sheet(window, cx))
             .child(footer)
-            .when_some(self.memory_panel_element(), |root, panel| root.child(panel))
-            .when_some(self.branch_panel_element(cx), |root, panel| {
-                root.child(panel)
+            .when_some(self.toast, |root, message| {
+                root.child(
+                    div()
+                        .id("toast")
+                        .aria_label(message)
+                        .role(Role::Status)
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom(px(notebook::STATUS + 8.))
+                        .flex()
+                        .justify_center()
+                        .child(
+                            div()
+                                .rounded(px(16.))
+                                .px(px(12.))
+                                .py(px(6.))
+                                .bg(rgb(if self.high_contrast {
+                                    0x101820
+                                } else {
+                                    0x344351
+                                }))
+                                .text_color(rgb(if self.high_contrast {
+                                    0xffffff
+                                } else {
+                                    0xe4e4e0
+                                }))
+                                .child(message),
+                        ),
+                )
             })
+            .when_some(
+                self.memory_panel_element(footer_progress, cx),
+                |root, panel| root.child(panel),
+            )
+            .when_some(
+                self.branch_panel_element(footer_progress, cx),
+                |root, panel| root.child(panel),
+            )
             .when_some(self.popup, |root, popup| {
                 root.child(self.panel(popup, panel_progress, window, cx))
             })
     }
+}
+
+impl Workspace {
+    /// Show a short message above the footer. A later toast replaces an
+    /// earlier one, and only the newest timer clears the message.
+    pub(super) fn show_toast(&mut self, message: &'static str, cx: &mut Context<Self>) {
+        let at = Instant::now();
+        self.toast = Some(message);
+        self.toast_at = Some(at);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(2))
+                .await;
+            this.update(cx, |view, cx| {
+                if view.toast_at == Some(at) {
+                    view.toast = None;
+                    view.toast_at = None;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+}
+
+/// Maximum panes in one group. RTERM_MAX_PANES=0 removes the limit.
+fn max_panes() -> usize {
+    static LIMIT: OnceLock<usize> = OnceLock::new();
+    *LIMIT.get_or_init(|| {
+        std::env::var("RTERM_MAX_PANES")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(4)
+    })
 }
 
 /// Raise a completion notice for one session. The notice carries the exit
