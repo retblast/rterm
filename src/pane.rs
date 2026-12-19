@@ -686,14 +686,27 @@ impl Pane {
     pub fn copy_output(&mut self, cx: &mut Context<Self>) {
         let Some(session) = &self.session else { return };
         let receiver = session.copy_output();
-        cx.spawn(async move |this, cx| {
-            if let Ok(Some(text)) = receiver.recv().await
-                && !text.is_empty()
-            {
+        self.notice = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| match receiver.recv().await {
+            Ok(Some(text)) if !text.is_empty() => {
                 let _ = this.update(cx, |_pane, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
                 });
             }
+            Ok(Some(_)) => {
+                let _ = this.update(cx, |pane, cx| {
+                    pane.notice = Some("The last command printed nothing.".into());
+                    cx.notify();
+                });
+            }
+            Ok(None) => {
+                let _ = this.update(cx, |pane, cx| {
+                    pane.notice = Some("The last output is no longer in the scrollback.".into());
+                    cx.notify();
+                });
+            }
+            Err(_) => {}
         })
         .detach();
     }
@@ -702,8 +715,11 @@ impl Pane {
     pub fn select_output(&mut self, cx: &mut Context<Self>) {
         let Some(session) = &self.session else { return };
         let receiver = session.select_output();
+        self.notice = None;
+        cx.notify();
         cx.spawn(async move |this, cx| {
-            if let Ok(Some((first, col, last, end_col))) = receiver.recv().await {
+            let result = receiver.recv().await;
+            if let Ok(Some((first, col, last, end_col))) = result {
                 let _ = this.update(cx, |pane, cx| {
                     let cols = pane
                         .snapshot
@@ -723,6 +739,16 @@ impl Pane {
                             col: end_col.min(cols.saturating_sub(1)),
                         },
                     ));
+                    cx.notify();
+                });
+                return;
+            }
+            if matches!(result, Ok(None)) {
+                let _ = this.update(cx, |pane, cx| {
+                    pane.notice = Some(
+                        "Last output is unavailable — it may have scrolled past the scrollback."
+                            .into(),
+                    );
                     cx.notify();
                 });
             }

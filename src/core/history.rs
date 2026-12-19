@@ -178,8 +178,10 @@ impl History {
         }
     }
 
-    /// Text of the last command output. None means the history is gone.
-    /// An empty string means the command printed nothing.
+    /// Text of the last command output. None means the tracked range left
+    /// the terminal, either pruned from the scrollback or because the
+    /// command never produced one. An empty string means the command
+    /// printed nothing.
     pub fn last_output(&self, vt: &mut Vt) -> io::Result<Option<String>> {
         let Some(output) = self.output else {
             return Ok(None);

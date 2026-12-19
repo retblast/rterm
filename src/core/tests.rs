@@ -1511,3 +1511,70 @@ fn explicit_spawn_keeps_literal_arguments_and_environment() {
     session.send(b"exit\r".to_vec());
     wait(&session, |s| s.exited);
 }
+
+fn last_output_session(command_lines: usize, scrollback_lines: usize) -> Session {
+    let mut command = Command::new("bash");
+    command
+        .args(["--noprofile", "--norc", "-i"])
+        .env_remove("BASH_ENV")
+        .env_remove("PROMPT_COMMAND")
+        .env("INPUTRC", "/dev/null")
+        .env("HISTFILE", "/dev/null")
+        .env("PS1", "p> ");
+    let options = SessionOptions {
+        scrollback_lines,
+        scrollback_bytes: 1 << 22,
+        ..Default::default()
+    };
+    let session = Session::spawn_command_with(command, 40, 4, &options).unwrap();
+    wait(&session, |s| text(s).contains("p>"));
+    session.send(format!("source {}\r", integration_path("rterm.bash").display()).into_bytes());
+    wait(&session, |s| text(s).matches("p>").count() >= 2);
+    let seq = session.snapshot().command.seq;
+    session.send(format!("seq 1 {command_lines}\r").into_bytes());
+    wait(&session, |s| {
+        s.command.seq > seq && s.command.status == CommandStatus::Success
+    });
+    session
+}
+
+#[test]
+fn output_larger_than_the_scrollback_is_reported_missing() {
+    // The start of the range is pruned before the command finishes, so
+    // the tracked range dies. Copy and select report nothing rather
+    // than a clipped range, and the export keeps the retained tail.
+    let session = last_output_session(5000, 1000);
+    assert_eq!(session.copy_output().recv_blocking().unwrap(), None);
+    assert_eq!(session.select_output().recv_blocking().unwrap(), None);
+    let exported = session
+        .export_scrollback()
+        .recv_blocking()
+        .unwrap()
+        .expect("export keeps the retained tail");
+    assert!(exported.contains("5000"), "{exported}");
+    session.send(b"exit\r".to_vec());
+    wait(&session, |s| s.exited);
+}
+
+#[test]
+fn output_within_the_scrollback_survives_across_sizes() {
+    // The boundary is the budget, not a fixed row count: a command that
+    // stays inside the retained history keeps a fully usable range.
+    for &(rows, budget) in &[(50, 1000usize), (300, 1000), (500, 2000)] {
+        let session = last_output_session(rows, budget);
+        let copied = session
+            .copy_output()
+            .recv_blocking()
+            .unwrap()
+            .expect("output is available inside the budget");
+        assert!(copied.contains(&format!("{rows}")), "{copied}");
+        let selected = session
+            .select_output()
+            .recv_blocking()
+            .unwrap()
+            .expect("output is selectable inside the budget");
+        assert!(selected.0 <= selected.2);
+        session.send(b"exit\r".to_vec());
+        wait(&session, |s| s.exited);
+    }
+}
