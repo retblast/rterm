@@ -432,7 +432,9 @@ impl Session {
 
     /// Request the text of the last command output. The worker owns the
     /// terminal, so it answers on the returned channel. None means the
-    /// history is gone. An empty string means the command printed nothing.
+    /// tracked range is gone (it was pruned from the scrollback) or the
+    /// command never produced one. An empty string means the command
+    /// printed nothing.
     pub fn copy_output(&self) -> async_channel::Receiver<Option<String>> {
         let (reply, receiver) = async_channel::bounded(1);
         self.enqueue(Input::CopyOutput(reply));
@@ -440,7 +442,9 @@ impl Session {
     }
 
     /// Select the last command output. The worker moves the viewport to the
-    /// output and answers with the selected rows and first column.
+    /// output and answers with the selected rows and first column. None
+    /// means the tracked range is gone (it was pruned from the scrollback)
+    /// or the command never produced one.
     pub fn select_output(&self) -> async_channel::Receiver<Option<OutputSelection>> {
         let (reply, receiver) = async_channel::bounded(1);
         self.enqueue(Input::SelectOutput(reply));
