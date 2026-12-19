@@ -274,6 +274,7 @@ pub(super) struct Reveal {
     group: Option<TabId>,
     amount: f32,
     last: Option<Instant>,
+    pub hover_started: Option<Instant>,
 }
 
 impl Reveal {
@@ -283,6 +284,13 @@ impl Reveal {
             self.amount = 0.;
             self.group = target;
             self.last = None;
+        }
+        if target.is_some() {
+            if self.hover_started.is_none() {
+                self.hover_started = Some(Instant::now());
+            }
+        } else {
+            self.hover_started = None;
         }
         let now = Instant::now();
         let step = if reduced {
@@ -309,6 +317,52 @@ impl Reveal {
             return 0.;
         }
         EXTENSION * self.amount * self.amount * (3. - 2. * self.amount)
+    }
+}
+
+/// Constant-speed ping-pong scroll offset for an overflowing title.
+/// Pauses briefly at each end; driven by elapsed time since Alt+hover
+/// became active. Returns a negative px offset (0 == title start).
+fn scroll_offset(elapsed: f32, overflow: f32) -> f32 {
+    if overflow <= 0. {
+        return 0.;
+    }
+    let speed = 40.;
+    let pause = 0.6;
+    let move_t = overflow / speed;
+    let cycle = 2.0 * (move_t + pause);
+    let t = elapsed % cycle;
+    if t < move_t {
+        -overflow * (t / move_t)
+    } else if t < move_t + pause {
+        -overflow
+    } else if t < 2.0 * move_t + pause {
+        let back = (t - move_t - pause) / move_t;
+        -overflow * (1.0 - back)
+    } else {
+        0.
+    }
+}
+
+#[cfg(test)]
+mod scroll_offset_tests {
+    use super::scroll_offset;
+
+    #[test]
+    fn offset_at_boundaries() {
+        let distance = 100.;
+        let move_t = distance / 40.; // speed 40 px/s
+        let pause = 0.6;
+        assert_eq!(scroll_offset(0., distance), 0.);
+        assert_eq!(scroll_offset(move_t * 0.5, distance), -distance / 2.0);
+        assert_eq!(scroll_offset(move_t, distance), -distance);
+        assert_eq!(scroll_offset(move_t + pause, distance), -distance);
+        assert_eq!(scroll_offset(2.0 * move_t + pause, distance), 0.);
+    }
+
+    #[test]
+    fn offset_zero_when_text_fits() {
+        assert_eq!(scroll_offset(1.0, 0.), 0.);
     }
 }
 
@@ -389,20 +443,110 @@ impl Layout {
 }
 
 impl Workspace {
+    fn pane_label_w(&self, width: f32) -> f32 {
+        (width - if width < 65. { 2. } else { 10. }) - if width >= 87. { 21. } else { 0. }
+    }
+
+    fn tab_width(
+        &self,
+        groups: &[Group],
+        layout: &Layout,
+        i: usize,
+        width: f32,
+        window: &Window,
+    ) -> f32 {
+        let group = &groups[i];
+        let extra = self.reveal.width(group.id);
+        let close_alloc = if group.panes.len() > 1 { extra } else { 0. };
+        let ratio = if EXTENSION > 0. {
+            extra / EXTENSION
+        } else {
+            0.
+        };
+        let arrows = if layout.arrows { 64. } else { 0. };
+        let tabs_room =
+            f32::from(window.viewport_size().width) - 2. * GUTTER - 116. - EXTENSION - arrows;
+        let used: f32 = groups[layout.start..layout.start + layout.count]
+            .iter()
+            .map(|g| {
+                let close = if g.panes.len() > 1 {
+                    self.reveal.width(g.id)
+                } else {
+                    0.
+                };
+                width * g.units() as f32 + close
+            })
+            .sum::<f32>()
+            + GAP * (layout.count - 1) as f32;
+        let headroom = (tabs_room - used).max(0.);
+        let title_extra = (120. * ratio).min(headroom);
+        width * group.units() as f32 + close_alloc + title_extra
+    }
+
     fn pane_buttons(
         &self,
         pane: PaneId,
         ordinal: usize,
         width: f32,
         color: u32,
-        grouped: bool,
+        flags: (bool, Option<&Window>),
         cx: &Context<Self>,
     ) -> Stateful<Div> {
+        let (grouped, scroll_window) = flags;
         let id = pane;
         let tab = self.tab(id);
         let pane = tab.pane.read(cx);
         let active = id == self.active;
         let title = format!("{} {}", tab.display_title(pane), ordinal);
+        let label_w = self.pane_label_w(width);
+        let (scroll, overflow) = if let Some(window) = scroll_window {
+            let mut font = gpui_kit::font(crate::fonts::configured().ui.clone());
+            if active {
+                font.weight = FontWeight::SEMIBOLD;
+            }
+            let run = TextRun {
+                len: title.len(),
+                font,
+                color: rgb(0xffffffff).into(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let line =
+                window
+                    .text_system()
+                    .shape_line(title.to_owned().into(), px(13.), &[run], None);
+            let text_w = f32::from(line.width);
+            let overflow = text_w - label_w;
+            if overflow > 0. {
+                window.request_animation_frame();
+            }
+            (true, overflow)
+        } else {
+            (false, 0.)
+        };
+        let elapsed = self
+            .reveal
+            .hover_started
+            .map(|start| Instant::now().duration_since(start).as_secs_f32())
+            .unwrap_or(0.);
+        let offset = scroll_offset(elapsed, overflow.max(0.));
+        let long = width >= 65. && overflow > 0.;
+        let label_inner = if scroll && long {
+            div().flex_1().min_w_0().overflow_hidden().child(
+                div()
+                    .flex_none()
+                    .whitespace_nowrap()
+                    .ml(px(offset))
+                    .child(title.clone()),
+            )
+        } else {
+            div().flex_1().min_w_0().truncate().child(if width < 65. {
+                ordinal.to_string()
+            } else {
+                title.clone()
+            })
+        };
         let label = div()
             .flex()
             .size_full()
@@ -410,11 +554,7 @@ impl Workspace {
             .gap(px(5.))
             .px(px(if width < 65. { 1. } else { 5. }))
             .when(width >= 87., |d| d.child(Icon::Terminal.draw(16., color)))
-            .child(div().flex_1().min_w_0().truncate().child(if width < 65. {
-                ordinal.to_string()
-            } else {
-                title.clone()
-            }));
+            .child(label_inner);
         let tab = self
             .button(Command::Select(id), title.clone(), label, cx)
             .role(Role::Tab)
@@ -484,41 +624,20 @@ impl Workspace {
             "tabs",
             "Sessions",
             &strip,
-            |i| {
-                let group = &groups[i];
-                let extra = self.reveal.width(group.id);
-                let close_alloc = if group.panes.len() > 1 { extra } else { 0. };
-                let ratio = if EXTENSION > 0. {
-                    extra / EXTENSION
-                } else {
-                    0.
-                };
-                let arrows = if layout.arrows { 64. } else { 0. };
-                let tabs_room = f32::from(window.viewport_size().width)
-                    - 2. * GUTTER
-                    - 116.
-                    - EXTENSION
-                    - arrows;
-                let used: f32 = groups[layout.start..layout.start + layout.count]
-                    .iter()
-                    .map(|g| {
-                        let close = if g.panes.len() > 1 {
-                            self.reveal.width(g.id)
-                        } else {
-                            0.
-                        };
-                        width * g.units() as f32 + close
-                    })
-                    .sum::<f32>()
-                    + GAP * (layout.count - 1) as f32;
-                let headroom = (tabs_room - used).max(0.);
-                let title_extra = (120. * ratio).min(headroom);
-                width * group.units() as f32 + close_alloc + title_extra
-            },
+            |i| self.tab_width(&groups, &layout, i, width, window),
             |i, color| {
                 let group = groups[i].clone();
                 let extra = self.reveal.width(group.id);
                 let target = group.id;
+                let expanded = self.reveal.hovered == Some(group.id)
+                    && window.modifiers().alt
+                    && self.popup.is_none();
+                let tab_w = self.tab_width(&groups, &layout, i, width, window);
+                let units = group.panes.len() as f32;
+                let close_alloc = if group.panes.len() > 1 { extra } else { 0. };
+                let seps = group.panes.len().saturating_sub(1) as f32 * 3.;
+                let per_pane = (tab_w - close_alloc - seps) / units;
+                let scroll_allowed = expanded && !self.motion.reduced;
                 let mut content = div()
                     .id(("split-tab", group.id.value()))
                     .flex()
@@ -532,9 +651,13 @@ impl Workspace {
                     .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
                     .on_hover(cx.listener(move |view, hover, _, cx| {
                         if *hover {
+                            if view.reveal.hovered != Some(group.id) {
+                                view.reveal.hover_started = Some(Instant::now());
+                            }
                             view.reveal.hovered = Some(group.id);
                         } else if view.reveal.hovered == Some(group.id) {
                             view.reveal.hovered = None;
+                            view.reveal.hover_started = None;
                         }
                         cx.notify();
                     }));
@@ -552,9 +675,12 @@ impl Workspace {
                     content = content.child(self.pane_buttons(
                         pane,
                         index + 1,
-                        width,
+                        per_pane,
                         color,
-                        group.panes.len() > 1,
+                        (
+                            group.panes.len() > 1,
+                            if scroll_allowed { Some(window) } else { None },
+                        ),
                         cx,
                     ));
                 }
