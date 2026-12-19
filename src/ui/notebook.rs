@@ -484,7 +484,37 @@ impl Workspace {
             "tabs",
             "Sessions",
             &strip,
-            |i| width * groups[i].units() as f32 + self.reveal.width(groups[i].id),
+            |i| {
+                let group = &groups[i];
+                let extra = self.reveal.width(group.id);
+                let close_alloc = if group.panes.len() > 1 { extra } else { 0. };
+                let ratio = if EXTENSION > 0. {
+                    extra / EXTENSION
+                } else {
+                    0.
+                };
+                let arrows = if layout.arrows { 64. } else { 0. };
+                let tabs_room = f32::from(window.viewport_size().width)
+                    - 2. * GUTTER
+                    - 116.
+                    - EXTENSION
+                    - arrows;
+                let used: f32 = groups[layout.start..layout.start + layout.count]
+                    .iter()
+                    .map(|g| {
+                        let close = if g.panes.len() > 1 {
+                            self.reveal.width(g.id)
+                        } else {
+                            0.
+                        };
+                        width * g.units() as f32 + close
+                    })
+                    .sum::<f32>()
+                    + GAP * (layout.count - 1) as f32;
+                let headroom = (tabs_room - used).max(0.);
+                let title_extra = (120. * ratio).min(headroom);
+                width * group.units() as f32 + close_alloc + title_extra
+            },
             |i, color| {
                 let group = groups[i].clone();
                 let extra = self.reveal.width(group.id);
@@ -499,17 +529,15 @@ impl Workspace {
                         view.reorder_group(*dragged, target);
                         cx.notify();
                     }))
-                    .when(group.panes.len() > 1, |d| {
-                        d.hover_listener_mode(HoverListenerMode::InputModalityIndependent)
-                            .on_hover(cx.listener(move |view, hover, _, cx| {
-                                if *hover {
-                                    view.reveal.hovered = Some(group.id);
-                                } else if view.reveal.hovered == Some(group.id) {
-                                    view.reveal.hovered = None;
-                                }
-                                cx.notify();
-                            }))
-                    });
+                    .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
+                    .on_hover(cx.listener(move |view, hover, _, cx| {
+                        if *hover {
+                            view.reveal.hovered = Some(group.id);
+                        } else if view.reveal.hovered == Some(group.id) {
+                            view.reveal.hovered = None;
+                        }
+                        cx.notify();
+                    }));
                 for (index, pane) in group.panes.iter().copied().enumerate() {
                     if index > 0 {
                         content =
@@ -530,7 +558,7 @@ impl Workspace {
                         cx,
                     ));
                 }
-                if extra > 0. {
+                if extra > 0. && group.panes.len() > 1 {
                     let button = self
                         .button(
                             Command::CloseGroup(group.id),
