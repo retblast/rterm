@@ -549,8 +549,9 @@ impl Worker {
             match input {
                 Input::Resize(size) => {
                     if self.size != size {
-                        vt.resize(size)?;
+                        let replies = vt.resize(size)?;
                         if let Some(pty) = pty {
+                            self.pending.extend(replies.iter().copied());
                             pty.resize(size)?;
                         }
                         self.size = size;

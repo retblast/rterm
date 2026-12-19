@@ -68,17 +68,20 @@ adapter through `src/core/vt.rs`. The adapter uses Ghostty's default
 allocator and pairs each successful allocation with its free function.
 It owns the text scratch buffer. Rust copies the title and cell text
 before the next operation can invalidate them. The PTY reply callback
-borrows a bounded Rust buffer only during the synchronous VT write.
-It copies bytes without calling the terminal again. The adapter releases
-encoders, iterators and render state before freeing the terminal and
-callback context. No C pointers reach GPUI.
+borrows a bounded Rust buffer only during a synchronous VT write or
+resize. It copies bytes without calling the terminal again. A resize
+returns the in-band size report when the application enabled mode
+2048. The worker appends every reply to the PTY queue. The adapter
+releases encoders, iterators and render state before freeing the
+terminal and callback context. No C pointers reach GPUI.
 
 Snapshot rows use shared ownership. The worker replaces damaged rows
 and coalesces notifications. GPUI can skip intermediate snapshots
 without skipping VT parsing. Input is bounded at 4096 queued operations
 and 8 MiB. An oversized request or queue saturation reports an error
 instead of blocking the UI. The worker pauses PTY reads if the outgoing
-buffer fills. Reply overflow terminates the session with an error.
+buffer fills. A reply overflow in one call terminates the session with
+an error.
 Scrollback has a 32 MiB budget and a 10,000-row limit. Ghostty allocates
 history in pages, so the available row count can vary.
 

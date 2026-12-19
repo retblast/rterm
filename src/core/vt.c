@@ -42,10 +42,12 @@ typedef struct {
 } Vt;
 
 // Never block, re-enter Ghostty or retain callback data. Rust provides a
-// temporary buffer for each write. Overflow ends the session explicitly.
+// temporary buffer for each write and resize. Overflow ends the session
+// explicitly. Calls without a buffer discard any reply.
 static void reply(GhosttyTerminal term, void *data, const uint8_t *bytes, size_t len) {
 	(void)term;
 	Vt *vt = data;
+	if (!vt->replies.ptr) return;
 	if (len > vt->replies.cap - vt->replies.len) {
 		vt->overflow = true;
 		return;
@@ -117,7 +119,8 @@ void rt_free(Vt *vt) {
 	free(vt);
 }
 
-bool rt_resize(Vt *vt, uint16_t cols, uint16_t rows, uint16_t width, uint16_t height) {
+static bool resize_terminal(
+		Vt *vt, uint16_t cols, uint16_t rows, uint16_t width, uint16_t height) {
 	vt->size = (GhosttySizeReportSize){
 		.columns = cols, .rows = rows, .cell_width = width, .cell_height = height,
 	};
@@ -129,6 +132,24 @@ bool rt_resize(Vt *vt, uint16_t cols, uint16_t rows, uint16_t width, uint16_t he
 	};
 	ghostty_mouse_encoder_setopt(vt->mouse, GHOSTTY_MOUSE_ENCODER_OPT_SIZE, &size);
 	return ghostty_terminal_resize(vt->term, cols, rows, width, height) == GHOSTTY_SUCCESS;
+}
+
+// Resize the terminal and copy replies (the mode 2048 in-band size report)
+// into the Rust buffer. Written receives the reply length, or SIZE_MAX
+// when the replies do not fit.
+bool rt_resize(Vt *vt, uint16_t cols, uint16_t rows, uint16_t width, uint16_t height,
+		uint8_t *out, size_t cap, size_t *written) {
+	*written = 0;
+	vt->overflow = false;
+	vt->replies = (GhosttyBuffer){.ptr = out, .cap = cap};
+	bool ok = resize_terminal(vt, cols, rows, width, height);
+	size_t len = vt->replies.len;
+	bool overflow = vt->overflow;
+	vt->replies = (GhosttyBuffer){0};
+	vt->overflow = false;
+	if (!ok) return false;
+	*written = overflow ? SIZE_MAX : len;
+	return true;
 }
 
 Vt *rt_new(uint16_t cols, uint16_t rows, uint64_t storage_limit, size_t chunk_limit) {
@@ -166,7 +187,7 @@ Vt *rt_new(uint16_t cols, uint16_t rows, uint64_t storage_limit, size_t chunk_li
 		    vt->term, GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_MEDIUM_TEMP_FILE, NULL) ||
 	    ghostty_terminal_set(
 		    vt->term, GHOSTTY_TERMINAL_OPT_APC_MAX_BYTES_KITTY, &chunk_limit) ||
-	    !rt_resize(vt, cols, rows, 1, 1)) {
+	    !resize_terminal(vt, cols, rows, 1, 1)) {
 		rt_free(vt);
 		return NULL;
 	}
@@ -202,11 +223,14 @@ bool rt_configure(
 }
 
 size_t rt_write(Vt *vt, const uint8_t *bytes, size_t len, uint8_t *out, size_t cap) {
+	vt->overflow = false;
 	vt->replies = (GhosttyBuffer){.ptr = out, .cap = cap};
 	ghostty_terminal_vt_write(vt->term, bytes, len);
 	size_t written = vt->replies.len;
+	bool overflow = vt->overflow;
 	vt->replies = (GhosttyBuffer){0};
-	return vt->overflow ? SIZE_MAX : written;
+	vt->overflow = false;
+	return overflow ? SIZE_MAX : written;
 }
 
 void rt_scroll(Vt *vt, int32_t delta) {
