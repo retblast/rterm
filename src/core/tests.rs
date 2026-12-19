@@ -1649,3 +1649,143 @@ fn output_within_the_scrollback_survives_across_sizes() {
         wait(&session, |s| s.exited);
     }
 }
+
+/// Renders the same text the pane would copy from a selection: the cells
+/// within [first,last]x[col..end_col] of the viewport, trimmed per line.
+fn visible_slice(
+    frame: &Snapshot,
+    first: usize,
+    col: usize,
+    last: usize,
+    end_col: usize,
+) -> String {
+    let mut lines = Vec::new();
+    for (row_index, line) in frame
+        .lines
+        .iter()
+        .enumerate()
+        .skip(first)
+        .take_while(|(row, _)| *row <= last)
+    {
+        let left = if row_index == first { col } else { 0 };
+        let right = if row_index == last {
+            end_col
+        } else {
+            line.len().saturating_sub(1)
+        };
+        let text: String = line
+            .iter()
+            .enumerate()
+            .filter(|(cell_col, _)| *cell_col >= left && *cell_col <= right)
+            .map(|(_, cell)| cell.text.as_str())
+            .collect();
+        lines.push(text.trim_end().to_owned());
+    }
+    lines.join("\n")
+}
+
+#[test]
+fn select_output_visible_selection_matches_the_copied_text() {
+    // A 40-column grid keeps the echoed command on one row and wraps the
+    // output payload onto several physical rows.
+    let options = SessionOptions::default();
+    let mut vt = Vt::with_options(Size::new(40, 6, 1, 1), &options).unwrap();
+    let mut history = super::history::History::default();
+    vt.write(b"prompt> cmd\r\n").unwrap();
+    history.on_marker(
+        super::command::MarkerKind::CommandStart,
+        vt.cursor().ok(),
+        &mut vt,
+    );
+    vt.write(b"line one\r\nlong-payload-that-wraps-and-more-content-to-wrap")
+        .unwrap();
+    history.on_marker(
+        super::command::MarkerKind::CommandFinish(Some(0)),
+        vt.cursor().ok(),
+        &mut vt,
+    );
+    let copied = history.last_output(&mut vt).unwrap().unwrap();
+    assert!(copied.text.contains("line one"), "{copied:?}");
+    assert!(copied.text.contains("long-payload"), "{copied:?}");
+    let selection = history.select_output(&mut vt).unwrap().unwrap();
+    let mut frame = Snapshot::default();
+    vt.update(&mut frame).unwrap();
+    let rows = frame.lines.len();
+    let cols = frame.lines.first().map(|line| line.len()).unwrap_or(0);
+    let first = selection.first.min(rows.saturating_sub(1));
+    let last = selection.last.min(rows.saturating_sub(1));
+    let col = selection.col.min(cols.saturating_sub(1));
+    let end_col = selection.end_col.min(cols.saturating_sub(1));
+    let visible = visible_slice(&frame, first, col, last, end_col);
+    assert_eq!(
+        visible, copied.text,
+        "the visible selection and the copied output must match"
+    );
+}
+
+#[test]
+fn export_joins_soft_wrapped_rows_into_logical_lines() {
+    let options = SessionOptions::default();
+    let mut vt = Vt::with_options(Size::new(40, 6, 1, 1), &options).unwrap();
+    vt.write(b"hello-world-hello-world-hello-world-hello-world\r\nsecond\r\n")
+        .unwrap();
+    let mut buf = Vec::new();
+    let exported = vt.scrollback(&mut buf).unwrap().to_owned();
+    assert!(
+        exported
+            .lines()
+            .any(|line| line == "hello-world-hello-world-hello-world-hello-world"),
+        "soft-wrapped rows must be joined, got {exported:?}"
+    );
+    assert!(
+        exported.lines().any(|line| line == "second"),
+        "{exported:?}"
+    );
+    assert!(!exported.contains("\n\n"), "{exported:?}");
+    assert_eq!(
+        exported.trim().lines().last(),
+        Some("second"),
+        "{exported:?}"
+    );
+}
+
+#[test]
+fn export_keeps_the_retained_tail_under_a_line_budget() {
+    // The line budget prunes whole rows. The retained tail is what the
+    // export can offer, and no trailing blank rows come along.
+    let options = SessionOptions {
+        scrollback_lines: 20,
+        ..Default::default()
+    };
+    let mut vt = Vt::with_options(Size::new(40, 6, 1, 1), &options).unwrap();
+    for i in 0..2000 {
+        vt.write(format!("row-{i:04}-xxxxxxxxxx\r\n").as_bytes())
+            .unwrap();
+    }
+    let total = vt.position().unwrap().0;
+    assert!(total < 2000, "the budget must prune: {total}");
+    let mut buf = Vec::new();
+    let exported = vt.scrollback(&mut buf).unwrap().to_owned();
+    assert!(exported.contains("row-1999-xxxxxxxxxx"), "{exported:?}");
+    assert!(!exported.contains("row-0000-xxxxxxxxxx"), "{exported:?}");
+    assert!(!exported.contains("\n\n"), "{exported:?}");
+    assert_eq!(
+        exported.trim().lines().last(),
+        Some("row-1999-xxxxxxxxxx"),
+        "{exported:?}"
+    );
+}
+
+#[test]
+fn successive_resizes_report_independently() {
+    // The mode 2048 report is per resize call: a second resize returns its
+    // own report, and a write after the second resize still works.
+    let mut vt = terminal();
+    vt.write(b"\x1b[?2048h").unwrap();
+    let first = vt.resize(Size::new(20, 5, 7, 13)).unwrap().to_owned();
+    assert!(first.starts_with(b"\x1b["), "{first:?}");
+    let second = vt.resize(Size::new(40, 9, 7, 13)).unwrap().to_owned();
+    assert!(second.starts_with(b"\x1b["), "{second:?}");
+    assert_ne!(first, second);
+    assert_eq!(vt.write(b"\x1b[6n").unwrap(), b"\x1b[1;1R");
+}
