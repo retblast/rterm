@@ -585,7 +585,26 @@ def split_button_session(home, _pid, pointer):
     (repo / ".git").mkdir(parents=True)
     (repo / ".git" / "HEAD").write_text("ref: refs/heads/feature/ux-check\n")
     enter('cd "$HOME/work/repo"')
-    wait_for(lambda: len(clusters()) >= 3, "git branch in the footer")
+
+    def branch_loaded(measured):
+        # The git chip is the second measured group: the context chip is
+        # unchanged, the layout differs from the plain one, the second
+        # group is wide, and the next group starts at least 14 px later.
+        if len(measured) < 3 or len(plain) < 2:
+            return False
+        if measured[0] != plain[0]:
+            return False
+        if measured == plain:
+            return False
+        if measured[1] == plain[1]:
+            return False
+        if measured[1][1] - measured[1][0] <= 40:
+            return False
+        if measured[2][0] - measured[1][1] < 14:
+            return False
+        return True
+
+    wait_for(lambda: branch_loaded(clusters()), "git branch in the footer")
     branch = clusters()
     assert branch[0] == plain[0], (branch, plain)
     assert branch[1][0] - branch[0][1] >= 14, branch
@@ -593,7 +612,7 @@ def split_button_session(home, _pid, pointer):
     assert branch[2][0] - branch[1][1] >= 14, branch
 
     enter('cd "$HOME/work"')
-    wait_for(lambda: len(clusters()) == len(plain), "git branch cleared")
+    wait_for(lambda: clusters() == plain, "git branch cleared")
     back = clusters()
     assert back[0] == plain[0], (back, plain)
     assert back[1][0] == plain[1][0], (back, plain)
@@ -1897,12 +1916,44 @@ def command_state_session(home, _pid, pointer):
 
 def frost_session(home, _pid, pointer):
     """Check that the menu softens a sharp colour boundary in the grid."""
+    def dialog_nodes():
+        def visit(node):
+            yield node
+            for child in node.get("nodes", []):
+                yield from visit(child)
+            for child in node.get("floating_nodes", []):
+                yield from visit(child)
+
+        yield from visit(sway("-t", "get_tree"))
+
+    def focused_dialog():
+        for node in dialog_nodes():
+            if not node.get("focused"):
+                continue
+            app_id = node.get("app_id") or ""
+            title = node.get("title") or node.get("name") or ""
+            if app_id == "rterm-preferences" or "preferences" in title.lower():
+                return node
+        return None
+
     def solid(colour):
         # The preferences window covers the centre of the output. Sample
         # the left padding strip inside the window, which always shows
         # the window background.
-        for y in (300, 520):
-            ppm = run("grim", "-g", f"446,{y} 1x1", "-t", "ppm", "-")
+        node = focused_dialog()
+        if node is None:
+            return False
+        rect = node.get("rect")
+        if not isinstance(rect, dict):
+            return False
+        x = rect.get("x", 0)
+        y = rect.get("y", 0)
+        width = rect.get("width", 0)
+        height = rect.get("height", 0)
+        if not (width > 0 and height > 0):
+            return False
+        for frac in (0.33, 0.66):
+            ppm = run("grim", "-g", f"{x + 6},{y + int(height * frac)} 1x1", "-t", "ppm", "-")
             if ppm.split(b"\n", 3)[3] != colour:
                 return False
         return True
@@ -1921,14 +1972,21 @@ def frost_session(home, _pid, pointer):
         return [green[y - 215] for y in (219, 233, 241, 253)]
 
     assert green_samples() == [0, 0, 255, 255], "Missing sharp grid boundary"
+    def settled_blur():
+        levels = green_samples()
+        return min(levels) > 180 and all(
+            b - a >= 2 for a, b in zip(levels, levels[1:])
+        )
+
     key("-k", "F10")
-    capture("glass")
+    # Intermediate frame: capture the card mid-emerge.
+    capture("glass-emerging", 0.15)
+    wait_for(settled_blur, "settled blurred panel")
+    capture("glass", 0)
     levels = green_samples()
     print("Menu green samples", levels, flush=True)
     # The two intermediate steps distinguish blur from a translucent tint.
-    assert min(levels) > 180 and all(
-        b - a >= 2 for a, b in zip(levels, levels[1:])
-    ), f"Missing frosted transition: {levels}"
+    assert settled_blur(), f"Missing frosted transition: {levels}"
 
     for n in (4, 5, 6, 3):
         scale = n / 3
@@ -1937,6 +1995,7 @@ def frost_session(home, _pid, pointer):
         )
         capture(f"glass-{n}", 1)
     key("-k", "End", "-k", "Return")
+    wait_for(lambda: focused_dialog() is not None, "preferences focused")
     capture("preferences")
     # The transparency row sits below the palette rows. The setting
     # reaches the window through the settings worker, so wait for the

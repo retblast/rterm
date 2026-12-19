@@ -1192,6 +1192,8 @@ impl Workspace {
                             progress,
                         );
                         let mut path = PathBuilder::fill();
+                        let points: Vec<Point<Pixels>> =
+                            points.iter().map(|p| *p + bounds.origin).collect();
                         path.add_polygon(&points, true);
                         if let Ok(path) = path.build() {
                             window.paint_path(path, rgb(0xedf4f9));
