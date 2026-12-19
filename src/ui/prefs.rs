@@ -100,11 +100,12 @@ enum RowAction {
     ReduceMotion,
     Notify(NotifyPolicy),
     StatusField(usize),
+    History(usize),
     Binding(usize),
     ResetShortcuts,
 }
 
-const ACTIONS: [RowAction; 35] = [
+const ACTIONS: [RowAction; 39] = [
     RowAction::Zoom(-1),
     RowAction::Zoom(1),
     RowAction::Zoom(0),
@@ -123,6 +124,10 @@ const ACTIONS: [RowAction; 35] = [
     RowAction::StatusField(3),
     RowAction::StatusField(4),
     RowAction::StatusField(5),
+    RowAction::History(0),
+    RowAction::History(1),
+    RowAction::History(2),
+    RowAction::History(3),
     RowAction::Binding(0),
     RowAction::Binding(1),
     RowAction::Binding(2),
@@ -140,6 +145,20 @@ const ACTIONS: [RowAction; 35] = [
     RowAction::Binding(14),
     RowAction::Binding(15),
     RowAction::ResetShortcuts,
+];
+
+/// Scrollback presets for the History section. The pair of limits is
+/// always set together: lines cap the rows, bytes cap the storage.
+/// "Unlimited" sets both to the largest accepted values.
+const HISTORY: [(&str, u64, u64); 4] = [
+    ("Small — 1,000 lines, 8 MiB", 1_000, 8 * 1024 * 1024),
+    ("Default — 10,000 lines, 32 MiB", 10_000, 32 * 1024 * 1024),
+    ("Large — 100,000 lines, 512 MiB", 100_000, 512 * 1024 * 1024),
+    (
+        "Unlimited — 1,000,000 lines, 4 GiB",
+        1_000_000,
+        4 * 1024 * 1024 * 1024,
+    ),
 ];
 
 const BINDINGS: [(&str, KeyBindingAction); 16] = [
@@ -307,6 +326,41 @@ impl Preferences {
         self.apply(SettingsUpdate::Reset(ResetTarget::KeyBindings), cx);
     }
 
+    fn set_history(&mut self, index: usize, cx: &mut Context<Self>) {
+        let (_, lines, bytes) = HISTORY[index];
+        let Some(handle) = self.handle.clone() else {
+            self.error = Some("The settings service is unavailable.".into());
+            cx.notify();
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            // The line and byte caps are stored independently. They are
+            // applied in sequence so either can be enforced on its own.
+            let lines = handle
+                .update(SettingsUpdate::SetHistoryMaxLines(lines))
+                .await;
+            let result = match lines {
+                Ok(_) => {
+                    handle
+                        .update(SettingsUpdate::SetHistoryMaxBytes(bytes))
+                        .await
+                }
+                Err(error) => Err(error),
+            };
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(settings) => {
+                        this.settings = settings;
+                        this.error = None;
+                    }
+                    Err(error) => this.error = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn activate(&mut self, index: usize, cx: &mut Context<Self>) {
         self.selected = index;
         match ACTIONS[index] {
@@ -335,6 +389,7 @@ impl Preferences {
                 }
                 self.apply(SettingsUpdate::SetStatusFields(fields), cx);
             }
+            RowAction::History(index) => self.set_history(index, cx),
             RowAction::Binding(index) => {
                 self.capturing = Some(BINDINGS[index].1);
                 self.capture_error = None;
@@ -611,10 +666,53 @@ impl Render for Preferences {
             );
         }
 
-        // ---- Shortcuts ---------------------------------------------------------
+        // ---- Scrollback ----------------------------------------------------
+        let mut history_rows = div().flex().flex_col().gap(px(2.));
+        for (offset, (label, lines, bytes)) in HISTORY.into_iter().enumerate() {
+            let index = 18 + offset;
+            let active = self.settings.history.max_lines == lines
+                && self.settings.history.max_bytes == bytes;
+            history_rows = history_rows.child(
+                div()
+                    .id(("history", offset))
+                    .role(Role::Button)
+                    .aria_selected(active || selected == index)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px(px(10.))
+                    .py(px(7.))
+                    .rounded(px(8.))
+                    .when(selected == index, |d| d.bg(selected_bg))
+                    .hover(|d| d.bg(rgba(WASH)))
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.selected = index;
+                        view.set_history(index, cx);
+                    }))
+                    .child(div().child(label))
+                    .when(active, |d| d.child(Icon::Check.draw(16., accent))),
+            );
+        }
+        let history_section = div()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .child(history_rows)
+            .child(
+                div()
+                    .px(px(10.))
+                    .py(px(2.))
+                    .text_size(px(11.))
+                    .text_color(rgb(SOFT))
+                    .child(
+                        "Applies to new sessions. Running terminals keep their current history.",
+                    ),
+            );
+
+        // ---- Shortcuts --------------------------------------------------------
         let mut binding_rows = div().flex().flex_col().gap(px(1.));
         for (index, (label, action)) in BINDINGS.iter().enumerate() {
-            let row = 18 + index;
+            let row = 22 + index;
             let capturing_this = self.capturing == Some(*action);
             let action = *action;
             let current = shortcut_label(self.settings.keybindings.get(action));
@@ -733,6 +831,8 @@ impl Render for Preferences {
                     .child(notify_row)
                     .child(section("Status bar"))
                     .child(status_rows)
+                    .child(section("Scrollback"))
+                    .child(history_section)
                     .child(section("Keyboard shortcuts"))
                     .child(
                         div().px(px(4.)).pb(px(4.)).child(
@@ -743,7 +843,7 @@ impl Render for Preferences {
                                 .text_color(rgb(SOFT))
                                 .px(px(4.))
                                 .rounded(px(4.))
-                                .when(selected == 34, |d| d.bg(selected_bg))
+                                .when(selected == 38, |d| d.bg(selected_bg))
                                 .hover(|d| d.text_color(rgb(INK)))
                                 .on_click(cx.listener(|view, _, _, cx| {
                                     view.selected = 34;
