@@ -686,14 +686,32 @@ impl Pane {
     pub fn copy_output(&mut self, cx: &mut Context<Self>) {
         let Some(session) = &self.session else { return };
         let receiver = session.copy_output();
-        cx.spawn(async move |this, cx| {
-            if let Ok(Some(text)) = receiver.recv().await
-                && !text.is_empty()
-            {
-                let _ = this.update(cx, |_pane, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.notice = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| match receiver.recv().await {
+            Ok(Some(output)) if !output.text.is_empty() => {
+                let partial = output.partial;
+                let _ = this.update(cx, |pane, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(output.text));
+                    if partial {
+                        pane.notice = Some("Copied the part still in the scrollback.".into());
+                        cx.notify();
+                    }
                 });
             }
+            Ok(Some(_)) => {
+                let _ = this.update(cx, |pane, cx| {
+                    pane.notice = Some("The last command printed nothing.".into());
+                    cx.notify();
+                });
+            }
+            Ok(None) => {
+                let _ = this.update(cx, |pane, cx| {
+                    pane.notice = Some("The last output is no longer in the scrollback.".into());
+                    cx.notify();
+                });
+            }
+            Err(_) => {}
         })
         .detach();
     }
@@ -702,8 +720,12 @@ impl Pane {
     pub fn select_output(&mut self, cx: &mut Context<Self>) {
         let Some(session) = &self.session else { return };
         let receiver = session.select_output();
+        self.notice = None;
+        cx.notify();
         cx.spawn(async move |this, cx| {
-            if let Ok(Some((first, col, last, end_col))) = receiver.recv().await {
+            let result = receiver.recv().await;
+            if let Ok(Some(selection)) = &result {
+                let selection = *selection;
                 let _ = this.update(cx, |pane, cx| {
                     let cols = pane
                         .snapshot
@@ -711,18 +733,35 @@ impl Pane {
                         .and_then(|frame| frame.lines.first())
                         .map_or(0, |line| line.len());
                     let rows = pane.snapshot.as_ref().map_or(0, |frame| frame.lines.len());
-                    let end_col = if last >= rows { cols } else { end_col };
-                    let last = last.min(rows.saturating_sub(1));
+                    let end_col = if selection.last >= rows {
+                        cols
+                    } else {
+                        selection.end_col
+                    };
+                    let last = selection.last.min(rows.saturating_sub(1));
                     pane.selection = Some(Selection::new(
                         Position {
-                            row: first,
-                            col: col.min(cols.saturating_sub(1)),
+                            row: selection.first,
+                            col: selection.col.min(cols.saturating_sub(1)),
                         },
                         Position {
                             row: last,
                             col: end_col.min(cols.saturating_sub(1)),
                         },
                     ));
+                    if selection.partial {
+                        pane.notice = Some("Selected the part still in the scrollback.".into());
+                    }
+                    cx.notify();
+                });
+                return;
+            }
+            if matches!(result, Ok(None)) {
+                let _ = this.update(cx, |pane, cx| {
+                    pane.notice = Some(
+                        "Last output is unavailable — it may have scrolled past the scrollback."
+                            .into(),
+                    );
                     cx.notify();
                 });
             }
