@@ -86,6 +86,7 @@
           pkgs.zsh
           pkgs.dbus
           pkgs.coreutils
+          pkgs.gitMinimal
         ];
         preCheck = ''
           export SHELL=${pkgs.bashInteractive}/bin/bash

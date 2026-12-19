@@ -200,6 +200,48 @@ pub(super) fn frost_light(window: &mut Window, bounds: Bounds<Pixels>, radius: f
     );
 }
 
+/// Radial white edge glow painted inside the client area by the shared
+/// soft-light helper. One thin 2px strip per edge; the strip is skipped
+/// when the pointer is more than 125px from that edge. The helper clamps
+/// the highlight to the strip, so no extra clip is needed.
+pub(super) fn edge_glow(window: &mut Window, bounds: Bounds<Pixels>) {
+    let cursor = window.mouse_position();
+    let width = f32::from(bounds.size.width);
+    let height = f32::from(bounds.size.height);
+    if width <= 0. || height <= 0. {
+        return;
+    }
+    let x = f32::from(cursor.x) - f32::from(bounds.origin.x);
+    let y = f32::from(cursor.y) - f32::from(bounds.origin.y);
+    let thickness = 2.;
+    let strips = [
+        (0., 0., width, thickness, y),
+        (0., height - thickness, width, thickness, height - y),
+        (0., 0., thickness, height, x),
+        (width - thickness, 0., thickness, height, width - x),
+    ];
+    for (origin_x, origin_y, strip_w, strip_h, distance) in strips {
+        if distance > 125. {
+            continue;
+        }
+        let px = (x - origin_x) / strip_w;
+        let py = (y - origin_y) / strip_h;
+        meniscus::paint_soft_light(
+            window,
+            Bounds {
+                origin: Point::new(origin_x.into(), origin_y.into()),
+                size: Size::new(strip_w.into(), strip_h.into()),
+            },
+            0.,
+            [px, py],
+            [125., 125.],
+            Rgba {
+                a: 0.54,
+                ..rgb(0xffffff)
+            },
+        );
+    }
+}
 #[derive(Default, Clone, Copy)]
 struct Light {
     x: f32,
@@ -431,7 +473,30 @@ impl Workspace {
             .tab_stop(true)
             .on_click(cx.listener(move |view, _, window, cx| view.execute(command, window, cx)));
         let base = meniscus::keyboard_focus(base, rgb(ring));
-        self.pressure(base, command, cx).child(content)
+        let press = self.motion.visual(command);
+        let idle = self.motion.reduced || self.high_contrast || press.amount == 0.;
+        let face = if idle {
+            content.into_any_element()
+        } else {
+            let [x, y] = press_position(self.motion.bounds, press.position);
+            let offset_x = (x - 0.5) * DEPTH * press.amount;
+            let offset_y = (y - 0.5) * DEPTH * press.amount;
+            if offset_x == 0. && offset_y == 0. {
+                content.into_any_element()
+            } else {
+                div()
+                    .relative()
+                    .flex()
+                    .size_full()
+                    .left(px(offset_x))
+                    .top(px(offset_y))
+                    .items_center()
+                    .justify_center()
+                    .child(content)
+                    .into_any_element()
+            }
+        };
+        self.pressure(base, command, cx).child(face)
     }
 
     pub(super) fn tool(

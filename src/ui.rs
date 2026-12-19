@@ -1,5 +1,7 @@
 //! Standalone session manager. The terminal pane has no dependency on this shell.
+mod branches;
 mod controls;
+mod memory;
 pub mod notebook;
 mod popup;
 mod prefs;
@@ -49,6 +51,7 @@ struct Tab {
     _metadata: Subscription,
     last_notice: u64,
     armed: Option<u64>,
+    sticky_failure: Option<i32>,
 }
 
 impl Tab {
@@ -73,6 +76,7 @@ struct TransferTab {
     title_prefix: String,
     last_notice: u64,
     armed: Option<u64>,
+    sticky_failure: Option<i32>,
 }
 
 /// One complete notebook group and all of its live panes.
@@ -124,6 +128,8 @@ pub struct Workspace {
     popup: Option<Popup>,
     popup_focus: FocusHandle,
     panel_motion: popup::PanelMotion,
+    memory_panel: Option<memory::MemoryPanel>,
+    branch_panel: Option<branches::BranchPanel>,
     toolbar: FocusHandle,
     choice: usize,
     scroll: ScrollHandle,
@@ -325,6 +331,8 @@ fn workspace_with_settings_and_start(
         popup: None,
         popup_focus: cx.focus_handle(),
         panel_motion: popup::PanelMotion::default(),
+        memory_panel: None,
+        branch_panel: None,
         toolbar: cx.focus_handle(),
         choice: 0,
         scroll: ScrollHandle::new(),
@@ -662,6 +670,10 @@ impl Workspace {
         if self.zoom.is_zoomed() && self.zoom.pane() != Some(pane) {
             self.zoom.clear();
         }
+        if pane != self.active {
+            self.memory_panel = None;
+            self.branch_panel = None;
+        }
         self.active = pane;
         self.remember_pane();
         self.layout_dirty = true;
@@ -954,6 +966,19 @@ impl Workspace {
                     continue;
                 }
                 evaluated = event.seq;
+                let previous = tab.sticky_failure;
+                match event.status {
+                    CommandStatus::Failure => {
+                        tab.sticky_failure = Some(event.exit_code.unwrap_or(1));
+                    }
+                    CommandStatus::Success => {
+                        tab.sticky_failure = None;
+                    }
+                    _ => {}
+                }
+                if tab.sticky_failure != previous {
+                    cx.notify();
+                }
                 let armed = tab.armed == Some(event.seq);
                 if armed {
                     tab.armed = None;
@@ -1023,6 +1048,7 @@ impl Workspace {
             _metadata: metadata,
             last_notice: 0,
             armed: None,
+            sticky_failure: None,
         });
     }
 
@@ -1196,6 +1222,7 @@ impl Workspace {
                 title_prefix: tab.title_prefix.clone(),
                 last_notice: tab.last_notice,
                 armed: tab.armed,
+                sticky_failure: tab.sticky_failure,
             });
         }
         Some(GroupTransfer { group, tabs })
@@ -1234,11 +1261,16 @@ impl Workspace {
                 _metadata: metadata,
                 last_notice: transfer_tab.last_notice,
                 armed: transfer_tab.armed,
+                sticky_failure: transfer_tab.sticky_failure,
             });
         }
         let focused = transfer.group.focused;
         self.tabs.extend(tabs);
         self.groups.push(transfer.group);
+        if focused != self.active {
+            self.memory_panel = None;
+            self.branch_panel = None;
+        }
         self.active = focused;
         self.remember_pane();
         self.layout_dirty = true;
@@ -1567,6 +1599,17 @@ impl Workspace {
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
+        if key.key.as_str() == "escape" {
+            let memory_closed = self.memory_panel.take().is_some();
+            let branch_closed = self.branch_panel.take().is_some();
+            if memory_closed || branch_closed {
+                window.prevent_default();
+                cx.stop_propagation();
+                self.focus_grid(window, cx);
+                cx.notify();
+                return;
+            }
+        }
         let closing = self.popup.is_some()
             && self
                 .panel_motion
@@ -1785,14 +1828,9 @@ impl Render for Workspace {
             && self.error_tint
             && active_failure(
                 active,
-                self.tabs.iter().map(|tab| {
-                    let failed = tab
-                        .pane
-                        .read(cx)
-                        .frame()
-                        .is_some_and(|frame| frame.command.status == CommandStatus::Failure);
-                    (tab.pane_id, failed)
-                }),
+                self.tabs
+                    .iter()
+                    .map(|tab| (tab.pane_id, tab.sticky_failure.is_some())),
             );
         let target = if failed { 1. } else { 0. };
         if self.error_to != target {
@@ -1871,9 +1909,25 @@ impl Render for Workspace {
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::release))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::release))
+            .when(blur, |layer| {
+                layer.child(
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, _, window, _| {
+                            controls::edge_glow(window, bounds);
+                        },
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+            })
             .child(self.strip(window, cx))
             .child(self.sheet(window, cx))
             .child(footer)
+            .when_some(self.memory_panel_element(), |root, panel| root.child(panel))
+            .when_some(self.branch_panel_element(cx), |root, panel| {
+                root.child(panel)
+            })
             .when_some(self.popup, |root, popup| {
                 root.child(self.panel(popup, panel_progress, window, cx))
             })
