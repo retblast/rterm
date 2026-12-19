@@ -144,6 +144,15 @@ body{--accent:var(--a);--button-glint:#ffffff46;--frost:linear-gradient(135deg,v
 .modern .tab .tool:hover{background-color:#8aa2b81c}
 .modern .stand .tab.current .tool{--button-glint:#ffffff22}
 .tabs>.icon{align-self:flex-end;margin:0 0 3px 7px}
+.stand .tab{width:116px;transition:width .16s ease-out}
+html.alt-tabs .stand .tab:hover{width:236px}
+.stand .tab .title{flex:1 1 auto;min-width:0;display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.stand .tab .title>span{display:inline-block;vertical-align:top;transition:transform 3.2s linear}
+html.alt-tabs .stand .tab:hover .title{text-overflow:clip}
+html.alt-tabs .stand .tab:hover .title>span{transform:translateX(var(--title-shift,0px))}
+@media (prefers-reduced-motion:reduce){
+ .stand .tab,.stand .tab .title>span{transition:none}
+}
 .paper,.stand .screen:first-child{border-top-left-radius:0}
 .paper{box-shadow:0 6px 18px #192b3c20,0 1px 4px #192b3c24}
 .frame:has(.tabs:not(:has(.tab))) .paper{border-top-left-radius:14px}
@@ -236,12 +245,16 @@ function tree(){
  }).join('')
 }
 function tab(f,selected,term=false){
- return '<div class="tab '+(selected?'current':!term&&split&&f===right?'peer':'')+'">'+btn((term?'session:':'file:')+f,term?'bash '+f:f,term?'term':'file')+tool((term?'kill:':'close:')+f,'close','Close '+f,'close')+'</div>'
+ return '<div class="tab '+(selected?'current':!term&&split&&f===right?'peer':'')+'">'+btn((term?'session:':'file:')+f,term?'<span class="title"><span>'+esc('bash '+f)+'</span></span>':f,term?'term':'file')+tool((term?'kill:':'close:')+f,'close','Close '+f,'close')+'</div>'
 }
 function screen(n){
  return '<div class="screen" data-screen="'+n+'">'+logs[n]+'<div class="row"><b>harbor</b><em>~/Projects/harbor</em>$ <input placeholder=" " spellcheck="false" autocomplete="off" aria-label="Simulated shell '+n+'" data-shell="'+n+'"></div></div>'
 }
+let sBranch='feature/ux-check',sCwd='~/Projects/harbor',sDims='120 × 34'
 function popup(){
+ if(index===8&&pop==='branch')return '<div class="menu glass card bottom">'+['main','feature/ux-check','release/1.4'].map(b=>btn('branch:'+b,b,b===sBranch?'check':'')).join('')+'</div>'
+ if(index===8&&pop==='memory')return '<div class="menu glass card bottom"><div>Foreground · 248 MB</div><div>rterm · 82 MB</div><div>GPU · unavailable</div></div>'
+ if(index===8&&pop==='cwd')return '<div class="menu glass card bottom">'+esc(sCwd)+'</div>'
  let rows=pop==='menu'?[['new','New file','Ctrl N'],['open','Open file…','Ctrl O'],['project',project?'Close project':'Open project…'],['split',split?'Join panes':'Split editor'],['term','Toggle terminal','Ctrl `'],['prefs','Preferences'],['plugins','Plugins','3 active'],['help','Keyboard shortcuts'],['about','About rcodE']]:pop==='lf'?['LF','CRLF','CR'].map((l,i)=>['ending:'+l,l,['Unix & macOS','Windows','Classic Mac OS'][i]]):pop==='open'?files.slice(8,13).map(f=>['file:'+f,f]):pop==='sessions'?sessions.map(n=>['session:'+n,'bash '+n]):pop==='prefs'?[['blue','Harbor blue'],['green','Pine green'],['purple','Iris purple']]:[]
  let titles={lf:'Line endings',open:'Open file',prefs:'Accent presets',help:'Keyboard shortcuts',sessions:'Sessions',about:'rcodE · Meniscus 0.5',closed:'Window closed'}
  return '<div class="menu glass card '+(pop==='lf'?'bottom':'')+'">'+(titles[pop]?'<h3>'+titles[pop]+'</h3>':'')+(pop==='open'?'<input id="find" type="search" placeholder="Find a file" aria-label="Find a file">':'')+rows.map(([a,l,s])=>btn(a,l+'<small>'+(s||'')+'</small>',pop==='menu'?(a==='project'&&project?'off':a):a==='ending:'+ending?'check':'',pop==='menu'&&['split','prefs','help'].includes(a)?'group-start':'')).join('')+(pop==='lf'?'<small>Applies to '+left+'</small>':pop==='help'?'Ctrl O · Open file<br>Ctrl N · New file<br>Ctrl ` · Terminal<br>Alt + close · Close both panes<br>Esc · Dismiss':pop==='about'?'Interactive design study. Files and shell output are simulated.':pop.startsWith('info:')?esc(pop.slice(5))+' · Preview only':pop==='closed'?btn('restore','Reopen','plus','action'):'')+'</div>'
@@ -255,6 +268,7 @@ function render(){
  let paper=stand?'':'<section class="paper"><div class="crumb">'+(project?'src　›　harbor　›　':'')+(left||'No file selected')+(left===P?'　<b>PluginManager</b>':'')+'</div><div class="panes">'+code(left)+(split?code(right):'')+'</div></section>'
  let term=terminal?'<section class="term">'+(stand?'':'<div class="termhead"><strong>Terminal</strong>'+btn('sessions','bash '+session,'term','well')+'<span class="grow muted">~/Projects/harbor</span>'+tool('spawn','plus','New shell')+tool('term','close','Hide terminal')+'</div>')+'<div class="panes">'+screen(session)+(stand&&termSplit?screen(sessions.find(x=>x!==session)):'')+'</div></section>':''
  let status='<footer>'+(project?icon('branch')+'main ':'')+(stand?'':tool('term','term','Toggle terminal',terminal?'selected':''))+'<span class="grow"></span>'+(stand?'<span>Simulated shell · type help</span>': '<span class="wide">Ln 21, Col 45　　 Spaces: 4　</span> UTF-8 '+btn('lf',ending,'down',pop==='lf'?'selected':'')+' Python')+'<span class="wide">　248 MB</span></footer>'
+ if(index===8)status='<footer><span style="display:inline-flex;align-items:center;gap:5px"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 7.5 8 3l5.5 4.5"/><path d="M4.5 6.5V13h7V6.5"/></svg>Local</span>'+btn('branch',sBranch,'branch',pop==='branch'?'selected':'')+btn('cwd',sCwd,'',pop==='cwd'?'selected':'','Working directory')+'<span class="grow"></span><span>'+sDims+'</span><span>bash</span>'+btn('memory','<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><rect x="2" y="4" width="12" height="8" rx="1.5"/><path d="M5 2v2M8 2v2M11 2v2M5 12v2M8 12v2M11 12v2"/></svg>248 MB','',pop==='memory'?'selected':'','Memory')+'</footer>'
  $('frame').innerHTML=pop==='closed'?popup():(stand?'':sidebar)+'<main>'+top+paper+term+status+'</main>'+(pop?popup():'')+(alt&&split?'<div class="tip">Alt　Close both files</div>':'')
  if(alt&&split){let b=document.querySelector('[data-a="close:'+left+'"]');if(b)document.querySelector('.tip').style.left=(b.getBoundingClientRect().left-$('frame').getBoundingClientRect().left)+'px'}
  document.querySelectorAll('[data-shell]').forEach(t=>t.value=drafts[t.dataset.shell]||'');const trigger=document.querySelector('.tools button:last-child')
@@ -267,6 +281,9 @@ function render(){
 }
 function action(a,held=false){
  let [k,v]=a.split(':'),prior=pop;pop=''
+ if(index===8&&k==='branch'){v?sBranch=v:pop=prior==='branch'?'':'branch'}
+ if(index===8&&k==='memory'){pop=prior==='memory'?'':'memory'}
+ if(index===8&&k==='cwd'){pop=prior==='cwd'?'':'cwd'}
  if(['menu','prefs','open','lf','sessions','help','about'].includes(k))pop=prior===k?'':k
  if(k==='project')return preset(project?9:1)
  if(k==='info')pop=a
@@ -323,6 +340,13 @@ $('frame').onclick=e=>{
 }
 document.oninput=e=>{if(e.target.dataset.shell)drafts[e.target.dataset.shell]=e.target.value;if(e.target.id==='find')document.querySelectorAll('.menu button').forEach(b=>b.hidden=!b.textContent.toLowerCase().includes(e.target.value.toLowerCase()))}
 document.onkeyup=e=>{if(e.key==='Alt'&&alt){alt=false;document.querySelector('.tip')?.remove()}}
+const titleShift=t=>{let o=t&&t.querySelector('.title');if(!o)return;let i=o.querySelector('span');if(!i)return;o.style.setProperty('--title-shift','-'+Math.max(0,o.scrollWidth-o.clientWidth)+'px')}
+addEventListener('keydown',e=>{if(e.key==='Alt'&&!e.repeat){document.documentElement.classList.add('alt-tabs');titleShift(document.querySelector('.stand .tab:hover'))}})
+addEventListener('keyup',e=>{if(e.key==='Alt')document.documentElement.classList.remove('alt-tabs')})
+addEventListener('blur',()=>{document.documentElement.classList.remove('alt-tabs');document.querySelectorAll('.stand .tab .title').forEach(o=>o.style.setProperty('--title-shift','0px'))})
+document.addEventListener('mouseover',e=>{if(document.documentElement.classList.contains('alt-tabs'))titleShift(e.target.closest&&e.target.closest('.stand .tab'))})
+document.addEventListener('mouseout',e=>{let t=e.target.closest&&e.target.closest('.stand .tab');if(t)t.querySelector('.title')?.style.setProperty('--title-shift','0px')})
+document.addEventListener('transitionend',e=>{let t=e.target;if(document.documentElement.classList.contains('alt-tabs')&&t.classList&&t.classList.contains('tab'))titleShift(t)})
 document.onkeydown=e=>{
  if(e.key==='Alt'&&split&&left&&right&&!alt){alt=true;let tip=document.createElement('div');tip.className='tip';tip.textContent='Alt　Close both files';tip.style.left='40%';$('frame').append(tip)}
  let n=e.target.dataset.shell
