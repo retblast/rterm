@@ -255,7 +255,7 @@ def check_status(home):
         wait_for(preferences_visible, "mapped preferences")
 
     open_preferences()
-    key("-k", "Home", *(["-k", "Down"] * 18), "-k", "Return")
+    key("-k", "Home", *(["-k", "Down"] * 22), "-k", "Return")
     time.sleep(0.25)
     key("-M", "ctrl", "-M", "shift", "-k", "n")
     time.sleep(0.6)
@@ -272,7 +272,7 @@ def check_status(home):
     shortcut("w")
     wait_for(lambda: live_shells() == 1, "edited shortcut tab closed")
     open_preferences()
-    key("-k", "Home", *(["-k", "Down"] * 34), "-k", "Return")
+    key("-k", "Home", *(["-k", "Down"] * 38), "-k", "Return")
     wait_for(lambda: "new_tab =" not in config_text(), "reset shortcut")
     time.sleep(0.25)
     key("-k", "Escape")
