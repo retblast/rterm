@@ -1675,7 +1675,8 @@ impl Render for Workspace {
         let panel_progress = self.panel_motion.progress(panel_now, self.motion.reduced);
         if panel_progress != self.panel_motion.target() {
             window.request_animation_frame();
-        } else if self.panel_motion.closing() && self.popup.is_some() && panel_progress == 0.0 {
+        } else if panel_progress == 0.0 && self.panel_motion.target() == 0.0 && self.popup.is_some()
+        {
             self.popup = None;
             self.focus_grid(window, cx);
         }
