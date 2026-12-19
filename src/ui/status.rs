@@ -35,6 +35,7 @@ impl Status {
         Self(FIELDS.map(|(_, key, _)| fields.iter().any(|item| item.trim() == key)))
     }
     /// Returns the enabled field names in display order.
+    #[cfg(test)]
     pub fn fields(&self) -> Vec<String> {
         FIELDS
             .iter()

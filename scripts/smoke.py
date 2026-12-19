@@ -134,6 +134,7 @@ def compositor(home):
 default_border none
 output HEADLESS-1 mode 1360x928 scale 1
 seat seat0 fallback true
+for_window [app_id="rterm-preferences"] floating enable, move position center, resize set 480 620
 """)
     log = output / "sway.log"
     with log.open("wb") as file:
@@ -216,10 +217,10 @@ def check_status(home):
     assert ink(10) > 60, "Missing working directory"
     before = ink(990)
     key("-k", "F10", "-k", "End", "-k", "Return")
-    # Preferences extends below the main menu. Wait until its last row
-    # covers the dark grid before sending keys to the new focus target.
+    # Preferences opens as its own window. Wait until it is mapped before
+    # sending keys to the new focus target.
     def preferences_visible():
-        pixel = run("grim", "-g", "1270,431 1x1", "-t", "ppm", "-")
+        pixel = run("grim", "-g", "446,300 1x1", "-t", "ppm", "-")
         return min(pixel.split(b"\n", 3)[3]) > 150
 
     wait_for(preferences_visible, "mapped preferences")
@@ -254,7 +255,7 @@ def check_status(home):
         wait_for(preferences_visible, "mapped preferences")
 
     open_preferences()
-    key("-k", "Home", *(["-k", "Down"] * 18), "-k", "Return")
+    key("-k", "Home", *(["-k", "Down"] * 22), "-k", "Return")
     time.sleep(0.25)
     key("-M", "ctrl", "-M", "shift", "-k", "n")
     time.sleep(0.6)
@@ -271,7 +272,7 @@ def check_status(home):
     shortcut("w")
     wait_for(lambda: live_shells() == 1, "edited shortcut tab closed")
     open_preferences()
-    key("-k", "Home", *(["-k", "Down"] * 34), "-k", "Return")
+    key("-k", "Home", *(["-k", "Down"] * 38), "-k", "Return")
     wait_for(lambda: "new_tab =" not in config_text(), "reset shortcut")
     time.sleep(0.25)
     key("-k", "Escape")
@@ -1891,10 +1892,11 @@ def command_state_session(home, _pid, pointer):
 def frost_session(home, _pid, pointer):
     """Check that the menu softens a sharp colour boundary in the grid."""
     def solid(colour):
-        # Sample above and below the boundary at y=237. Keep both rows
-        # away from the focused row, which carries a tint in both modes.
-        for y in (134, 355):
-            ppm = run("grim", "-g", f"1270,{y} 1x1", "-t", "ppm", "-")
+        # The preferences window covers the centre of the output. Sample
+        # the left padding strip inside the window, which always shows
+        # the window background.
+        for y in (300, 520):
+            ppm = run("grim", "-g", f"446,{y} 1x1", "-t", "ppm", "-")
             if ppm.split(b"\n", 3)[3] != colour:
                 return False
         return True

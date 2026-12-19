@@ -3,7 +3,7 @@
 //! cannot expose the window through their shared baseline.
 use super::{
     Axis, Command, Popup, Workspace,
-    controls::Icon,
+    controls::{Icon, mix},
     tree::{PaneId, TabId},
 };
 use gpui_kit::{prelude::*, *};
@@ -649,6 +649,11 @@ impl Workspace {
                     Command::Show(Popup::Menu),
                     self.tool(Command::Show(Popup::Menu), "Menu", Icon::Menu, cx)
                         .aria_expanded(self.popup.is_some())
+                        .when(self.popup.is_some(), |d| {
+                            d.bg(rgba(
+                                (mix(0xffffff, cx.global::<super::Theme>().accent, 15) << 8) | 0xb8,
+                            ))
+                        })
                         .ml(px(5.))
                         .mb(px(5.)),
                 ),
