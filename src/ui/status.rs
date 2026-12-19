@@ -188,6 +188,41 @@ impl Workspace {
                     .min_w_0()
                     .truncate()
                     .text_ellipsis_start()
+                    .id("directory-path")
+                    .when(
+                        frame.is_some() && !path.is_empty() && pane.target_is_local(),
+                        |d| {
+                            let directory = pane.cwd();
+                            d.focusable()
+                                .tab_stop(true)
+                                .role(Role::Button)
+                                .aria_label(format!("Open {path} in the file manager"))
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    let directory = directory.clone();
+                                    cx.background_executor()
+                                        .spawn(async move {
+                                            let safe = directory.is_absolute()
+                                                && std::fs::metadata(&directory)
+                                                    .map(|m| m.is_dir())
+                                                    .unwrap_or(false);
+                                            if !safe {
+                                                return;
+                                            }
+                                            if let Ok(mut child) =
+                                                std::process::Command::new("xdg-open")
+                                                    .arg(&directory)
+                                                    .stdin(std::process::Stdio::null())
+                                                    .stdout(std::process::Stdio::null())
+                                                    .stderr(std::process::Stdio::null())
+                                                    .spawn()
+                                            {
+                                                let _ = child.wait();
+                                            }
+                                        })
+                                        .detach();
+                                }))
+                        },
+                    )
                     .child(path),
             )
             .when(width > 740. && self.peer().is_some(), |d| {
