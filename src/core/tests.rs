@@ -1042,9 +1042,9 @@ fn last_output_copies_text_without_prompt_or_echo() {
     });
     let output = session.copy_output().recv_blocking().unwrap();
     let output = output.expect("output range");
-    assert!(output.contains("first-line"), "{output:?}");
-    assert!(!output.contains("echo first-line"), "{output:?}");
-    assert!(!output.contains("prompt>"), "{output:?}");
+    assert!(output.text.contains("first-line"), "{output:?}");
+    assert!(!output.text.contains("echo first-line"), "{output:?}");
+    assert!(!output.text.contains("prompt>"), "{output:?}");
 
     // An empty command keeps an empty range, not a missing one.
     let seq = session.snapshot().command.seq;
@@ -1053,7 +1053,7 @@ fn last_output_copies_text_without_prompt_or_echo() {
         s.command.seq > seq && s.command.status == CommandStatus::Success
     });
     let output = session.copy_output().recv_blocking().unwrap();
-    assert_eq!(output.as_deref(), Some(""));
+    assert_eq!(output.map(|text| text.text).as_deref(), Some(""));
 
     // Repeated commands replace the range instead of appending to it.
     let seq = session.snapshot().command.seq;
@@ -1062,8 +1062,8 @@ fn last_output_copies_text_without_prompt_or_echo() {
         s.command.seq > seq && s.command.status == CommandStatus::Success
     });
     let output = session.copy_output().recv_blocking().unwrap().unwrap();
-    assert!(output.contains("second-line"), "{output:?}");
-    assert!(!output.contains("first-line"), "{output:?}");
+    assert!(output.text.contains("second-line"), "{output:?}");
+    assert!(!output.text.contains("first-line"), "{output:?}");
 
     session.send(b"exit\r".to_vec());
     wait(&session, |s| s.exited);
@@ -1154,7 +1154,7 @@ fn tracked_ranges_follow_the_cursor_and_read_text() {
         &mut vt,
     );
     let output = history.last_output(&mut vt).unwrap().unwrap();
-    assert_eq!(output, "first-line");
+    assert_eq!(output.text, "first-line");
 }
 
 #[test]
@@ -1174,7 +1174,7 @@ fn output_without_a_trailing_newline_keeps_its_last_row() {
         &mut vt,
     );
     let output = history.last_output(&mut vt).unwrap().unwrap();
-    assert_eq!(output, "x");
+    assert_eq!(output.text, "x");
 }
 
 #[test]
@@ -1196,7 +1196,7 @@ fn output_starts_after_input_echo_on_a_shared_row() {
         &mut vt,
     );
     let output = history.last_output(&mut vt).unwrap().unwrap();
-    assert_eq!(output, "first");
+    assert_eq!(output.text, "first");
 }
 
 #[test]
@@ -1218,7 +1218,7 @@ fn output_on_the_command_row_keeps_its_first_column() {
         &mut vt,
     );
     let output = history.last_output(&mut vt).unwrap().unwrap();
-    assert_eq!(output, "x");
+    assert_eq!(output.text, "x");
 }
 
 #[test]
@@ -1238,39 +1238,65 @@ fn ranges_survive_reflow() {
         vt.cursor().ok(),
         &mut vt,
     );
-    assert_eq!(history.last_output(&mut vt).unwrap().as_deref(), Some(text));
+    assert_eq!(
+        history
+            .last_output(&mut vt)
+            .unwrap()
+            .map(|o| o.text)
+            .as_deref(),
+        Some(text)
+    );
     // Narrower columns reflow the row. The tracked range still covers it.
     vt.resize(Size::new(10, 4, 1, 1)).unwrap();
     let output = history.last_output(&mut vt).unwrap().unwrap();
-    assert!(output.contains("alpha"), "{output:?}");
-    assert!(output.contains("gamma"), "{output:?}");
-    assert!(!output.contains("echo text"), "{output:?}");
+    assert!(output.text.contains("alpha"), "{output:?}");
+    assert!(output.text.contains("gamma"), "{output:?}");
+    assert!(!output.text.contains("echo text"), "{output:?}");
 }
 
 #[test]
-fn a_pruned_range_is_missing_rather_than_empty() {
-    let mut vt = terminal();
+fn a_pruned_start_falls_back_to_the_retained_tail() {
+    let options = SessionOptions {
+        scrollback_lines: 200,
+        scrollback_bytes: 1 << 20,
+        ..Default::default()
+    };
+    let mut vt = Vt::with_options(Size::new(24, 4, 1, 1), &options).unwrap();
     let mut history = super::history::History::default();
-    vt.write(b"prompt> echo first\r\n").unwrap();
+    vt.write(b"prompt> seq 1 2000\r\n").unwrap();
     history.on_marker(
         super::command::MarkerKind::CommandStart,
         vt.cursor().ok(),
         &mut vt,
     );
-    vt.write(b"first\r\n").unwrap();
+    for line in 0..2000 {
+        vt.write(format!("line{line}\r\n").as_bytes()).unwrap();
+    }
     history.on_marker(
         super::command::MarkerKind::CommandFinish(Some(0)),
         vt.cursor().ok(),
         &mut vt,
     );
-    assert_eq!(
-        history.last_output(&mut vt).unwrap().as_deref(),
-        Some("first")
-    );
-    // Push the range out of the retained history.
-    let line = "x\r\n".repeat(1024);
-    for _ in 0..16 {
-        vt.write(line.as_bytes()).unwrap();
+    // The start anchor is 2000 rows younger than the output start but
+    // the buffer holds only the tail, so the start is gone while the
+    // end is retained. The fallback reports that tail as partial.
+    let pruned = history
+        .last_output(&mut vt)
+        .unwrap()
+        .expect("the retained tail stays copyable");
+    assert!(pruned.partial);
+    assert!(pruned.text.lines().any(|line| line == "line1999"));
+    assert!(!pruned.text.lines().any(|line| line == "line0"));
+    let selected = history
+        .select_output(&mut vt)
+        .unwrap()
+        .expect("the retained tail stays selectable");
+    assert!(selected.partial);
+    assert_eq!(selected.first, 0);
+    // Write far past the end anchor as well. Both anchors are gone, so
+    // there is nothing left to report.
+    for line in 0..2000 {
+        vt.write(format!("more{line}\r\n").as_bytes()).unwrap();
     }
     assert_eq!(history.last_output(&mut vt).unwrap(), None);
 }
@@ -1296,10 +1322,10 @@ fn multiline_prompts_keep_the_output_range_clean() {
         s.command.seq > seq && s.command.status == CommandStatus::Success
     });
     let output = session.copy_output().recv_blocking().unwrap().unwrap();
-    assert!(output.contains("payload"), "{output:?}");
-    assert!(!output.contains("first-line"), "{output:?}");
-    assert!(!output.contains("second-line"), "{output:?}");
-    assert!(!output.contains("echo payload"), "{output:?}");
+    assert!(output.text.contains("payload"), "{output:?}");
+    assert!(!output.text.contains("first-line"), "{output:?}");
+    assert!(!output.text.contains("second-line"), "{output:?}");
+    assert!(!output.text.contains("echo payload"), "{output:?}");
 
     session.send(b"exit\r".to_vec());
     wait(&session, |s| s.exited);
@@ -1325,7 +1351,7 @@ fn an_adjacent_prompt_does_not_enter_the_output() {
     // after the finish marker. Neither may join the copied output.
     vt.write(b"prompt> typed").unwrap();
     let output = history.last_output(&mut vt).unwrap().unwrap();
-    assert_eq!(output, "x");
+    assert_eq!(output.text, "x");
 }
 
 #[test]
@@ -1345,11 +1371,25 @@ fn an_adjacent_prompt_stays_out_after_reflow() {
         &mut vt,
     );
     vt.write(b"prompt> ").unwrap();
-    assert_eq!(history.last_output(&mut vt).unwrap().as_deref(), Some("x"));
+    assert_eq!(
+        history
+            .last_output(&mut vt)
+            .unwrap()
+            .map(|o| o.text)
+            .as_deref(),
+        Some("x")
+    );
     // The finish cell follows the text through reflow even when the next
     // prompt wraps onto the same logical line.
     vt.resize(Size::new(4, 4, 1, 1)).unwrap();
-    assert_eq!(history.last_output(&mut vt).unwrap().as_deref(), Some("x"));
+    assert_eq!(
+        history
+            .last_output(&mut vt)
+            .unwrap()
+            .map(|o| o.text)
+            .as_deref(),
+        Some("x")
+    );
 }
 
 #[test]
@@ -1370,7 +1410,7 @@ fn a_multiline_output_stops_before_the_adjacent_prompt() {
     );
     vt.write(b"prompt> ").unwrap();
     let output = history.last_output(&mut vt).unwrap().unwrap();
-    assert_eq!(output, "a\nb");
+    assert_eq!(output.text, "a\nb");
 }
 
 #[test]
@@ -1386,18 +1426,23 @@ fn copy_output_stops_before_the_next_prompt() {
     wait(&session, |s| text(s).contains("xprompt>"));
 
     let output = session.copy_output().recv_blocking().unwrap().unwrap();
-    assert_eq!(output, "x");
+    assert_eq!(output.text, "x");
 
     // The selection ends on the output cell, not on the prompt cell.
-    let (first, first_col, last, last_col) =
-        session.select_output().recv_blocking().unwrap().unwrap();
+    let selection = session.select_output().recv_blocking().unwrap().unwrap();
+    let (first, first_col, last, last_col) = (
+        selection.first,
+        selection.col,
+        selection.last,
+        selection.end_col,
+    );
     assert_eq!((first, first_col), (last, 0));
     assert_eq!(last_col, 0);
 
     // Reflow keeps the finish cell on the output side of the boundary.
     session.resize(8, 8);
     let output = session.copy_output().recv_blocking().unwrap().unwrap();
-    assert_eq!(output, "x");
+    assert_eq!(output.text, "x");
 
     session.send(b"\r".to_vec());
     wait(&session, |s| s.exited);
@@ -1424,8 +1469,14 @@ fn selecting_the_last_output_reports_its_rows() {
         s.command.seq > seq && s.command.status == CommandStatus::Success
     });
     let output = session.copy_output().recv_blocking().unwrap().unwrap();
-    assert_eq!(output, "one\ntwo");
-    let (first, col, last, last_col) = session.select_output().recv_blocking().unwrap().unwrap();
+    assert_eq!(output.text, "one\ntwo");
+    let selection = session.select_output().recv_blocking().unwrap().unwrap();
+    let (first, col, last, last_col) = (
+        selection.first,
+        selection.col,
+        selection.last,
+        selection.end_col,
+    );
     assert_eq!(col, 0);
     // A trailing newline makes the last output row run to the row end.
     assert_eq!(last_col, 79);
@@ -1539,13 +1590,27 @@ fn last_output_session(command_lines: usize, scrollback_lines: usize) -> Session
 }
 
 #[test]
-fn output_larger_than_the_scrollback_is_reported_missing() {
+fn output_larger_than_the_scrollback_falls_back_to_the_retained_tail() {
     // The start of the range is pruned before the command finishes, so
-    // the tracked range dies. Copy and select report nothing rather
-    // than a clipped range, and the export keeps the retained tail.
+    // the tracked start anchor dies. Copy and select fall back to the
+    // rows that survive: the oldest retained row through the end of the
+    // output, marked as partial. The export always keeps the tail.
     let session = last_output_session(5000, 1000);
-    assert_eq!(session.copy_output().recv_blocking().unwrap(), None);
-    assert_eq!(session.select_output().recv_blocking().unwrap(), None);
+    let copied = session
+        .copy_output()
+        .recv_blocking()
+        .unwrap()
+        .expect("the retained tail stays copyable");
+    assert!(copied.partial);
+    assert!(copied.text.contains("5000"), "{:?}", copied.text);
+    assert_ne!(copied.text.lines().next(), Some("1"), "{:?}", copied.text);
+    let selected = session
+        .select_output()
+        .recv_blocking()
+        .unwrap()
+        .expect("the retained tail stays selectable");
+    assert!(selected.partial);
+    assert_eq!(selected.first, 0);
     let exported = session
         .export_scrollback()
         .recv_blocking()
@@ -1567,13 +1632,19 @@ fn output_within_the_scrollback_survives_across_sizes() {
             .recv_blocking()
             .unwrap()
             .expect("output is available inside the budget");
-        assert!(copied.contains(&format!("{rows}")), "{copied}");
+        assert!(
+            copied.text.contains(&format!("{rows}")),
+            "{:?}",
+            copied.text
+        );
+        assert!(!copied.partial);
         let selected = session
             .select_output()
             .recv_blocking()
             .unwrap()
             .expect("output is selectable inside the budget");
-        assert!(selected.0 <= selected.2);
+        assert!(selected.first <= selected.last);
+        assert!(!selected.partial);
         session.send(b"exit\r".to_vec());
         wait(&session, |s| s.exited);
     }

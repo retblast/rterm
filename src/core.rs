@@ -11,8 +11,31 @@ pub use command::{CommandEvent, CommandEventKind, CommandState, CommandStatus, d
 pub use graphics::{Graphics, Image, Placement};
 pub use history::Direction;
 pub use search::{SearchDirection, SearchOptions};
+/// Text of the last command output.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputText {
+    /// The command output, without the prompt or the echoed command.
+    pub text: String,
+    /// True when the start of the range was pruned from the scrollback.
+    /// `text` then holds only the rows that are still retained.
+    pub partial: bool,
+}
+
 /// Inclusive start row, start column, end row and end column in the viewport.
-pub type OutputSelection = (usize, usize, usize, usize);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OutputSelection {
+    /// First row, relative to the viewport top.
+    pub first: usize,
+    /// First column on the first row.
+    pub col: usize,
+    /// Last row, relative to the viewport top.
+    pub last: usize,
+    /// Last column on the last row.
+    pub end_col: usize,
+    /// True when the start of the range was pruned from the scrollback.
+    /// The selection then starts at the oldest retained row.
+    pub partial: bool,
+}
 
 use pty::Pty;
 use std::{
@@ -212,7 +235,7 @@ enum Input {
     Focus(bool),
     Mouse(u16, u16, u8, u8),
     /// Ask the worker for the text of the last command output.
-    CopyOutput(async_channel::Sender<Option<String>>),
+    CopyOutput(async_channel::Sender<Option<OutputText>>),
     /// Ask the worker to move the viewport to the last command output and
     /// report the selected rows and the first selected column.
     SelectOutput(async_channel::Sender<Option<OutputSelection>>),
@@ -432,10 +455,10 @@ impl Session {
 
     /// Request the text of the last command output. The worker owns the
     /// terminal, so it answers on the returned channel. None means the
-    /// tracked range is gone (it was pruned from the scrollback) or the
-    /// command never produced one. An empty string means the command
-    /// printed nothing.
-    pub fn copy_output(&self) -> async_channel::Receiver<Option<String>> {
+    /// output is not retrievable at all: its end was pruned from the
+    /// scrollback or the command never produced one. The text is empty
+    /// when the command printed nothing.
+    pub fn copy_output(&self) -> async_channel::Receiver<Option<OutputText>> {
         let (reply, receiver) = async_channel::bounded(1);
         self.enqueue(Input::CopyOutput(reply));
         receiver
@@ -443,8 +466,8 @@ impl Session {
 
     /// Select the last command output. The worker moves the viewport to the
     /// output and answers with the selected rows and first column. None
-    /// means the tracked range is gone (it was pruned from the scrollback)
-    /// or the command never produced one.
+    /// means nothing is selectable: its end was pruned from the scrollback,
+    /// the command never produced one, or it printed nothing.
     pub fn select_output(&self) -> async_channel::Receiver<Option<OutputSelection>> {
         let (reply, receiver) = async_channel::bounded(1);
         self.enqueue(Input::SelectOutput(reply));
