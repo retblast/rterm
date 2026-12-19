@@ -105,6 +105,19 @@ fn modes_and_resize() {
 }
 
 #[test]
+fn in_band_resize_report_is_returned() {
+    let mut vt = terminal();
+    assert!(vt.resize(Size::new(30, 5, 7, 13)).unwrap().is_empty());
+    assert!(vt.write(b"\x1b[?2048h").unwrap().is_empty());
+    assert_eq!(
+        vt.resize(Size::new(40, 8, 7, 13)).unwrap(),
+        b"\x1b[48;8;40;104;280t"
+    );
+    // A write after the resize still works; overflow is not sticky.
+    assert_eq!(vt.write(b"\x1b[6n").unwrap(), b"\x1b[1;1R");
+}
+
+#[test]
 fn scrollback_stays_anchored_and_alternate_screen_restores() {
     let mut vt = terminal();
     let mut frame = Snapshot::default();
@@ -518,6 +531,21 @@ fn reports_pass_through_the_pty() {
     let session = shell(
         r#"stty raw -echo; printf '\033[2;7H\033[6n'; IFS= read -rn 6 result; [[ "$result" == $'\033[2;7R' ]] && echo confirmed"#,
     );
+    let frame = wait(&session, |s| s.exited);
+    assert!(text(&frame).contains("confirmed"));
+}
+
+#[test]
+fn in_band_resize_report_reaches_the_pty() {
+    let session = shell(
+        r#"stty raw -echo
+expected=$'\033[48;12;68;192;544'
+printf '\033[?2048hready'
+IFS= read -rd t result
+[[ "$result" == "$expected" ]] && echo confirmed"#,
+    );
+    wait(&session, |s| text(s).contains("ready"));
+    session.resize_pixels(68, 12, 8, 16);
     let frame = wait(&session, |s| s.exited);
     assert!(text(&frame).contains("confirmed"));
 }

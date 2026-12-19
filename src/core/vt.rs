@@ -89,7 +89,16 @@ unsafe extern "C" {
         lines: usize,
         bytes: usize,
     ) -> bool;
-    fn rt_resize(vt: Handle, cols: u16, rows: u16, width: u16, height: u16) -> bool;
+    fn rt_resize(
+        vt: Handle,
+        cols: u16,
+        rows: u16,
+        width: u16,
+        height: u16,
+        out: *mut u8,
+        cap: usize,
+        written: *mut usize,
+    ) -> bool;
     fn rt_scroll(vt: Handle, delta: i32);
     fn rt_scroll_to(vt: Handle, row: usize);
     fn rt_position(vt: Handle, total: *mut usize, offset: *mut usize) -> bool;
@@ -308,7 +317,8 @@ impl Vt {
         self.free.push(tracked);
     }
 
-    pub fn resize(&mut self, size: Size) -> io::Result<()> {
+    pub fn resize(&mut self, size: Size) -> io::Result<&[u8]> {
+        let mut written = 0;
         check(unsafe {
             rt_resize(
                 self.handle.as_ptr(),
@@ -316,10 +326,15 @@ impl Vt {
                 size.rows,
                 size.width,
                 size.height,
+                self.replies.as_mut_ptr(),
+                self.replies.len(),
+                &mut written,
             )
         })?;
         self.size = size;
-        Ok(())
+        self.replies
+            .get(..written)
+            .ok_or_else(|| io::Error::other("terminal reply limit exceeded"))
     }
 
     pub fn scroll(&mut self, delta: i32) {
