@@ -39,9 +39,12 @@ pub(crate) fn open_preferences(workspace: WeakEntity<ui::Workspace>, cx: &mut Ap
         let handle = SettingsHandle::start_default().map(Arc::new);
         let settings = handle.as_ref().map(|h| h.current()).unwrap_or_default();
         let options = WindowOptions {
-            app_id: Some("rterm".into()),
+            app_id: Some("rterm-preferences".into()),
             titlebar: None,
             app_owns_titlebar_drag: true,
+            // A child of the terminal window: modal within it, parented to
+            // it. Compositors that support xdg-dialog float it.
+            kind: WindowKind::Dialog,
             window_min_size: Some(size(px(420.), px(360.))),
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                 None,
@@ -63,6 +66,7 @@ pub(crate) fn open_preferences(workspace: WeakEntity<ui::Workspace>, cx: &mut Ap
                 focus,
                 scroll: ScrollHandle::new(),
                 focused: false,
+                selected: 0,
             })
         });
         match opened {
@@ -82,7 +86,61 @@ pub(crate) struct Preferences {
     focus: FocusHandle,
     scroll: ScrollHandle,
     focused: bool,
+    selected: usize,
 }
+
+/// One activatable row, in visual order. The keyboard model and the
+/// rendered rows walk the same list.
+#[derive(Clone, Copy)]
+enum RowAction {
+    Zoom(i32),
+    Palette(PaletteChoice),
+    HighContrast,
+    ReduceTransparency,
+    ReduceMotion,
+    Notify(NotifyPolicy),
+    StatusField(usize),
+    Binding(usize),
+    ResetShortcuts,
+}
+
+const ACTIONS: [RowAction; 35] = [
+    RowAction::Zoom(-1),
+    RowAction::Zoom(1),
+    RowAction::Zoom(0),
+    RowAction::Palette(PaletteChoice::Dark),
+    RowAction::Palette(PaletteChoice::Light),
+    RowAction::Palette(PaletteChoice::Custom),
+    RowAction::HighContrast,
+    RowAction::ReduceTransparency,
+    RowAction::ReduceMotion,
+    RowAction::Notify(NotifyPolicy::Off),
+    RowAction::Notify(NotifyPolicy::Unfocused),
+    RowAction::Notify(NotifyPolicy::Always),
+    RowAction::StatusField(0),
+    RowAction::StatusField(1),
+    RowAction::StatusField(2),
+    RowAction::StatusField(3),
+    RowAction::StatusField(4),
+    RowAction::StatusField(5),
+    RowAction::Binding(0),
+    RowAction::Binding(1),
+    RowAction::Binding(2),
+    RowAction::Binding(3),
+    RowAction::Binding(4),
+    RowAction::Binding(5),
+    RowAction::Binding(6),
+    RowAction::Binding(7),
+    RowAction::Binding(8),
+    RowAction::Binding(9),
+    RowAction::Binding(10),
+    RowAction::Binding(11),
+    RowAction::Binding(12),
+    RowAction::Binding(13),
+    RowAction::Binding(14),
+    RowAction::Binding(15),
+    RowAction::ResetShortcuts,
+];
 
 const BINDINGS: [(&str, KeyBindingAction); 16] = [
     ("New terminal shortcut", KeyBindingAction::NewTab),
@@ -156,8 +214,29 @@ impl Preferences {
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
         if self.capturing.is_none() {
-            if key == "escape" {
-                window.remove_window();
+            match key {
+                "escape" => window.remove_window(),
+                "up" => {
+                    self.selected = self.selected.saturating_sub(1);
+                    cx.notify();
+                }
+                "down" => {
+                    self.selected = (self.selected + 1).min(ACTIONS.len() - 1);
+                    cx.notify();
+                }
+                "home" => {
+                    self.selected = 0;
+                    cx.notify();
+                }
+                "end" => {
+                    self.selected = ACTIONS.len() - 1;
+                    cx.notify();
+                }
+                "enter" | "space" => {
+                    let selected = self.selected;
+                    self.activate(selected, cx);
+                }
+                _ => {}
             }
             return;
         }
@@ -176,9 +255,47 @@ impl Preferences {
                 return;
             }
         };
-        self.capturing = None;
+        self.capture_keybinding(action, keystroke, cx);
+    }
+
+    /// Hands a captured binding to the settings worker.
+    ///
+    /// The capture stays open until the worker accepts the binding: a
+    /// conflict keeps the panel in capture mode and shows the reason, so the
+    /// user can try different keys. A successful write ends the capture and
+    /// shows the binding in the list.
+    fn capture_keybinding(
+        &mut self,
+        action: KeyBindingAction,
+        keystroke: Keystroke,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(handle) = self.handle.clone() else {
+            self.capture_error = Some("The settings service is unavailable.".to_owned());
+            cx.notify();
+            return;
+        };
         self.capture_error = None;
-        self.apply(SettingsUpdate::SetKeyBinding(action, keystroke), cx);
+        cx.spawn(async move |this, cx| {
+            let result = handle
+                .update(SettingsUpdate::SetKeyBinding(action, keystroke))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(settings) => {
+                        this.settings = settings;
+                        this.error = None;
+                        this.capturing = None;
+                        this.capture_error = None;
+                    }
+                    Err(error) => {
+                        this.capture_error = Some(error.to_string());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn zoom(&mut self, delta: i32, cx: &mut Context<Self>) {
@@ -188,6 +305,43 @@ impl Preferences {
 
     fn reset_shortcuts(&mut self, cx: &mut Context<Self>) {
         self.apply(SettingsUpdate::Reset(ResetTarget::KeyBindings), cx);
+    }
+
+    fn activate(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.selected = index;
+        match ACTIONS[index] {
+            RowAction::Zoom(delta) => self.zoom(delta, cx),
+            RowAction::Palette(choice) => self.apply(SettingsUpdate::SetPalette(choice), cx),
+            RowAction::HighContrast => self.apply(
+                SettingsUpdate::SetHighContrast(!self.settings.high_contrast),
+                cx,
+            ),
+            RowAction::ReduceTransparency => self.apply(
+                SettingsUpdate::SetReduceTransparency(!self.settings.reduce_transparency),
+                cx,
+            ),
+            RowAction::ReduceMotion => self.apply(
+                SettingsUpdate::SetReduceMotion(!self.settings.reduce_motion),
+                cx,
+            ),
+            RowAction::Notify(policy) => self.apply(SettingsUpdate::SetNotifyPolicy(policy), cx),
+            RowAction::StatusField(index) => {
+                let key = super::status::FIELDS[index].1;
+                let mut fields = self.settings.status_fields.clone();
+                if let Some(pos) = fields.iter().position(|field| field == key) {
+                    fields.remove(pos);
+                } else {
+                    fields.push(key.to_owned());
+                }
+                self.apply(SettingsUpdate::SetStatusFields(fields), cx);
+            }
+            RowAction::Binding(index) => {
+                self.capturing = Some(BINDINGS[index].1);
+                self.capture_error = None;
+                cx.notify();
+            }
+            RowAction::ResetShortcuts => self.reset_shortcuts(cx),
+        }
     }
 }
 
@@ -283,7 +437,9 @@ impl Render for Preferences {
             .child(close);
 
         // ---- Text size ------------------------------------------------------
-        let zoom = |label: &'static str, id: &'static str, delta: i32| {
+        let selected_bg = rgba((accent << 8) | 0x59);
+        let selected = self.selected;
+        let zoom = |label: &'static str, id: &'static str, delta: i32, index: usize| {
             div()
                 .id(id)
                 .role(Role::Button)
@@ -295,9 +451,16 @@ impl Render for Preferences {
                 .justify_center()
                 .rounded(px(8.))
                 .text_size(px(12.))
-                .bg(rgba(0xffffff99))
+                .bg(if selected == index {
+                    selected_bg
+                } else {
+                    rgba(0xffffff99)
+                })
                 .hover(|d| d.bg(rgb(0xffffff)))
-                .on_click(cx.listener(move |view, _, _, cx| view.zoom(delta, cx)))
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.selected = index;
+                    view.zoom(delta, cx);
+                }))
                 .child(label)
         };
         let text_row = div()
@@ -305,9 +468,9 @@ impl Render for Preferences {
             .gap(px(8.))
             .px(px(4.))
             .py(px(2.))
-            .child(zoom("Smaller", "zoom-out", -1))
-            .child(zoom("Larger", "zoom-in", 1))
-            .child(zoom("Reset text size", "zoom-reset", 0));
+            .child(zoom("Smaller", "zoom-out", -1, 0))
+            .child(zoom("Larger", "zoom-in", 1, 1))
+            .child(zoom("Reset text size", "zoom-reset", 0, 2));
 
         // ---- Palette ---------------------------------------------------------
         let palettes = [
@@ -320,13 +483,14 @@ impl Render for Preferences {
             ),
         ];
         let mut palette_rows = div().flex().flex_col().gap(px(2.));
-        for (choice, name, colors) in palettes {
+        for (offset, (choice, name, colors)) in palettes.into_iter().enumerate() {
+            let index = 3 + offset;
             let active = self.settings.palette == choice;
             palette_rows = palette_rows.child(
                 div()
                     .id(("palette", choice as usize))
                     .role(Role::Button)
-                    .aria_selected(active)
+                    .aria_selected(active || selected == index)
                     .flex()
                     .items_center()
                     .gap(px(10.))
@@ -334,8 +498,10 @@ impl Render for Preferences {
                     .px(px(10.))
                     .py(px(7.))
                     .rounded(px(8.))
+                    .when(selected == index, |d| d.bg(selected_bg))
                     .hover(|d| d.bg(rgba(WASH)))
                     .on_click(cx.listener(move |view, _, _, cx| {
+                        view.selected = index;
                         view.apply(SettingsUpdate::SetPalette(choice), cx);
                     }))
                     .child(swatch(colors.background, colors.foreground))
@@ -345,12 +511,15 @@ impl Render for Preferences {
         }
 
         // ---- Toggles ----------------------------------------------------------
-        let toggle_row = |label: &'static str, active: bool, update: fn(bool) -> SettingsUpdate| {
+        let toggle_row = |label: &'static str,
+                          active: bool,
+                          index: usize,
+                          update: fn(bool) -> SettingsUpdate| {
             let id = format!("toggle-{label}");
             div()
                 .id(ElementId::Name(id.into()))
                 .role(Role::Button)
-                .aria_selected(active)
+                .aria_selected(active || selected == index)
                 .flex()
                 .w_full()
                 .items_center()
@@ -358,8 +527,10 @@ impl Render for Preferences {
                 .px(px(10.))
                 .py(px(7.))
                 .rounded(px(8.))
+                .when(selected == index, |d| d.bg(selected_bg))
                 .hover(|d| d.bg(rgba(WASH)))
                 .on_click(cx.listener(move |view, _, _, cx| {
+                    view.selected = index;
                     view.apply(update(!active), cx);
                 }))
                 .child(div().child(label))
@@ -378,13 +549,14 @@ impl Render for Preferences {
             .p(px(2.))
             .rounded(px(10.))
             .bg(rgba(0x1d324614));
-        for (policy, label) in policies {
+        for (offset, (policy, label)) in policies.into_iter().enumerate() {
+            let index = 9 + offset;
             let active = self.settings.notify_policy == policy;
             notify_row = notify_row.child(
                 div()
                     .id(("notify", policy as usize))
                     .role(Role::Button)
-                    .aria_selected(active)
+                    .aria_selected(active || selected == index)
                     .px(px(12.))
                     .h(px(28.))
                     .flex()
@@ -395,7 +567,9 @@ impl Render for Preferences {
                     .when(active, |d| {
                         d.bg(rgb(0xffffff)).font_weight(FontWeight::SEMIBOLD)
                     })
+                    .when(selected == index && !active, |d| d.bg(selected_bg))
                     .on_click(cx.listener(move |view, _, _, cx| {
+                        view.selected = index;
                         view.apply(SettingsUpdate::SetNotifyPolicy(policy), cx);
                     }))
                     .child(label),
@@ -406,21 +580,24 @@ impl Render for Preferences {
         let mut status_rows = div().flex().flex_col().gap(px(1.));
         for (index, (field, key, label)) in super::status::FIELDS.into_iter().enumerate() {
             let _ = field;
+            let row = 12 + index;
             let active = self.settings.status_fields.iter().any(|f| f == key);
             let key_owned = (*key).to_owned();
             status_rows = status_rows.child(
                 div()
                     .id(("field", index))
                     .role(Role::Button)
-                    .aria_selected(active)
+                    .aria_selected(active || selected == row)
                     .flex()
                     .items_center()
                     .justify_between()
                     .px(px(10.))
                     .py(px(6.))
                     .rounded(px(8.))
+                    .when(selected == row, |d| d.bg(selected_bg))
                     .hover(|d| d.bg(rgba(WASH)))
                     .on_click(cx.listener(move |view, _, _, cx| {
+                        view.selected = row;
                         let mut fields = view.settings.status_fields.clone();
                         if let Some(pos) = fields.iter().position(|f| f == &key_owned) {
                             fields.remove(pos);
@@ -437,6 +614,7 @@ impl Render for Preferences {
         // ---- Shortcuts ---------------------------------------------------------
         let mut binding_rows = div().flex().flex_col().gap(px(1.));
         for (index, (label, action)) in BINDINGS.iter().enumerate() {
+            let row = 18 + index;
             let capturing_this = self.capturing == Some(*action);
             let action = *action;
             let current = shortcut_label(self.settings.keybindings.get(action));
@@ -458,8 +636,10 @@ impl Render for Preferences {
                                 .blur_radius(px(4.)),
                         ])
                     })
+                    .when(selected == row && !capturing_this, |d| d.bg(selected_bg))
                     .hover(|d| d.bg(rgba(WASH)))
                     .on_click(cx.listener(move |view, _, _, cx| {
+                        view.selected = row;
                         view.capturing = Some(action);
                         view.capture_error = None;
                         cx.notify();
@@ -496,13 +676,20 @@ impl Render for Preferences {
                     .child(message)
             });
 
+        let background = if high_contrast {
+            0xffffff
+        } else if self.settings.reduce_transparency {
+            0xf6f8fb
+        } else {
+            0xeef2f6
+        };
         div()
             .id("preferences")
             .relative()
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(0xeef2f6))
+            .bg(rgb(background))
             .text_color(rgb(INK))
             .font_family(crate::fonts::configured().ui.clone())
             .text_size(px(13.))
@@ -524,17 +711,22 @@ impl Render for Preferences {
                     .child(section("Palette"))
                     .child(palette_rows)
                     .child(section("Reduce"))
-                    .child(toggle_row("High contrast", high_contrast, |v| {
-                        SettingsUpdate::SetHighContrast(v)
-                    }))
+                    .child(toggle_row(
+                        "High contrast",
+                        high_contrast,
+                        6,
+                        SettingsUpdate::SetHighContrast,
+                    ))
                     .child(toggle_row(
                         "Reduce transparency",
                         self.settings.reduce_transparency,
+                        7,
                         SettingsUpdate::SetReduceTransparency,
                     ))
                     .child(toggle_row(
                         "Reduce motion",
                         self.settings.reduce_motion,
+                        8,
                         SettingsUpdate::SetReduceMotion,
                     ))
                     .child(section("Notifications"))
@@ -549,8 +741,14 @@ impl Render for Preferences {
                                 .role(Role::Button)
                                 .text_size(px(11.))
                                 .text_color(rgb(SOFT))
+                                .px(px(4.))
+                                .rounded(px(4.))
+                                .when(selected == 34, |d| d.bg(selected_bg))
                                 .hover(|d| d.text_color(rgb(INK)))
-                                .on_click(cx.listener(|view, _, _, cx| view.reset_shortcuts(cx)))
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    view.selected = 34;
+                                    view.reset_shortcuts(cx);
+                                }))
                                 .child("Reset all shortcuts"),
                         ),
                     )
