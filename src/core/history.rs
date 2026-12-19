@@ -3,8 +3,11 @@
 //! Prompt and command markers give boundaries that no glyph can fake.
 //! Each boundary is stored as a tracked grid reference, so the range
 //! follows the cell through scrolling, pruning and reflow. A reference
-//! that leaves the retained history reports no value, and the range is
-//! then missing rather than empty.
+//! that leaves the retained history reports no value. When the start of
+//! a range is pruned the range falls back to the oldest retained row,
+//! and the result is marked partial. When the end is pruned, the range
+//! is missing rather than empty. An empty output keeps a zero-width
+//! range, which stays distinct from "no output yet".
 use super::{Vt, command::MarkerKind, vt::Tracked};
 use std::io;
 
@@ -20,7 +23,9 @@ pub(super) struct Prompt {
 pub(super) struct Output {
     /// Tracked reference to the first output cell. The column sits after
     /// the prompt and the echoed input, so a shared row stays clean.
-    pub start: Tracked,
+    /// None once the row holding the cell is pruned: the retained tail is
+    /// then the best that exists.
+    pub start: Option<Tracked>,
     /// Tracked reference to the last output row.
     pub end: Tracked,
     /// True when the command printed nothing. The range still exists, so
@@ -52,26 +57,39 @@ struct Range {
     first: u32,
     right: u16,
     last: u32,
+    /// True when the start of the range was pruned from the scrollback.
+    /// The range then starts at the oldest retained row.
+    partial: bool,
 }
 
 impl History {
     // The cursor marks the exclusive end. Ghostty selections include
     // both endpoints, so move back one cell before reading the grid.
     fn range(vt: &mut Vt, output: &Output) -> io::Result<Option<Range>> {
-        let Some((mut left, mut first)) = vt.tracked_point(output.start) else {
-            return Ok(None);
-        };
+        if output.empty {
+            // The anchors may be gone by now. The range carries no rows.
+            return Ok(Some(Range {
+                left: 0,
+                first: 0,
+                right: 0,
+                last: 0,
+                partial: false,
+            }));
+        }
+        // The output ends at a tracked cell. The start anchor may be
+        // gone: pruning deletes whole rows. When it is, the range falls
+        // back to the oldest retained row, which is the best the
+        // terminal can offer.
         let Some((end_col, end)) = vt.tracked_point(output.end) else {
             return Ok(None);
         };
-        if output.empty {
-            return Ok(Some(Range {
-                left,
-                first,
-                right: left,
-                last: first,
-            }));
-        }
+        let (mut left, mut first, partial) = match output.start {
+            Some(start) => match vt.tracked_point(start) {
+                Some((left, first)) => (left, first, false),
+                None => (0, 0, true),
+            },
+            None => (0, 0, true),
+        };
         let (right, last) = if end_col == 0 {
             (vt.last_column(), end.saturating_sub(1))
         } else {
@@ -102,6 +120,7 @@ impl History {
             first,
             right,
             last,
+            partial,
         }))
     }
 
@@ -131,13 +150,20 @@ impl History {
                 }
             }
             MarkerKind::CommandStart => {
-                let Some(tracked) = vt.track(col, row) else {
+                let Some(start) = vt.track(col, row) else {
+                    return;
+                };
+                // The end gets its own reference so the two anchors can
+                // die independently. Sharing one reference would let a
+                // prune of the start cell free the end cell too.
+                let Some(end) = vt.track(col, row) else {
+                    vt.forget(start);
                     return;
                 };
                 self.clear_output(vt);
                 self.output = Some(Output {
-                    start: tracked,
-                    end: tracked,
+                    start: Some(start),
+                    end,
                     empty: true,
                 });
             }
@@ -145,21 +171,27 @@ impl History {
                 let Some(mut output) = self.output else {
                     return;
                 };
-                let Some((start_col, start_row)) = vt.tracked_point(output.start) else {
-                    self.clear_output(vt);
-                    return;
-                };
+                // A start anchor whose row was pruned is gone for good.
+                // Keep the range and let it degrade to the retained
+                // tail instead of dropping the output entirely.
+                let start_point = output.start.and_then(|tracked| vt.tracked_point(tracked));
+                if output.start.is_some() && start_point.is_none() {
+                    vt.forget(output.start.take().unwrap());
+                }
                 // A cursor that never left the start cell means the
                 // command printed nothing. The finish cursor itself is
                 // tracked: a cursor at column 0 on the next row marks a
                 // trailing newline that later reflow must survive.
-                let empty = row == start_row && col <= start_col;
+                let empty = match start_point {
+                    Some((start_col, start_row)) => row == start_row && col <= start_col,
+                    // The start is gone, so the output grew by at least
+                    // a page. It cannot be empty.
+                    None => false,
+                };
                 if empty {
                     output.empty = true;
                 } else if let Some(tracked) = vt.track(col, row) {
-                    if output.end != output.start {
-                        vt.forget(output.end);
-                    }
+                    vt.forget(output.end);
                     output.end = tracked;
                     output.empty = false;
                 }
@@ -171,18 +203,19 @@ impl History {
     /// Drop the remembered output range and release its references.
     fn clear_output(&mut self, vt: &mut Vt) {
         if let Some(output) = self.output.take() {
-            vt.forget(output.start);
-            if output.end != output.start {
-                vt.forget(output.end);
+            if let Some(start) = output.start {
+                vt.forget(start);
             }
+            vt.forget(output.end);
         }
     }
 
     /// Text of the last command output. None means the tracked range left
-    /// the terminal, either pruned from the scrollback or because the
-    /// command never produced one. An empty string means the command
-    /// printed nothing.
-    pub fn last_output(&self, vt: &mut Vt) -> io::Result<Option<String>> {
+    /// the terminal entirely, either pruned from the scrollback or
+    /// because the command never produced one. An empty string means the
+    /// command printed nothing. A result with `partial` set copied only
+    /// the rows that are still retained.
+    pub fn last_output(&self, vt: &mut Vt) -> io::Result<Option<super::OutputText>> {
         let Some(output) = self.output else {
             return Ok(None);
         };
@@ -191,21 +224,30 @@ impl History {
             first: start,
             right,
             last,
+            partial,
         }) = Self::range(vt, &output)?
         else {
             return Ok(None);
         };
         if output.empty || last < start {
-            return Ok(Some(String::new()));
+            return Ok(Some(super::OutputText {
+                text: String::new(),
+                partial: false,
+            }));
         }
         let mut buffer = Vec::new();
         let text = vt.history_from(start_col, start as usize, right, last as usize, &mut buffer)?;
-        Ok(Some(text.trim_end().to_owned()))
+        Ok(Some(super::OutputText {
+            text: text.trim_end().to_owned(),
+            partial,
+        }))
     }
 
     /// Rows and first column of the last command output in viewport
     /// coordinates, inclusive. The viewport moves to the first output row
-    /// first. None means there is no output to select.
+    /// first. None means the command printed nothing or the output is
+    /// not selectable. A selection with `partial` covers only the rows
+    /// that are still retained.
     pub fn select_output(&mut self, vt: &mut Vt) -> io::Result<Option<super::OutputSelection>> {
         let Some(output) = self.output else {
             return Ok(None);
@@ -215,6 +257,7 @@ impl History {
             first: start,
             right,
             last,
+            partial,
         }) = Self::range(vt, &output)?
         else {
             return Ok(None);
@@ -227,12 +270,13 @@ impl History {
         // not reach the first row. Report its real viewport position.
         let (_, offset) = vt.position()?;
         let offset = offset as u32;
-        Ok(Some((
-            start.saturating_sub(offset) as usize,
-            start_col as usize,
-            last.saturating_sub(offset) as usize,
-            right as usize,
-        )))
+        Ok(Some(super::OutputSelection {
+            first: start.saturating_sub(offset) as usize,
+            col: start_col as usize,
+            last: last.saturating_sub(offset) as usize,
+            end_col: right as usize,
+            partial,
+        }))
     }
 
     /// Move the viewport to the previous or next prompt. False means no
