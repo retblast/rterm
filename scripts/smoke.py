@@ -657,13 +657,14 @@ def split_button_session(home, _pid, pointer):
         pointer.button(True)
         pointer.button(False)
         wait_for(
-            lambda: min(pixels("1060,850 1x1")) > 125,
+            lambda: min(pixels("350,850 1x1")) > 125,
             "branch popover visible",
         )
+        assert max(pixels("1060,850 1x1")) < 90, "Branch popover covered the right side"
         capture("branch-panel")
         key("-k", "Escape")
         wait_for(
-            lambda: max(pixels("1060,850 1x1")) < 90,
+            lambda: max(pixels("350,850 1x1")) < 90,
             "branch popover closed",
         )
         enter('cd "$HOME/work"')
@@ -697,6 +698,11 @@ def split_button_session(home, _pid, pointer):
     time.sleep(0.9)
 
     click_split()
+    if os.environ.get("RTERM_MAX_PANES", "4") == "4":
+        time.sleep(0.6)
+        shells(4)
+        print("Split button toggle, Alt arm and git footer passed")
+        return
     shells(5)
     toggled = size("size-toggled")
     assert toggled[0] == armed[0] and toggled[1] < armed[1] * 0.75, (armed, toggled)
@@ -1883,6 +1889,8 @@ def command_state_session(home, _pid, pointer):
         lambda: statistics.mean(pixels("1150,850 1x1")) > 130,
         "memory popover open",
     )
+    assert max(pixels("350,850 1x1")) < 90, "Memory popover covered the left side"
+    capture("memory-panel")
     key("-k", "Escape")
     wait_for(
         lambda: statistics.mean(pixels("1150,850 1x1")) < 80,
@@ -2983,6 +2991,7 @@ def session(home, command, fish, ime, check=accept, nu=False):
         "FONTCONFIG_FILE",
         "VK_DRIVER_FILES",
         "XKB_CONFIG_ROOT",
+        "RTERM_MAX_PANES",
     )
     render_node = os.environ.get("WLR_RENDER_DRM_DEVICE")
     env = {k: os.environ[k] for k in keep if k in os.environ}

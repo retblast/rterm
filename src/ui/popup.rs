@@ -113,7 +113,7 @@ impl PanelMotion {
         self.target
     }
 
-    fn animate_to(&mut self, target: f32, reduced: bool) {
+    pub(super) fn animate_to(&mut self, target: f32, reduced: bool) {
         let now = Instant::now();
         let current = self.progress(now, reduced);
         if (current - target).abs() < f32::EPSILON && self.started.is_none() {
@@ -140,17 +140,29 @@ impl PanelMotion {
 
 /// The card while it emerges: a rounded rectangle that grows from a 24 px
 /// circle parked under the trigger, widening and sinking into its final
-/// bounds. The panel is flush under the tab strip, so no neck is drawn;
-/// the caller's `overflow_hidden` clips the part of the seed above the top
-/// edge, which is what makes it grow out from under the strip.
-fn emerging_card(size: Size<Pixels>, seed_x: f32, progress: f32) -> Vec<Point<Pixels>> {
+/// bounds. `opens_up` mirrors the growth vertically for panels anchored
+/// above a footer control and seeds them from the centre.
+#[derive(Clone, Copy)]
+struct Card {
+    left: f32,
+    top: f32,
+    width: f32,
+    height: f32,
+    radius: f32,
+}
+
+fn emerging_card(size: Size<Pixels>, seed_x: f32, progress: f32, opens_up: bool) -> Card {
     let wide = f32::from(size.width);
     let tall = f32::from(size.height);
     let seed = SEED.min(wide.max(tall));
     let growth = smooth(phase(progress, 0.12, 1.));
     let width = lerp(seed.min(wide), wide, growth);
-    let seed_x = seed_x.clamp(seed / 2., (wide - seed / 2.).max(seed / 2.));
-    // The seed starts fully above the top edge and sinks into place.
+    let seed_x = if opens_up {
+        wide / 2.
+    } else {
+        seed_x.clamp(seed / 2., (wide - seed / 2.).max(seed / 2.))
+    };
+    // The seed starts fully above the anchored edge and sinks into place.
     let seed_top = lerp(-(seed / 2.), 0., smooth(phase(progress, 0., 0.22)));
     let top = lerp(seed_top, 0., growth);
     let height = lerp(seed.min(tall), tall, growth).min(tall - top);
@@ -158,7 +170,14 @@ fn emerging_card(size: Size<Pixels>, seed_x: f32, progress: f32) -> Vec<Point<Pi
     let radius = lerp(seed / 2., PANEL_RADIUS, growth)
         .min(width / 2.)
         .min(height / 2.);
-    rounded_rect(left, top, width, height, radius)
+    let top = if opens_up { tall - (top + height) } else { top };
+    Card {
+        left,
+        top,
+        width,
+        height,
+        radius,
+    }
 }
 
 fn rounded_rect(x: f32, y: f32, w: f32, h: f32, r: f32) -> Vec<Point<Pixels>> {
@@ -312,6 +331,7 @@ fn backdrop_blur(
     window: &mut Window,
     cx: &mut App,
     bounds: Bounds<Pixels>,
+    radius: f32,
     panes: &[Entity<Pane>],
     layout: &TreeLayout,
 ) {
@@ -334,7 +354,7 @@ fn backdrop_blur(
         source.center(),
         transform,
         px(BLUR),
-        Some((bounds, px(PANEL_RADIUS))),
+        Some((bounds, px(radius))),
         |window| {
             // Read bounds without updating panes. Only panes that intersect
             // the padded panel region are painted into the copy.
@@ -1123,6 +1143,121 @@ impl Workspace {
         }
     }
 
+    /// The shared frost surface of a popup panel. While the card emerges
+    /// the blur and translucent tint follow the same rounded mask, so no
+    /// full-size shadow, fallback or background shows before the area
+    /// exists. `opens_up` mirrors the growth for footer anchors.
+    pub(super) fn panel_surface(
+        &self,
+        base: Stateful<Div>,
+        progress: f32,
+        opens_up: bool,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let accent = cx.global::<super::Theme>().accent;
+        let frosted = !self.high_contrast && !self.reduce_transparency;
+        let emerging = progress < 1.0 && !self.motion.reduced;
+        let mut panel = base.overflow_hidden();
+        if emerging {
+            let panes = self.visible_panes();
+            let layout = if self.zoom.is_zoomed() {
+                TreeLayout::default()
+            } else {
+                self.tree_layout.clone()
+            };
+            let high_contrast = self.high_contrast;
+            panel = panel.child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, cx| {
+                        let card = emerging_card(
+                            bounds.size,
+                            f32::from(bounds.size.width) - 20.,
+                            progress,
+                            opens_up,
+                        );
+                        let area = Bounds::new(
+                            bounds.origin + point(px(card.left), px(card.top)),
+                            size(px(card.width), px(card.height)),
+                        );
+                        if frosted {
+                            backdrop_blur(window, cx, area, card.radius, &panes, &layout);
+                        }
+                        let points =
+                            rounded_rect(card.left, card.top, card.width, card.height, card.radius);
+                        let mut path = PathBuilder::fill();
+                        let points: Vec<Point<Pixels>> =
+                            points.iter().map(|p| *p + bounds.origin).collect();
+                        path.add_polygon(&points, true);
+                        if let Ok(path) = path.build() {
+                            window.paint_path(
+                                path,
+                                if frosted {
+                                    rgba(0xedf4f9e6).into()
+                                } else {
+                                    frost_fallback(high_contrast)
+                                },
+                            );
+                        }
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            );
+        } else {
+            panel = panel
+                .shadow(frost_shadow(self.high_contrast))
+                .bg(if frosted {
+                    transparent_black().into()
+                } else {
+                    frost_fallback(self.high_contrast)
+                });
+            if frosted {
+                // The blurred backdrop sits under the tint layers of the mock:
+                // base, accent wash, gradient, then the accent wash again.
+                let panes = self.visible_panes();
+                let layout = if self.zoom.is_zoomed() {
+                    TreeLayout::default()
+                } else {
+                    self.tree_layout.clone()
+                };
+                panel = panel.child(
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, _, window, cx| {
+                            backdrop_blur(window, cx, bounds, PANEL_RADIUS, &panes, &layout)
+                        },
+                    )
+                    .absolute()
+                    .inset_0(),
+                );
+                for layer in [
+                    frost_base(),
+                    chrome_wash(accent),
+                    frost_gradient(),
+                    frost_wash(accent),
+                ] {
+                    panel = panel.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .rounded(px(PANEL_RADIUS))
+                            .bg(layer),
+                    );
+                }
+                panel = panel.child(
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, _, window, _| frost_light(window, bounds, PANEL_RADIUS),
+                    )
+                    .absolute()
+                    .inset_0(),
+                );
+            }
+        }
+        panel
+    }
+
     pub(super) fn panel(
         &self,
         popup: Popup,
@@ -1133,8 +1268,6 @@ impl Workspace {
         let accent = cx.global::<super::Theme>().accent;
         let size = window.viewport_size();
         let width = (size.width - px(2. * GUTTER)).min(px(280.));
-        // Accessibility modes use a solid panel, so no blur pass is needed.
-        let frosted = !self.high_contrast && !self.reduce_transparency;
         // The emerge: while the card is growing it is one solid frost shape,
         // and the content fades in. Once settled the card becomes the usual
         // frosted stack.
@@ -1155,12 +1288,6 @@ impl Workspace {
             .p(px(8.))
             .rounded(px(PANEL_RADIUS))
             .text_color(rgb(0x0b1720))
-            .shadow(frost_shadow(self.high_contrast))
-            .bg(if frosted {
-                transparent_black().into()
-            } else {
-                frost_fallback(self.high_contrast)
-            })
             .track_focus(&self.popup_focus)
             .occlude()
             .role(match popup {
@@ -1177,72 +1304,8 @@ impl Workspace {
                 Popup::Confirm(_) => "A program is running",
                 Popup::Menu => "Menu",
             });
-        let mut panel = self.pressure_face(base, Command::Panel, cx);
-        // The panel never paints outside its rounded bounds.
-        panel = panel.overflow_hidden();
-        if emerging {
-            // The card as a single emerging blob, seeded under the trigger.
-            panel = panel.child(
-                canvas(
-                    |_, _, _| (),
-                    move |bounds, _, window, _| {
-                        let points = emerging_card(
-                            bounds.size,
-                            f32::from(bounds.size.width) - 20.,
-                            progress,
-                        );
-                        let mut path = PathBuilder::fill();
-                        let points: Vec<Point<Pixels>> =
-                            points.iter().map(|p| *p + bounds.origin).collect();
-                        path.add_polygon(&points, true);
-                        if let Ok(path) = path.build() {
-                            window.paint_path(path, rgb(0xedf4f9));
-                        }
-                    },
-                )
-                .absolute()
-                .inset_0(),
-            );
-        } else if frosted {
-            // The blurred backdrop sits under the tint layers of the mock:
-            // base, accent wash, gradient, then the accent wash again.
-            let panes = self.visible_panes();
-            let layout = if self.zoom.is_zoomed() {
-                TreeLayout::default()
-            } else {
-                self.tree_layout.clone()
-            };
-            panel = panel.child(
-                canvas(
-                    |_, _, _| (),
-                    move |bounds, _, window, cx| backdrop_blur(window, cx, bounds, &panes, &layout),
-                )
-                .absolute()
-                .inset_0(),
-            );
-            for layer in [
-                frost_base(),
-                chrome_wash(accent),
-                frost_gradient(),
-                frost_wash(accent),
-            ] {
-                panel = panel.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .rounded(px(PANEL_RADIUS))
-                        .bg(layer),
-                );
-            }
-            panel = panel.child(
-                canvas(
-                    |_, _, _| (),
-                    move |bounds, _, window, _| frost_light(window, bounds, PANEL_RADIUS),
-                )
-                .absolute()
-                .inset_0(),
-            );
-        }
+        let base = self.pressure_face(base, Command::Panel, cx);
+        let mut panel = self.panel_surface(base, progress, false, cx);
         if !emerging && let Some(shade) = self.panel_shade(Command::Panel) {
             panel = panel.child(shade);
         }

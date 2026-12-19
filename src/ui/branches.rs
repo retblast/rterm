@@ -5,11 +5,7 @@
 
 use std::path::PathBuf;
 
-use super::{
-    PaneId, Workspace,
-    controls::{frost_base, frost_shadow},
-    notebook::{GUTTER, STATUS},
-};
+use super::{PaneId, Workspace, notebook::STATUS};
 use gpui_kit::{prelude::*, *};
 
 /// Snapshot of the branches at the moment the panel was opened. The cwd
@@ -38,7 +34,11 @@ impl Workspace {
         if let Some(panel) = self.branch_panel.as_ref()
             && panel.pane == self.active
         {
-            self.branch_panel = None;
+            if self.footer_motion.target() > 0. {
+                self.footer_motion.animate_to(0., self.motion.reduced);
+            } else {
+                self.footer_motion.animate_to(1., self.motion.reduced);
+            }
             cx.notify();
             return;
         }
@@ -58,6 +58,7 @@ impl Workspace {
             message: Some("Reading branches…".into()),
             busy: false,
         });
+        self.footer_motion.animate_to(1., self.motion.reduced);
         cx.notify();
         let task = cx
             .background_executor()
@@ -92,16 +93,21 @@ impl Workspace {
     }
 
     /// Compact anchored overlay above the footer, or None when hidden.
-    pub(super) fn branch_panel_element(&self, cx: &Context<Self>) -> Option<Stateful<Div>> {
+    pub(super) fn branch_panel_element(
+        &self,
+        progress: f32,
+        cx: &Context<Self>,
+    ) -> Option<Stateful<Div>> {
         let panel = self.branch_panel.as_ref()?;
         if panel.pane != self.active {
             return None;
         }
-        let contrast = self.high_contrast || self.reduce_transparency;
-        let background = if contrast {
-            rgb(0xffffff).into()
+        let content_opacity = if self.motion.reduced {
+            progress
+        } else if progress >= 0.92 {
+            1.
         } else {
-            frost_base()
+            0.
         };
         let mut rows = div()
             .id("branch-rows")
@@ -182,25 +188,28 @@ impl Workspace {
             rows = rows.child(row);
         }
         let message = panel.message.clone();
-        let mut panel_div = div()
+        let base = div()
             .id("branch-panel")
             .aria_label(format!("Branches in {}", panel.cwd.display()))
             .role(Role::Dialog)
             .absolute()
             .bottom(px(STATUS + 8.))
-            .right(px(GUTTER))
+            .left(px(70.))
             .w(px(320.))
             .max_h(px(220.))
             .rounded(px(16.))
             .p(px(12.))
-            .bg(background)
-            .shadow(frost_shadow(contrast))
             .occlude()
             .flex()
             .flex_col()
             .gap(px(6.))
             .text_size(px(12.))
-            .text_color(rgb(0x2e3436))
+            .text_color(rgb(0x2e3436));
+        let mut content = div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .opacity(content_opacity)
             .child(
                 div()
                     .text_size(px(11.))
@@ -209,7 +218,7 @@ impl Workspace {
             )
             .child(rows);
         if let Some(message) = message {
-            panel_div = panel_div.child(
+            content = content.child(
                 div()
                     .id("branch-panel-message")
                     .aria_label(format!("Status: {message}"))
@@ -218,6 +227,6 @@ impl Workspace {
                     .child(message),
             );
         }
-        Some(panel_div)
+        Some(self.panel_surface(base, progress, true, cx).child(content))
     }
 }

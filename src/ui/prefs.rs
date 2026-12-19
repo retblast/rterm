@@ -16,7 +16,10 @@ use crate::{
         SettingsHandle, SettingsUpdate, validate_keystroke,
     },
     theme, ui,
-    ui::controls::Icon,
+    ui::controls::{
+        Icon, chrome_wash, frost_base, frost_fallback, frost_gradient, frost_light, frost_shadow,
+        frost_wash,
+    },
 };
 
 thread_local! {
@@ -452,7 +455,15 @@ impl Render for Preferences {
             self.focused = true;
         }
         let accent = cx.global::<theme::Theme>().accent;
+        let theme_blur = cx.global::<theme::Theme>().blur;
         let high_contrast = self.settings.high_contrast;
+        let frosted = !high_contrast && !self.settings.reduce_transparency;
+        let blur = theme_blur && frosted;
+        window.set_background_appearance(if blur {
+            WindowBackgroundAppearance::Blurred
+        } else {
+            WindowBackgroundAppearance::Opaque
+        });
 
         // ---- Header ---------------------------------------------------------
         let close = div()
@@ -774,25 +785,42 @@ impl Render for Preferences {
                     .child(message)
             });
 
-        let background = if high_contrast {
-            0xffffff
-        } else if self.settings.reduce_transparency {
-            0xf6f8fb
-        } else {
-            0xeef2f6
-        };
-        div()
+        let mut surface = div()
             .id("preferences")
             .relative()
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(background))
+            .shadow(frost_shadow(high_contrast))
+            .bg(if frosted {
+                transparent_black().into()
+            } else {
+                frost_fallback(high_contrast)
+            })
             .text_color(rgb(INK))
             .font_family(crate::fonts::configured().ui.clone())
             .text_size(px(13.))
             .track_focus(&self.focus)
-            .capture_key_down(cx.listener(Self::on_key))
+            .capture_key_down(cx.listener(Self::on_key));
+        if frosted {
+            for layer in [
+                frost_base(),
+                chrome_wash(accent),
+                frost_gradient(),
+                frost_wash(accent),
+            ] {
+                surface = surface.child(div().absolute().inset_0().bg(layer));
+            }
+            surface = surface.child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, _| frost_light(window, bounds, 16.),
+                )
+                .absolute()
+                .inset_0(),
+            );
+        }
+        surface
             .child(header)
             .when_some(error, |d, banner| d.child(banner))
             .child(
