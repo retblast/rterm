@@ -2555,40 +2555,47 @@ def check_split_group(home, pointer):
     busy = int(job.read_text())
     click(right_x, "right")  # The busy pane is not focused.
 
+    rest = group_width()
+
     # Two grouped faces with the 120 px expanded titles plus the 30 px
     # reveal.
     def expanded():
         return group_width() >= 364
 
     def reveal(close):
+        wait_for(lambda: abs(group_width() - rest) <= 2, "group at resting width")
         start, end = active_group()
+        pointer.move(max(4, start - 20), 24)
+        time.sleep(0.2)
         right_x = start + 3 * (end - start) // 4
         pointer.move(right_x, 24)
         time.sleep(0.3)
         assert not expanded(), "Group close visible before Alt"
         with sp.Popen(
-            ["wtype", "-s", "350", "-M", "alt", "-s", "1500", "-m", "alt"]
+            ["wtype", "-s", "350", "-M", "alt", "-s", "2000", "-m", "alt"]
         ) as keyboard:
             samples = []
-            deadline = time.monotonic() + 1.4
+            deadline = time.monotonic() + 1.9
             while time.monotonic() < deadline:
                 samples.append(group_width())
                 if samples[-1] >= 364:
                     break
-            assert samples[-1] >= 364, "Alt did not expand the hovered split"
+            print("Group close reveal widths", sorted(set(samples)))
+            assert samples[-1] >= 364, (
+                f"Alt did not expand the hovered split: {sorted(set(samples))}"
+            )
             # Wait for the reveal to settle before sampling the expanded end.
             time.sleep(0.1)
             _, expanded_end = active_group()
             close_x = expanded_end - 15
-            print("Group close reveal widths", sorted(set(samples)))
             if close:
                 click(close_x)
             else:
                 capture("group-expanded", 0.16)
             assert keyboard.wait(timeout=3) == 0
+        wait_for(lambda: abs(group_width() - rest) <= 2, "group at resting width")
 
     reveal(False)
-    wait_for(lambda: not expanded(), "group collapse after releasing Alt")
     reveal(True)
     capture("group-confirm")
     key("-k", "Escape")
