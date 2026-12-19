@@ -1567,6 +1567,19 @@ impl Workspace {
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
+        let closing = self.popup.is_some()
+            && self
+                .panel_motion
+                .closing(Instant::now(), self.motion.reduced);
+        if closing {
+            // A stale panel is on its way out. It stops taking input at once:
+            // finalize it: the panel stops taking input, the stale motion track resets,
+            // and focus returns to the grid before the keystroke dispatches.
+            // Let the keystroke dispatch as if no panel were open.
+            self.popup = None;
+            self.panel_motion = popup::PanelMotion::default();
+            self.focus_grid(window, cx);
+        }
         let focused = self
             .tabs
             .iter()
