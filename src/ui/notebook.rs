@@ -235,6 +235,7 @@ impl NotebookSurface {
                     .relative()
                     .flex()
                     .flex_none()
+                    .overflow_hidden()
                     .items_center()
                     .text_color(rgb(color))
                     .w(px(width(i)))
@@ -567,6 +568,8 @@ impl Workspace {
         let label = div()
             .flex()
             .size_full()
+            .min_w_0()
+            .overflow_hidden()
             .items_center()
             .gap(px(5.))
             .px(px(if width < 65. { 1. } else { 5. }))
@@ -596,6 +599,7 @@ impl Workspace {
             .flex_none()
             .w(px(width))
             .min_w_0()
+            .overflow_hidden()
             .items_center()
             .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
             .on_hover(cx.listener(move |view, hover, _, cx| {
@@ -749,20 +753,13 @@ impl Workspace {
                 content.into_any_element()
             },
         );
-        let mut strip =
-            div()
-                .flex()
-                .flex_none()
-                .items_end()
-                .relative()
-                .h(px(HEADER))
-                .child(div().absolute().inset_0().on_mouse_down(
-                    MouseButton::Left,
-                    |_, window, _| {
-                        window.start_window_move();
-                    },
-                ))
-                .child(tabs)
+        let mut strip = div()
+            .flex()
+            .flex_none()
+            .items_end()
+            .relative()
+            .h(px(HEADER))
+            .child(tabs)
                 .child(
                     self.project(
                         Command::New,
@@ -816,7 +813,15 @@ impl Workspace {
             .into_any_element()
         };
         strip
-            .child(div().flex_1().min_w_0())
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .on_mouse_down(MouseButton::Left, |_, window, _| {
+                        window.start_window_move();
+                    }),
+            )
             .child(
                 self.project(
                     Command::SplitToggle,
