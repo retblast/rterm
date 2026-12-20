@@ -110,8 +110,7 @@ fn main() -> ExitCode {
         store.map(|store| Arc::new(LayoutService::start_with_windows(store, initial_windows)))
     };
 
-    gpui_kit::application().run(move |cx| {
-        gpui_kit::init(cx);
+    gpui_platform::application().run(move |cx| {
         theme::install(cx);
 
         let root = resolved.to_spec();
@@ -119,7 +118,7 @@ fn main() -> ExitCode {
         // shows on request. The process stays alive without a window,
         // so the session of the quick terminal survives the hide.
         if let Some(owner) = owner {
-            cx.set_quit_mode(gpui_kit::QuitMode::Explicit);
+            cx.set_quit_mode(gpui::QuitMode::Explicit);
             cx.on_window_closed(move |cx, window_id| {
                 // The quick terminal hides itself on request. The
                 // process stays alive, so the next request can show the

@@ -1,6 +1,6 @@
 //! Shared pressure, light and keyboard states for notebook and popup controls.
 use super::{Command, Workspace};
-use gpui_kit::{prelude::*, *};
+use gpui::{prelude::*, *};
 use std::{cell::Cell, rc::Rc, time::Instant};
 
 mod meniscus;

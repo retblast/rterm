@@ -1,11 +1,7 @@
 //! Resolve generic families before GPUI starts. Cosmic Text expects concrete names.
 use crate::settings::FontSettings;
-use gpui_kit::{Font, FontFallbacks, FontFeatures};
-use std::{
-    collections::BTreeMap,
-    process::Command,
-    sync::{Arc, OnceLock},
-};
+use gpui::{Font, FontFallbacks, FontFeatures};
+use std::{collections::BTreeMap, process::Command, sync::OnceLock};
 
 #[derive(Debug)]
 pub struct Fonts {
@@ -107,8 +103,13 @@ pub fn configured() -> &'static Fonts {
 /// profile that names another family keeps the same features.
 pub fn grid_font(family: String) -> Font {
     let fonts = configured();
-    let mut font = gpui_kit::font(family);
-    font.features = FontFeatures(Arc::new(fonts.grid_features.clone()));
+    let mut font = gpui::font(family);
+    font.features = FontFeatures::new(
+        fonts
+            .grid_features
+            .iter()
+            .filter_map(|(tag, value)| Some((tag.parse().ok()?, *value))),
+    );
     if !fonts.grid_fallbacks.is_empty() {
         font.fallbacks = Some(FontFallbacks::from_fonts(fonts.grid_fallbacks.clone()));
     }

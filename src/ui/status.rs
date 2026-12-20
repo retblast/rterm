@@ -1,7 +1,7 @@
 //! The footer reports only the focused pane. Never read procfs during layout.
 use super::{Workspace, controls::Icon, notebook::STATUS};
 use crate::core::{CommandStatus, Snapshot, duration_text};
-use gpui_kit::{prelude::*, *};
+use gpui::{prelude::*, *};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Field {
@@ -138,7 +138,10 @@ impl Workspace {
             .px(px(6.))
             .gap(px(19.))
             .text_size(px(12.))
-            .font_features(FontFeatures(vec![("tnum".to_owned(), 1)].into()))
+            .font_features(FontFeatures::new([(
+                gpui::FontFeatureTag::expect_valid(*b"tnum"),
+                1,
+            )]))
             .text_color(rgb(ink))
             .when_some(git, |child, branch| {
                 let detached = branch.detached;

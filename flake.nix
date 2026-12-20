@@ -59,8 +59,8 @@
             ./scripts/shell-integration
             ./src
             ./tests
-            ./vendor
             ./docs/design/Lucide-LICENSE.txt
+            ./docs/design/GPUI-LICENSE-APACHE
           ];
         };
         strictDeps = true;
@@ -89,7 +89,7 @@
         postInstall = ''
           install -Dm644 -t "$out/share/rterm/shell-integration" scripts/shell-integration/rterm.{bash,fish,zsh}
           install -Dm644 docs/design/Lucide-LICENSE.txt "$out/share/licenses/rterm/Lucide-LICENSE.txt"
-          install -Dm644 vendor/gpui-pre/LICENSE-APACHE "$out/share/licenses/rterm/GPUI-LICENSE"
+          install -Dm644 docs/design/GPUI-LICENSE-APACHE "$out/share/licenses/rterm/GPUI-LICENSE"
           mkdir -p "$out/share/applications"
           cat > "$out/share/applications/rterm.desktop" <<EOF
           [Desktop Entry]
@@ -111,6 +111,7 @@
     in
     {
       packages.${system}.default = terminal;
+      overlays.default = final: prev: { rterm = self.packages.${system}.default; };
       apps.${system}.default = {
         type = "app";
         program = lib.getExe terminal;

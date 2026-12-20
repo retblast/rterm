@@ -15,7 +15,7 @@ use crate::{
     launch::LaunchSpec,
     pane::{Pane, PanePreferences},
 };
-use gpui_kit::{prelude::*, *};
+use gpui::{prelude::*, *};
 use std::{
     fs::{File, OpenOptions},
     io::{self, Read, Write},
@@ -347,7 +347,7 @@ impl Quick {
         let preferences = self.preferences.clone();
         let reduced = self.reduced;
         let options = window_options(cx, self.remembered);
-        let opened = gpui_kit::open_window(options, cx, move |window, cx| {
+        let opened = cx.open_window_sync(options, move |window, cx| {
             let pane = match pane {
                 Some(pane) => {
                     // The pane keeps its session and its focus handle.
@@ -360,10 +360,12 @@ impl Quick {
             cx.new(|_cx| QuickView::new(pane, reduced))
         });
         match opened {
-            Ok((handle, view)) => {
-                self.pane = Some(view.read(cx).pane().clone());
-                self.window = Some((handle, view));
-                self.focus(cx);
+            Ok(handle) => {
+                if let Ok(view) = handle.entity(cx) {
+                    self.pane = Some(view.read(cx).pane().clone());
+                    self.window = Some((*handle, view));
+                    self.focus(cx);
+                }
             }
             Err(error) => {
                 eprintln!("rterm: cannot open the quick terminal: {error}");

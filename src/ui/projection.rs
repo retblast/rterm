@@ -1,16 +1,9 @@
 //! Project the painted subtree only. Layout and hit testing stay stationary.
-use gpui_kit::{prelude::*, *};
+use gpui::{prelude::*, *};
 
 pub(super) struct Projected {
     pub child: AnyElement,
     pub transform: ProjectiveTransform,
-}
-
-impl IntoElement for Projected {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 impl Element for Projected {

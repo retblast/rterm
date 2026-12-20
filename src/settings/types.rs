@@ -3,7 +3,7 @@
 //! This module has no file I/O. The store module reads and writes TOML.
 //! The runtime module watches files and applies updates.
 
-use gpui_kit::Keystroke;
+use gpui::Keystroke;
 use std::{
     collections::BTreeMap,
     error::Error,

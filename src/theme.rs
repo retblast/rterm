@@ -1,7 +1,7 @@
 //! Only chrome reads this provider. The VT owns its independent colour palette.
 mod appearance;
 
-use gpui_kit::{App, Global};
+use gpui::{App, Global};
 use notify::{Event, RecursiveMode, Watcher};
 use std::{
     env, fs, io,

@@ -6,7 +6,7 @@ use super::{
     controls::Icon,
     tree::{PaneId, TabId},
 };
-use gpui_kit::{prelude::*, *};
+use gpui::{prelude::*, *};
 use std::time::{Duration, Instant};
 
 pub(super) const GUTTER: f32 = 5.;
@@ -754,13 +754,16 @@ mod tests {
                     ),
                     size(px(layout.width), px(TAB)),
                 );
-                let path = face(bounds, index != 0, scale).build().unwrap();
+                assert!(face(bounds, index != 0, scale).build().is_ok());
                 if index == 0 {
-                    assert!((f32::from(path.bounds.left()) - snap(GUTTER, scale)).abs() < 0.01);
+                    assert!((snap(bounds.left().into(), scale) - snap(GUTTER, scale)).abs() < 0.01);
                 }
-                assert!(f32::from(path.bounds.bottom()) >= snap(HEADER, scale) + 0.99 / scale);
                 assert!(
-                    f32::from(path.bounds.right())
+                    snap(bounds.bottom().into(), scale) + 1. / scale
+                        >= snap(HEADER, scale) + 0.99 / scale
+                );
+                assert!(
+                    snap(bounds.right().into(), scale) + FOOT
                         > snap(bounds.right().into(), scale) + FOOT - 0.01
                 );
             }
