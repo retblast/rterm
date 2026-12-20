@@ -52,6 +52,7 @@ struct Tab {
     last_notice: u64,
     armed: Option<u64>,
     sticky_failure: Option<i32>,
+    tab_press: meniscus_ui::theme::tab::TabPress,
 }
 
 impl Tab {
@@ -1055,6 +1056,7 @@ impl Workspace {
             last_notice: 0,
             armed: None,
             sticky_failure: None,
+            tab_press: meniscus_ui::theme::tab::TabPress::default(),
         });
     }
 
@@ -1273,6 +1275,7 @@ impl Workspace {
                 last_notice: transfer_tab.last_notice,
                 armed: transfer_tab.armed,
                 sticky_failure: transfer_tab.sticky_failure,
+                tab_press: meniscus_ui::theme::tab::TabPress::default(),
             });
         }
         let focused = transfer.group.focused;
@@ -1946,7 +1949,14 @@ impl Render for Workspace {
                 )
             })
             .child(self.strip(window, cx))
-            .child(self.sheet(window, cx))
+            .child(if self.tabs.is_empty() {
+                self.sheet(window, cx).into_any_element()
+            } else {
+                let tokens = self.meniscus_tokens(cx);
+                let press = self.current_tab().tab_press.clone();
+                meniscus_ui::theme::tab::tab_panel(self.sheet(window, cx), &press, &tokens)
+                    .into_any_element()
+            })
             .child(footer)
             .when_some(self.toast, |root, message| {
                 root.child(

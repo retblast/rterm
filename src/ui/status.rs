@@ -130,26 +130,9 @@ fn middle_ellipsis(text: &str, max_chars: usize) -> String {
     out
 }
 
-/// Shared visible hover and active highlight for interactive footer controls.
-fn interactive(control: Stateful<Div>, high_contrast: bool) -> Stateful<Div> {
-    let hover = if high_contrast {
-        rgb(0x2a353e)
-    } else {
-        rgba(0xffffff1a)
-    };
-    let active = if high_contrast {
-        rgb(0x36434d)
-    } else {
-        rgba(0xffffff2e)
-    };
-    control
-        .rounded(px(4.))
-        .hover(move |style| style.bg(hover))
-        .active(move |style| style.bg(active))
-}
-
 impl Workspace {
     pub(super) fn footer(&self, width: f32, cx: &Context<Self>) -> Div {
+        let tokens = self.meniscus_tokens(cx);
         if self.tabs.is_empty() {
             return div()
                 .flex()
@@ -226,69 +209,79 @@ impl Workspace {
                     format!("Git branch {}", branch.name)
                 };
                 let colour = if detached { 0x9a5b00 } else { ink };
-                child.child(
-                    interactive(div().id("git-branch"), self.high_contrast)
-                        .aria_label(label)
-                        .focusable()
-                        .tab_stop(true)
-                        .role(Role::Button)
-                        .on_click(cx.listener(|view, _, window, cx| {
-                            view.toggle_branches(cx);
-                            view.focus_grid(window, cx);
-                        }))
-                        .flex()
-                        .flex_row()
-                        .flex_none()
-                        .items_center()
-                        .gap(px(5.))
-                        .max_w(px(160.))
-                        .text_color(rgb(colour))
-                        .child(Icon::Branch.draw(13., colour))
-                        .child(div().truncate().min_w_0().child(branch.name)),
-                )
+                let branch_content = div()
+                    .flex()
+                    .flex_row()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(5.))
+                    .max_w(px(160.))
+                    .text_color(rgb(colour))
+                    .child(Icon::Branch.draw(13., colour))
+                    .child(div().truncate().min_w_0().child(branch.name));
+                child.child(meniscus_ui::pebble::button(
+                    "git-branch",
+                    label,
+                    branch_content,
+                    Some(self.branch_panel.is_some()),
+                    true,
+                    &tokens,
+                    cx.listener(|view, _, window, cx| {
+                        view.toggle_branches(cx);
+                        view.focus_grid(window, cx);
+                    }),
+                ))
             })
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .id("directory-path")
-                    .when(
-                        frame.is_some() && !path.is_empty() && pane.target_is_local(),
-                        |d| {
-                            let directory = pane.cwd();
-                            interactive(d, self.high_contrast)
-                                .focusable()
-                                .tab_stop(true)
-                                .role(Role::Button)
-                                .aria_label(format!("Open {path} in the file manager"))
-                                .on_click(cx.listener(move |_, _, _, cx| {
-                                    let directory = directory.clone();
-                                    cx.background_executor()
-                                        .spawn(async move {
-                                            let safe = directory.is_absolute()
-                                                && std::fs::metadata(&directory)
-                                                    .map(|m| m.is_dir())
-                                                    .unwrap_or(false);
-                                            if !safe {
-                                                return;
-                                            }
-                                            if let Ok(mut child) =
-                                                std::process::Command::new("xdg-open")
-                                                    .arg(&directory)
-                                                    .stdin(std::process::Stdio::null())
-                                                    .stdout(std::process::Stdio::null())
-                                                    .stderr(std::process::Stdio::null())
-                                                    .spawn()
-                                            {
-                                                let _ = child.wait();
-                                            }
-                                        })
-                                        .detach();
-                                }))
-                        },
-                    )
-                    .child(shown_path),
+                if frame.is_some() && !path.is_empty() && pane.target_is_local() {
+                    let directory = pane.cwd();
+                    let label = format!("Open {path} in the file manager");
+                    let path_content = div().flex_1().min_w_0().truncate().child(shown_path);
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(meniscus_ui::pebble::button(
+                            "directory-path",
+                            label,
+                            path_content,
+                            None,
+                            true,
+                            &tokens,
+                            cx.listener(move |_, _, _, cx| {
+                                let directory = directory.clone();
+                                cx.background_executor()
+                                    .spawn(async move {
+                                        let safe = directory.is_absolute()
+                                            && std::fs::metadata(&directory)
+                                                .map(|m| m.is_dir())
+                                                .unwrap_or(false);
+                                        if !safe {
+                                            return;
+                                        }
+                                        if let Ok(mut child) =
+                                            std::process::Command::new("xdg-open")
+                                                .arg(&directory)
+                                                .stdin(std::process::Stdio::null())
+                                                .stdout(std::process::Stdio::null())
+                                                .stderr(std::process::Stdio::null())
+                                                .spawn()
+                                        {
+                                            let _ = child.wait();
+                                        }
+                                    })
+                                    .detach();
+                            }),
+                        ))
+                        .into_any_element()
+                } else {
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .id("directory-path")
+                        .child(shown_path)
+                        .into_any_element()
+                },
             )
             .when(width > 740. && self.peer().is_some(), |d| {
                 d.child(format!("Pane {}", self.pane_ordinal(self.active)))
@@ -302,63 +295,60 @@ impl Workspace {
         {
             let active_id = self.active;
             let label = format!("Error, exit code {code}");
-            footer = footer.child(
-                interactive(div().id("command-exit-error-button"), self.high_contrast)
-                    .focusable()
-                    .role(Role::Button)
-                    .aria_label(label.clone())
-                    .child(label.clone())
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        view.focus_grid(window, cx);
-                        let _response = window.prompt(PromptLevel::Info, &label, None, &["OK"], cx);
-                        if let Some(tab) = view.tabs.iter_mut().find(|tab| tab.pane_id == active_id)
-                        {
-                            tab.sticky_failure = None;
-                        }
-                        cx.notify();
-                    })),
-            );
+            footer = footer.child(meniscus_ui::pebble::button(
+                "command-exit-error-button",
+                label.clone(),
+                label.clone(),
+                None,
+                true,
+                &tokens,
+                cx.listener(move |view, _, window, cx| {
+                    view.focus_grid(window, cx);
+                    let _response = window.prompt(PromptLevel::Info, &label, None, &["OK"], cx);
+                    if let Some(tab) = view.tabs.iter_mut().find(|tab| tab.pane_id == active_id) {
+                        tab.sticky_failure = None;
+                    }
+                    cx.notify();
+                }),
+            ));
         }
         if let Some(frame) = frame {
             for (field, text) in self.status.trailing(frame, width) {
                 footer = if field == Memory {
-                    footer.child(
-                        interactive(div().id("foreground-memory"), self.high_contrast)
-                            .focusable()
-                            .tab_stop(true)
-                            .role(Role::Button)
-                            .on_click(cx.listener(|view, _, window, cx| {
-                                view.toggle_memory_panel(cx);
-                                view.focus_grid(window, cx);
-                            }))
-                            .aria_label(format!("Foreground process resident memory, {text}"))
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .gap(px(7.))
-                            .child(Icon::Memory.draw(16., ink))
-                            .child(text),
-                    )
+                    let memory_content = div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(7.))
+                        .child(Icon::Memory.draw(16., ink))
+                        .child(text.clone());
+                    footer.child(meniscus_ui::pebble::button(
+                        "foreground-memory",
+                        format!("Foreground process resident memory, {text}"),
+                        memory_content,
+                        Some(self.memory_panel.is_some()),
+                        true,
+                        &tokens,
+                        cx.listener(|view, _, window, cx| {
+                            view.toggle_memory_panel(cx);
+                            view.focus_grid(window, cx);
+                        }),
+                    ))
                 } else if field == Pid {
                     if let Some(pid) = frame.foreground.as_ref().map(|proc| proc.pid) {
-                        footer.child(
-                            interactive(div().id("foreground-pid"), self.high_contrast)
-                                .focusable()
-                                .tab_stop(true)
-                                .role(Role::Button)
-                                .aria_label(format!("Copy process ID {pid}"))
-                                .flex()
-                                .flex_none()
-                                .items_center()
-                                .on_click(cx.listener(move |view, _, window, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        pid.to_string(),
-                                    ));
-                                    view.show_toast("PID copied", cx);
-                                    view.focus_grid(window, cx);
-                                }))
-                                .child(text),
-                        )
+                        footer.child(meniscus_ui::pebble::button(
+                            "foreground-pid",
+                            format!("Copy process ID {pid}"),
+                            text,
+                            None,
+                            true,
+                            &tokens,
+                            cx.listener(move |view, _, window, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(pid.to_string()));
+                                view.show_toast("PID copied", cx);
+                                view.focus_grid(window, cx);
+                            }),
+                        ))
                     } else {
                         footer.child(div().flex_none().child(text))
                     }

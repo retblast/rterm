@@ -566,30 +566,31 @@ impl Workspace {
         };
         let label = div()
             .flex()
-            .size_full()
+            .flex_1()
+            .min_w_0()
             .items_center()
             .gap(px(5.))
             .px(px(if width < 65. { 1. } else { 5. }))
             .when(width >= 87., |d| d.child(Icon::Terminal.draw(16., color)))
+            .when(active, |d| d.font_weight(FontWeight::SEMIBOLD))
             .child(label_inner);
-        let tab = self
-            .button(Command::Select(id), title.clone(), label, cx)
-            .role(Role::Tab)
-            .aria_selected(active)
-            .flex_1()
-            .min_w_0()
-            .h(px(28.))
-            .when(active, |d| d.font_weight(FontWeight::SEMIBOLD));
-        let close = self
-            .button(
-                Command::Close(id),
-                format!("Close {title}"),
-                Icon::Close.draw(13., color),
-                cx,
-            )
-            .flex_none()
-            .w(px(if width < 65. { 20. } else { 28. }))
-            .h(px(28.));
+        let tokens = self.meniscus_tokens(cx);
+        let press = tab.tab_press.clone();
+        let tab_item = meniscus_ui::theme::tab::tab_item(
+            format!("pane-tab-item-{}", id.value()),
+            title.clone(),
+            label,
+            active,
+            press,
+            cx.listener(move |view, _, window, cx| {
+                view.execute(Command::Select(id), window, cx);
+            }),
+            Some(Box::new(cx.listener(move |view, _, window, cx| {
+                view.execute(Command::Close(id), window, cx);
+            }))),
+            format!("Close {title}"),
+            &tokens,
+        );
         div()
             .id(("pane-tab", id.value()))
             .flex()
@@ -607,8 +608,7 @@ impl Workspace {
             .when(grouped && active, |d| {
                 d.rounded(px(8.)).bg(rgba(0xffffff19))
             })
-            .child(self.project(Command::Select(id), tab))
-            .child(self.project(Command::Close(id), close))
+            .child(tab_item)
     }
 
     pub(super) fn strip(&mut self, window: &Window, cx: &Context<Self>) -> Div {
