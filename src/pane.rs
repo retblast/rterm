@@ -270,7 +270,16 @@ impl Pane {
             while changed.recv().await.is_ok() {
                 if this
                     .update(cx, |pane, cx| {
-                        pane.snapshot = pane.session.as_ref().map(Session::snapshot);
+                        let next = pane.session.as_ref().map(Session::snapshot);
+                        if let (Some(old), Some(new)) = (pane.snapshot.as_ref(), next.as_ref()) {
+                            if old.alternate != new.alternate {
+                                pane.selection = None;
+                            } else if old.scroll_offset != new.scroll_offset {
+                                let delta = old.scroll_offset as isize - new.scroll_offset as isize;
+                                pane.selection = pane.selection.map(|sel| sel.shift(delta));
+                            }
+                        }
+                        pane.snapshot = next;
                         cx.notify();
                     })
                     .is_err()
@@ -815,9 +824,9 @@ impl Pane {
                 session.scroll(if k.key == "pageup" { -rows } else { rows });
             } else {
                 session.key(&k.key, k.key_char.as_deref(), m.control, m.alt, m.shift);
-            }
-            if self.selection.take().is_some() {
-                cx.notify()
+                if self.selection.take().is_some() {
+                    cx.notify()
+                }
             }
             cx.stop_propagation();
             window.prevent_default();
@@ -903,9 +912,11 @@ impl Pane {
             for _ in 0..lines.abs() {
                 self.mouse(pos, if lines < 0 { 4 } else { 5 }, 0, false);
             }
+            if self.selection.take().is_some() {
+                cx.notify();
+            }
         } else if let Some(session) = &self.session {
             session.scroll(lines);
-            self.selection = None;
             cx.notify();
         }
     }

@@ -91,6 +91,8 @@ pub struct Snapshot {
     pub theme_cursor: u32,
     pub mouse_tracking: bool,
     pub alternate: bool,
+    /// Top row of the viewport in scrollback screen coordinates.
+    pub scroll_offset: usize,
     pub title: String,
     pub cwd: Option<PathBuf>,
     /// Viewport row, start column and inclusive end column.
@@ -736,6 +738,9 @@ impl Worker {
                 let busy = pty.busy();
                 if busy != self.frame.busy {
                     self.frame.foreground = pty.foreground();
+                    if let Some(cwd) = pty.cwd() {
+                        self.frame.cwd = Some(cwd);
+                    }
                 }
                 self.frame.busy = busy;
                 self.publish();
