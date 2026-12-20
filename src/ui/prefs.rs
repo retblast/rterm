@@ -8,7 +8,7 @@
 use std::cell::RefCell;
 use std::sync::Arc;
 
-use gpui_kit::{prelude::*, *};
+use gpui::{prelude::*, *};
 
 use crate::{
     settings::{
@@ -56,7 +56,7 @@ pub(crate) fn open_preferences(workspace: WeakEntity<ui::Workspace>, cx: &mut Ap
             ))),
             ..Default::default()
         };
-        let opened = gpui_kit::open_window(options, cx, move |window, cx| {
+        let opened = cx.open_window_sync(options, move |window, cx| {
             window.set_window_title("Preferences");
             let focus = cx.focus_handle();
             cx.new(|_| Preferences {
@@ -73,7 +73,7 @@ pub(crate) fn open_preferences(workspace: WeakEntity<ui::Workspace>, cx: &mut Ap
             })
         });
         match opened {
-            Ok((window, _)) => *slot.borrow_mut() = Some(window),
+            Ok(window) => *slot.borrow_mut() = Some(window.into()),
             Err(error) => eprintln!("rterm: cannot open preferences: {error}"),
         }
     });

@@ -6,7 +6,7 @@ use super::{
     PaneId, Workspace,
     notebook::{GUTTER, STATUS},
 };
-use gpui_kit::{prelude::*, *};
+use gpui::{prelude::*, *};
 
 /// Snapshot of the memory at the moment the panel was opened. The rterm
 /// and GPU values load once, off-thread; nothing is read on the UI thread.
@@ -108,7 +108,7 @@ fn memory_row(label: &str, value: &str) -> Div {
         .items_center()
         .gap(px(8.))
         .text_size(px(12.))
-        .font_features(FontFeatures(vec![("tnum".to_owned(), 1)].into()))
+        .font_features(FontFeatures::new([(FontFeatureTag::expect_valid(*b"tnum"), 1)]))
         .text_color(rgb(0x4d5054))
         .child(div().flex_1().child(label.to_owned()))
         .child(

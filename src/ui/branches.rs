@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 
 use super::{PaneId, Workspace, notebook::STATUS};
-use gpui_kit::{prelude::*, *};
+use gpui::{prelude::*, *};
 
 /// Snapshot of the branches at the moment the panel was opened. The cwd
 /// is revalidated before anything touches the repo.

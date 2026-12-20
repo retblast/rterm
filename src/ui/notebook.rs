@@ -517,7 +517,7 @@ impl Workspace {
         let title = format!("{} {}", tab.display_title(pane), ordinal);
         let label_w = self.pane_label_w(width);
         let (scroll, overflow) = if let Some(window) = scroll_window {
-            let mut font = gpui_kit::font(crate::fonts::configured().ui.clone());
+            let mut font = gpui::font(crate::fonts::configured().ui.clone());
             if active {
                 font.weight = FontWeight::SEMIBOLD;
             }
