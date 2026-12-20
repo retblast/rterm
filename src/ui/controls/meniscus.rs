@@ -1,7 +1,7 @@
 //! Adapted from rshell d1226fe70902a5f4f4b71776f891cc5fcc1d3fc9.
 //! Source files are src/theme/controls.rs, materials.rs and meniscus.rs.
 //! Keep the pressure owner in the workspace so drags survive leaving a button.
-use gpui_kit::{prelude::*, *};
+use gpui::{prelude::*, *};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -133,14 +133,14 @@ impl PressVisual {
         face: Bounds<Pixels>,
         depth: f32,
         strength: f32,
-    ) -> gpui_kit::ProjectiveTransform {
+    ) -> gpui::ProjectiveTransform {
         let [x, y] = press_position(face, self.position);
         let tilt = 14. * self.amount * strength;
-        gpui_kit::ProjectiveTransform {
+        gpui::ProjectiveTransform {
             perspective: px(180.),
             recession: px(depth * self.amount),
-            rotate_x: gpui_kit::Radians(((0.5 - y) * tilt).to_radians()),
-            rotate_y: gpui_kit::Radians(((x - 0.5) * tilt).to_radians()),
+            rotate_x: gpui::Radians(((0.5 - y) * tilt).to_radians()),
+            rotate_y: gpui::Radians(((x - 0.5) * tilt).to_radians()),
         }
     }
     fn light(
@@ -179,10 +179,7 @@ pub(super) fn press_position(bounds: Bounds<Pixels>, position: Point<Pixels>) ->
         (f32::from(offset.y) / f32::from(bounds.size.height.max(px(1.)))).clamp(0., 1.),
     ]
 }
-fn outline_points(
-    origin: gpui_kit::Point<Pixels>,
-    outline: &[[f32; 2]],
-) -> Vec<gpui_kit::Point<Pixels>> {
+fn outline_points(origin: gpui::Point<Pixels>, outline: &[[f32; 2]]) -> Vec<gpui::Point<Pixels>> {
     outline
         .iter()
         .map(|&[x, y]| origin + point(px(x), px(y)))
@@ -190,10 +187,10 @@ fn outline_points(
 }
 
 fn outline_path(
-    origin: gpui_kit::Point<Pixels>,
+    origin: gpui::Point<Pixels>,
     outline: &[[f32; 2]],
     mut path: PathBuilder,
-) -> gpui_kit::Result<gpui_kit::Path<Pixels>> {
+) -> gpui::Result<gpui::Path> {
     path.add_polygon(&outline_points(origin, outline), true);
     path.build()
 }

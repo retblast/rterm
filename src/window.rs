@@ -4,7 +4,7 @@ use crate::{
     settings::{Settings, SettingsHandle},
     ui,
 };
-use gpui_kit::{prelude::*, *};
+use gpui::{prelude::*, *};
 use std::sync::Arc;
 
 /// The startup data for one restored terminal window.
@@ -169,35 +169,37 @@ fn open_workspace(
         ))),
         ..Default::default()
     };
-    let (window, workspace) = gpui_kit::open_window(options, cx, move |window, cx| {
-        window.set_window_title("rterm");
-        // Every window watches the settings file on its own worker.
-        let handle = SettingsHandle::start_default().map(Arc::new);
-        cx.new(|cx| {
-            let workspace_options = ui::WorkspaceOptions {
-                root: spec,
-                root_directory_fallback: directory_fallback,
-                settings,
-                settings_handle: handle,
-                layout_service,
-                layout_key,
-            };
-            if let Some((state, profiles)) = restored {
-                ui::restored_workspace_with_settings(
-                    &state,
-                    &profiles,
-                    workspace_options,
-                    window,
-                    cx,
-                )
-            } else if start_tab {
-                ui::workspace_with_settings_and_layout(workspace_options, window, cx)
-            } else {
-                ui::empty_workspace_with_settings_and_layout(workspace_options, window, cx)
-            }
+    let window = cx
+        .open_window_sync(options, move |window, cx| {
+            window.set_window_title("rterm");
+            // Every window watches the settings file on its own worker.
+            let handle = SettingsHandle::start_default().map(Arc::new);
+            cx.new(|cx| {
+                let workspace_options = ui::WorkspaceOptions {
+                    root: spec,
+                    root_directory_fallback: directory_fallback,
+                    settings,
+                    settings_handle: handle,
+                    layout_service,
+                    layout_key,
+                };
+                if let Some((state, profiles)) = restored {
+                    ui::restored_workspace_with_settings(
+                        &state,
+                        &profiles,
+                        workspace_options,
+                        window,
+                        cx,
+                    )
+                } else if start_tab {
+                    ui::workspace_with_settings_and_layout(workspace_options, window, cx)
+                } else {
+                    ui::empty_workspace_with_settings_and_layout(workspace_options, window, cx)
+                }
+            })
         })
-    })
-    .map_err(|error| error.to_string())?;
-    ui::register_workspace(&workspace, window, cx);
-    Ok((window, workspace))
+        .map_err(|error| error.to_string())?;
+    let workspace = window.entity(cx).map_err(|error| error.to_string())?;
+    ui::register_workspace(&workspace, *window, cx);
+    Ok((*window, workspace))
 }

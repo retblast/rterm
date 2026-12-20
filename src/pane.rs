@@ -11,7 +11,7 @@ use crate::{
     },
     settings::{FONT_SIZE_MAX, FONT_SIZE_MIN},
 };
-use gpui_kit::{prelude::*, *};
+use gpui::{prelude::*, *};
 use grid::{Geometry, ImageTexture, Position, Selection};
 use std::{
     cell::RefCell,

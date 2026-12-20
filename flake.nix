@@ -59,12 +59,19 @@
             ./scripts/shell-integration
             ./src
             ./tests
-            ./vendor
             ./docs/design/Lucide-LICENSE.txt
+            ./docs/design/GPUI-LICENSE-APACHE
           ];
         };
         strictDeps = true;
-        cargoLock.lockFile = ./Cargo.lock;
+        cargoLock = {
+          lockFile = ./Cargo.lock;
+          outputHashes = {
+            "gpui-0.3.0" = "sha256-aFnqnze9NtZ7CP+puetXVfFvXTrwwWPlK1pwwHnsOAQ=";
+            "zed-font-kit-0.14.1-zed" = "sha256-KXygi0olNQi5yM8eaJVykNDtbPMDjT+cWPBF8UrtXR4=";
+            "wasm_thread-0.3.3" = "sha256-+lRLCIk0S6Y5ORYjDKsYYHia2FtoSoh+rWkQh7mnPBE=";
+          };
+        };
         nativeBuildInputs = tools ++ [
           pkgs.autoPatchelfHook
           pkgs.makeWrapper
@@ -89,7 +96,7 @@
         postInstall = ''
           install -Dm644 -t "$out/share/rterm/shell-integration" scripts/shell-integration/rterm.{bash,fish,zsh}
           install -Dm644 docs/design/Lucide-LICENSE.txt "$out/share/licenses/rterm/Lucide-LICENSE.txt"
-          install -Dm644 vendor/gpui-pre/LICENSE-APACHE "$out/share/licenses/rterm/GPUI-LICENSE"
+          install -Dm644 docs/design/GPUI-LICENSE-APACHE "$out/share/licenses/rterm/GPUI-LICENSE"
           mkdir -p "$out/share/applications"
           cat > "$out/share/applications/rterm.desktop" <<EOF
           [Desktop Entry]
@@ -111,6 +118,7 @@
     in
     {
       packages.${system}.default = terminal;
+      overlays.default = final: prev: { rterm = self.packages.${system}.default; };
       apps.${system}.default = {
         type = "app";
         program = lib.getExe terminal;

@@ -13,7 +13,7 @@ use std::{
     time::Instant,
 };
 
-use gpui_kit::{prelude::*, *};
+use gpui::{prelude::*, *};
 
 use crate::{
     core::{CommandEventKind, CommandState, CommandStatus, Palette},

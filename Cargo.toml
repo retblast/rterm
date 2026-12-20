@@ -4,7 +4,8 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-gpui-kit = { version = "=0.9.0", default-features = false }
+gpui = { git = "https://github.com/retblast/gpui.git", rev = "b37fc55f730140782da80f042f6d2e32c59fd405" }
+gpui_platform = { git = "https://github.com/retblast/gpui.git", rev = "b37fc55f730140782da80f042f6d2e32c59fd405" }
 image = { version = "0.25", default-features = false, features = ["png"] }
 libc = "0.2"
 async-channel = "2"
@@ -25,7 +26,3 @@ pkg-config = "0.3"
 
 [profile.dev]
 debug = 0
-
-[patch.crates-io]
-gpui-pre = { path = "vendor/gpui-pre" }
-gpui-pre-wgpu = { path = "vendor/gpui-pre-wgpu" }

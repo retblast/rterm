@@ -20,7 +20,7 @@ use crate::{
         validate_keystroke,
     },
 };
-use gpui_kit::{prelude::*, *};
+use gpui::{prelude::*, *};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Target {
