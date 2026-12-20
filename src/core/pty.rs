@@ -77,6 +77,12 @@ impl Pty {
     }
 
     pub fn cwd(&self) -> Option<std::path::PathBuf> {
+        let fg = unsafe { libc::tcgetpgrp(self.master.as_raw_fd()) };
+        if fg > 0
+            && let Ok(cwd) = std::fs::read_link(format!("/proc/{fg}/cwd"))
+        {
+            return Some(cwd);
+        }
         std::fs::read_link(format!("/proc/{}/cwd", self.child.id())).ok()
     }
 

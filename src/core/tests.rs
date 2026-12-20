@@ -639,6 +639,27 @@ fn directory_changes_follow_the_shell() {
 }
 
 #[test]
+fn directory_changes_follow_a_foreground_subshell() {
+    let mut command = Command::new("bash");
+    command
+        .args(["--noprofile", "--norc", "-i"])
+        .env_remove("BASH_ENV")
+        .env("PS1", "outer> ")
+        .current_dir(std::env::temp_dir());
+    let session = Session::start(command, 80, 8).unwrap();
+    let frame = wait(&session, |s| text(s).contains("outer>"));
+    if frame.cwd.is_none() {
+        // A restricted procfs may hide the child working directory.
+        return;
+    }
+    session.send(b"bash --noprofile --norc -c 'cd /; echo subshell-ready; sleep 2'\r".to_vec());
+    wait(&session, |s| text(s).contains("subshell-ready"));
+    wait(&session, |s| {
+        s.cwd.as_deref() == Some(std::path::Path::new("/"))
+    });
+}
+
+#[test]
 fn history_rows_keep_soft_wrap_flags() {
     let mut vt = Vt::new(Size::new(80, 8, 1, 1)).unwrap();
     vt.write(

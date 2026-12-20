@@ -8,29 +8,63 @@ pub(super) struct Position {
     pub col: usize,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+struct SelectionPoint {
+    row: isize,
+    col: usize,
+}
+
+impl From<Position> for SelectionPoint {
+    fn from(p: Position) -> Self {
+        Self {
+            row: p.row as isize,
+            col: p.col,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Selection {
-    start: Position,
-    end: Position,
+    start: SelectionPoint,
+    end: SelectionPoint,
 }
 impl Selection {
     pub fn new(a: Position, b: Position) -> Self {
+        let a = SelectionPoint::from(a);
+        let b = SelectionPoint::from(b);
         Self {
             start: a.min(b),
             end: a.max(b),
         }
     }
+    pub fn shift(self, delta: isize) -> Self {
+        Self {
+            start: SelectionPoint {
+                row: self.start.row.saturating_add(delta),
+                col: self.start.col,
+            },
+            end: SelectionPoint {
+                row: self.end.row.saturating_add(delta),
+                col: self.end.col,
+            },
+        }
+    }
     fn contains(self, p: Position) -> bool {
-        (self.start..=self.end).contains(&p)
+        (self.start..=self.end).contains(&SelectionPoint::from(p))
     }
     pub fn text(self, frame: &Snapshot) -> String {
+        if self.end.row < 0 {
+            return String::new();
+        }
+        let start_row = self.start.row.max(0) as usize;
+        let end_row = self.end.row as usize;
         let mut lines = Vec::new();
         for (row, line) in frame
             .lines
             .iter()
             .enumerate()
-            .take(self.end.row + 1)
-            .skip(self.start.row)
+            .take(end_row.saturating_add(1))
+            .skip(start_row)
         {
             let text: String = line
                 .iter()
@@ -54,7 +88,10 @@ impl Selection {
         while end.col + 1 < cells.len() && (line || word(&cells[end.col + 1]) == kind) {
             end.col += 1
         }
-        Some(Self { start, end })
+        Some(Self {
+            start: SelectionPoint::from(start),
+            end: SelectionPoint::from(end),
+        })
     }
 }
 
@@ -665,8 +702,45 @@ mod tests {
     fn moving_a_selection_keeps_its_range() {
         let selection = Selection::new(Position { row: 2, col: 4 }, Position { row: 5, col: 9 });
         let moved = Box::new(selection);
-        assert_eq!(moved.start, Position { row: 2, col: 4 });
-        assert_eq!(moved.end, Position { row: 5, col: 9 });
+        assert_eq!(moved.start, Position { row: 2, col: 4 }.into());
+        assert_eq!(moved.end, Position { row: 5, col: 9 }.into());
+    }
+
+    #[test]
+    fn shifting_selection_tracks_viewport_and_clips_safely() {
+        let row = |cells: &[&str]| {
+            Arc::new(
+                cells
+                    .iter()
+                    .map(|text| Cell {
+                        text: text.to_string(),
+                        ..Default::default()
+                    })
+                    .collect(),
+            )
+        };
+        let frame = Snapshot {
+            lines: vec![row(&["a", "b", "c"]), row(&["d", "e", "f"])],
+            ..Default::default()
+        };
+        let selection = Selection::new(Position { row: 0, col: 1 }, Position { row: 1, col: 1 });
+        let down = selection.shift(1);
+        assert_eq!(down.text(&frame), "ef");
+        assert!(!down.contains(Position { row: 0, col: 1 }));
+        assert!(down.contains(Position { row: 1, col: 1 }));
+
+        let up_partial = selection.shift(-1);
+        assert_eq!(up_partial.text(&frame), "ab");
+        assert!(up_partial.contains(Position { row: 0, col: 0 }));
+        assert!(!up_partial.contains(Position { row: 1, col: 0 }));
+
+        let up_gone = selection.shift(-2);
+        assert_eq!(up_gone.text(&frame), "");
+        assert!(!up_gone.contains(Position { row: 0, col: 0 }));
+
+        let down_gone = selection.shift(2);
+        assert_eq!(down_gone.text(&frame), "");
+        assert!(!down_gone.contains(Position { row: 1, col: 2 }));
     }
 
     #[test]

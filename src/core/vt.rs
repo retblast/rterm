@@ -727,6 +727,7 @@ impl Vt {
             .collect();
         snapshot.mouse_tracking = frame.mouse;
         snapshot.alternate = frame.alternate;
+        snapshot.scroll_offset = self.position()?.1;
         snapshot.cursor_style = frame.style;
         snapshot.theme_foreground = frame.foreground;
         snapshot.theme_background = frame.background;

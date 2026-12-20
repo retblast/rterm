@@ -68,6 +68,18 @@ pub fn open_with_settings(
     }
 }
 
+fn log_open_error(
+    result: Result<(AnyWindowHandle, Entity<ui::Workspace>), String>,
+) -> Option<(AnyWindowHandle, Entity<ui::Workspace>)> {
+    match result {
+        Ok(window) => Some(window),
+        Err(error) => {
+            eprintln!("Could not open terminal window: {error}");
+            None
+        }
+    }
+}
+
 /// Opens a terminal window that shares the application layout writer.
 pub fn open_with_settings_and_layout(
     spec: LaunchSpec,
@@ -76,7 +88,7 @@ pub fn open_with_settings_and_layout(
     layout_service: Option<Arc<LayoutService>>,
     cx: &mut App,
 ) -> Option<(AnyWindowHandle, Entity<ui::Workspace>)> {
-    open_workspace(
+    log_open_error(open_workspace(
         OpenOptions {
             spec,
             settings,
@@ -88,8 +100,7 @@ pub fn open_with_settings_and_layout(
             restored: None,
         },
         cx,
-    )
-    .ok()
+    ))
 }
 
 /// Opens an empty window that shares the application layout writer.
@@ -101,7 +112,7 @@ pub(crate) fn open_empty_with_settings_and_layout(
     layout_key: Option<u64>,
     cx: &mut App,
 ) -> Option<(AnyWindowHandle, Entity<ui::Workspace>)> {
-    open_workspace(
+    log_open_error(open_workspace(
         OpenOptions {
             spec,
             settings,
@@ -113,8 +124,7 @@ pub(crate) fn open_empty_with_settings_and_layout(
             restored: None,
         },
         cx,
-    )
-    .ok()
+    ))
 }
 
 /// Opens one window from saved layout state.
@@ -122,7 +132,7 @@ pub fn open_restored(
     options: RestoreOptions,
     cx: &mut App,
 ) -> Option<(AnyWindowHandle, Entity<ui::Workspace>)> {
-    open_workspace(
+    log_open_error(open_workspace(
         OpenOptions {
             spec: options.root,
             settings: options.settings,
@@ -134,8 +144,7 @@ pub fn open_restored(
             restored: Some((options.state, options.profiles)),
         },
         cx,
-    )
-    .ok()
+    ))
 }
 
 fn open_workspace(
