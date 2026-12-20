@@ -2,10 +2,7 @@ use std::time::Instant;
 
 use super::{
     Axis, FocusDirection, Workspace,
-    controls::{
-        Icon, chrome_wash, frost_base, frost_fallback, frost_gradient, frost_light, frost_shadow,
-        frost_wash, mix,
-    },
+    controls::{Icon, frost_fallback, frost_light, frost_shadow, mix},
     notebook::{GUTTER, HEADER, SHEET_RADIUS, STATUS},
     shortcut_label,
     tree::{
@@ -1154,7 +1151,6 @@ impl Workspace {
         opens_up: bool,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let accent = cx.global::<super::Theme>().accent;
         let frosted = !self.high_contrast && !self.reduce_transparency;
         let emerging = progress < 1.0 && !self.motion.reduced;
         let mut panel = base.overflow_hidden();
@@ -1231,20 +1227,26 @@ impl Workspace {
                     .absolute()
                     .inset_0(),
                 );
-                for layer in [
-                    frost_base(),
-                    chrome_wash(accent),
-                    frost_gradient(),
-                    frost_wash(accent),
-                ] {
-                    panel = panel.child(
+                let tokens = self.meniscus_tokens(cx);
+                let (frost_bg, _, _) = meniscus_ui::materials::frost_palette(&tokens);
+                let (rim_light, rim_dark) = meniscus_ui::materials::panel_rim_lines(
+                    tokens.meniscus().frost.rim,
+                    tokens.fallbacks.edge,
+                    &tokens,
+                );
+                panel = panel
+                    .child(
                         div()
                             .absolute()
                             .inset_0()
                             .rounded(px(PANEL_RADIUS))
-                            .bg(layer),
-                    );
-                }
+                            .bg(frost_bg),
+                    )
+                    .child(meniscus_ui::materials::surface_rim(
+                        PANEL_RADIUS,
+                        rim_light,
+                        rim_dark.unwrap_or_else(|| transparent_black().into()),
+                    ));
                 panel = panel.child(
                     canvas(
                         |_, _, _| (),

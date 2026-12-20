@@ -436,6 +436,23 @@ impl Workspace {
         }))
     }
 
+    pub(super) fn meniscus_tokens(&self, cx: &App) -> meniscus_core::theme::Tokens {
+        let accent = cx.global::<super::Theme>().accent;
+        let color = meniscus_core::theme::Color::from_rgb(
+            ((accent >> 16) & 0xff) as u8,
+            ((accent >> 8) & 0xff) as u8,
+            (accent & 0xff) as u8,
+        );
+        let prefs = meniscus_core::theme::Preferences {
+            accent: Some(color),
+            reduced_motion: self.motion.reduced,
+            high_contrast: self.high_contrast,
+            reduced_transparency: self.reduce_transparency,
+            ..Default::default()
+        };
+        meniscus_core::theme::Tokens::new(meniscus_core::theme::Meniscus::default(), prefs)
+    }
+
     pub(super) fn project(&self, command: Command, face: Stateful<Div>) -> AnyElement {
         let press = self.motion.visual(command);
         if self.motion.reduced || self.high_contrast || press.amount == 0. {
