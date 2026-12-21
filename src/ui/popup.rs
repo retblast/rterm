@@ -441,7 +441,7 @@ impl Workspace {
         }
         self.settings_error = None;
         self.choice = 0;
-        self.scroll = ScrollHandle::new();
+        self.scroll = meniscus_ui::controls::PageScroll::default();
         self.popup_focus.focus(window, cx);
         cx.notify();
     }
@@ -1027,7 +1027,7 @@ impl Workspace {
                     self.query.clear();
                     self.popup = Some(Popup::Overview);
                     self.choice = 0;
-                    self.scroll = super::ScrollHandle::new();
+                    self.scroll = meniscus_ui::controls::PageScroll::default();
                 }
                 "backspace" => {
                     self.query.pop();
@@ -1471,11 +1471,11 @@ impl Workspace {
                 - px(super::HEADER + STATUS + 6. + 16.)
                 - if banner { px(30.) } else { px(0.) })
             .max(px(48.));
-            let mut list = div()
-                .id("commands")
-                .overflow_y_scroll()
-                .track_scroll(&self.scroll)
-                .max_h(list_max);
+            let mut list = meniscus_ui::controls::reveal_focus(
+                div().id("commands").overflow_y_scroll().max_h(list_max),
+                &self.scroll,
+                &self.meniscus_tokens(cx),
+            );
             for (index, row) in self.rows(popup, cx).into_iter().enumerate() {
                 let selected = self.choice == index;
                 let state = row.shortcut.clone();
