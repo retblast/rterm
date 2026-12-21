@@ -2865,7 +2865,7 @@ dependencies = [
 [[package]]
 name = "meniscus-core"
 version = "0.1.0"
-source = "git+https://github.com/retblast/meniscus.git?rev=8f1b29c53f131d7994a3058292df08cb48325e4b#8f1b29c53f131d7994a3058292df08cb48325e4b"
+source = "git+https://github.com/retblast/meniscus.git?rev=20e68732974ec08c4133a0bac0cdc662e5e7eb34#20e68732974ec08c4133a0bac0cdc662e5e7eb34"
 dependencies = [
  "derive_more",
  "serde",
@@ -2876,7 +2876,7 @@ dependencies = [
 [[package]]
 name = "meniscus-ui"
 version = "0.1.0"
-source = "git+https://github.com/retblast/meniscus.git?rev=8f1b29c53f131d7994a3058292df08cb48325e4b#8f1b29c53f131d7994a3058292df08cb48325e4b"
+source = "git+https://github.com/retblast/meniscus.git?rev=20e68732974ec08c4133a0bac0cdc662e5e7eb34#20e68732974ec08c4133a0bac0cdc662e5e7eb34"
 dependencies = [
  "accesskit 0.24.1",
  "gpui",
