@@ -40,6 +40,7 @@ To add knowledge, put a Markdown file in `agents/` and list it in
 
 - Inspect the working tree and existing implementation before editing. Preserve concurrent changes. Keep changes inside rterm unless the user explicitly requests work in another repository.
 - Read the [Meniscus guide](docs/design/meniscus-design-language.md), especially sections 5, 7.1, 7.2, 8 and 9. The application rules below refine the general shell rules.
+- For new or updated HTML mocks, reuse the shared meniscus mock kit in `../meniscus/docs/mocks/kit/` (see `../meniscus/docs/mocks/kit/README.md`) instead of rebuilding control styles from scratch.
 - Open the [interactive reference](docs/design/rcode-rterm.html#rterm). View 09 shows rterm. View 06 shows the embedded pane. Views 01 and 10 show the menu and empty project. Compare [rterm](docs/design/rterm.png), [rcodE](docs/design/rcode.png), [menu](docs/design/menu.png) and [empty project](docs/design/no-project.png) at 1360 × 928.
 - The browser toolbar, sample commands, wallpaper and fake counters are fixtures. Keep them out of the product. Never embed the HTML as the application.
 - Use rshell commit `d1226fe70902a5f4f4b71776f891cc5fcc1d3fc9` as the initial comparison baseline. Inspect its `src/theme/`, `src/ui/shell/appearance.rs`, `src/ui/shell/wallpaper.rs`, `src/services/shell_config.rs` and `docs/design/meniscus/desktop-preview.html`. Locate sibling repositories relative to the checkout. Keep local paths out of manifests, builds and documentation.
