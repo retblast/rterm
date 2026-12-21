@@ -759,15 +759,15 @@ impl Workspace {
             .relative()
             .h(px(HEADER))
             .child(tabs)
-                .child(
-                    self.project(
-                        Command::New,
-                        self.tool(Command::New, "New terminal", Icon::Plus, cx)
-                            .track_focus(&self.toolbar)
-                            .ml(px(10.))
-                            .mb(px(1.)),
-                    ),
-                );
+            .child(
+                self.project(
+                    Command::New,
+                    self.tool(Command::New, "New terminal", Icon::Plus, cx)
+                        .track_focus(&self.toolbar)
+                        .ml(px(10.))
+                        .mb(px(1.)),
+                ),
+            );
         if layout.arrows {
             for (backward, name, icon) in [
                 (true, "Previous tab", Icon::Left),
@@ -812,15 +812,12 @@ impl Workspace {
             .into_any_element()
         };
         strip
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .on_mouse_down(MouseButton::Left, |_, window, _| {
-                        window.start_window_move();
-                    }),
-            )
+            .child(div().flex_1().min_w_0().h_full().on_mouse_down(
+                MouseButton::Left,
+                |_, window, _| {
+                    window.start_window_move();
+                },
+            ))
             .child(
                 self.project(
                     Command::SplitToggle,
