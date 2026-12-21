@@ -1,4 +1,4 @@
-//! Session-bus consumer for the `org.rshell.Appearance1` accent service.
+//! Session-bus consumer for the `org.meniscus.Appearance1` accent service.
 //!
 //! The file watcher remains the offline fallback. While a bus owner has
 //! supplied a valid snapshot, that snapshot wins and the fallback is only
@@ -6,6 +6,9 @@
 //! owner's unique name and carry the no-auto-start flag.
 use async_io::Timer;
 use futures_lite::{future, stream::StreamExt};
+use meniscus_core::appearance::{
+    APPEARANCE_INTERFACE, APPEARANCE_PATH, APPEARANCE_SCHEMA_VERSION, AppearanceSnapshot,
+};
 use std::{
     future::Future,
     pin::Pin,
@@ -19,9 +22,9 @@ use zbus::{
     proxy::{CacheProperties, MethodFlags},
 };
 
-const BUS_NAME: &str = "org.rshell.Appearance1";
-const PATH: &str = "/org/rshell/Appearance1";
-const INTERFACE: &str = "org.rshell.Appearance1";
+const BUS_NAME: &str = APPEARANCE_INTERFACE;
+const PATH: &str = APPEARANCE_PATH;
+const INTERFACE: &str = APPEARANCE_INTERFACE;
 const DBUS_BUS_PATH: &str = "/org/freedesktop/DBus";
 const DBUS_BUS_INTERFACE: &str = "org.freedesktop.DBus";
 const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(1);
@@ -33,21 +36,24 @@ const BACKOFF_MAX_MS: u64 = 30_000;
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Snapshot {
     generation: u64,
-    accent: u32,
-    source: String,
+    /// Optional RGB accent override (`0x00RRGGBB`) from the bus.
+    /// `None` means no override, so the local fallback accent stays active.
+    accent: Option<u32>,
 }
 
 impl Snapshot {
-    fn validated(generation: u64, accent: u32, source: String) -> Option<Self> {
-        // Generation zero is reserved. The accent is opaque RGB, so the
-        // top byte must be zero. Black (0) is a valid accent.
-        if generation == 0 || accent >> 24 != 0 {
+    fn parse(payload: &str) -> Option<Self> {
+        let parsed: AppearanceSnapshot = serde_json::from_str(payload).ok()?;
+        // Generation zero is reserved and schema version must match.
+        if parsed.version != APPEARANCE_SCHEMA_VERSION || parsed.generation == 0 {
             return None;
         }
+        let accent = parsed
+            .accent
+            .map(|c| (u32::from(c.red) << 16) | (u32::from(c.green) << 8) | u32::from(c.blue));
         Some(Self {
-            generation,
+            generation: parsed.generation,
             accent,
-            source,
         })
     }
 }
@@ -206,7 +212,7 @@ impl Tracker {
             return;
         }
         self.highest_generation = Some(snapshot.generation);
-        self.active = Some(snapshot.accent);
+        self.active = snapshot.accent;
         self.publish_if_changed(effects);
     }
 
@@ -341,9 +347,9 @@ fn parse_changed(message: &Message) -> Option<(String, Option<Snapshot>)> {
     let sender = header.sender()?.as_str().to_owned();
     let snapshot = message
         .body()
-        .deserialize::<(u64, u32, String)>()
+        .deserialize::<String>()
         .ok()
-        .and_then(|(generation, accent, source)| Snapshot::validated(generation, accent, source));
+        .and_then(|payload| Snapshot::parse(&payload));
     Some((sender, snapshot))
 }
 
@@ -415,7 +421,7 @@ async fn fetch_snapshot(conn: Connection, owner: &str) -> Option<Snapshot> {
         .await
         .ok()?;
     enum Race {
-        Done(Result<Option<(u64, u32, String)>, zbus::Error>),
+        Done(Result<Option<String>, zbus::Error>),
         Timeout,
     }
     let call = async move {
@@ -430,9 +436,7 @@ async fn fetch_snapshot(conn: Connection, owner: &str) -> Option<Snapshot> {
         Race::Timeout
     };
     match future::race(call, timer).await {
-        Race::Done(Ok(Some((generation, accent, source)))) => {
-            Snapshot::validated(generation, accent, source)
-        }
+        Race::Done(Ok(Some(payload))) => Snapshot::parse(&payload),
         _ => None,
     }
 }
@@ -965,29 +969,60 @@ mod tests {
     fn snapshot(generation: u64, accent: u32) -> Snapshot {
         Snapshot {
             generation,
-            accent,
-            source: "manual".to_owned(),
+            accent: Some(accent),
         }
+    }
+
+    fn snapshot_json(version: u32, generation: u64, accent: Option<u32>) -> String {
+        let mut value = serde_json::json!({
+            "version": version,
+            "generation": generation,
+            "reducedMotion": false,
+            "highContrast": false,
+            "reducedTransparency": false,
+            "powerSaver": false,
+        });
+        if let Some(rgb) = accent {
+            value["accent"] = serde_json::json!(format!("#{rgb:06x}"));
+        }
+        value.to_string()
     }
 
     #[test]
     fn snapshot_validation() {
-        assert_eq!(Snapshot::validated(0, 0x0011_2233, "manual".into()), None);
-        assert_eq!(Snapshot::validated(1, 0xff11_2233, "manual".into()), None);
         assert_eq!(
-            Snapshot::validated(1, 0x0000_0000, "manual".into()),
+            Snapshot::parse(&snapshot_json(
+                APPEARANCE_SCHEMA_VERSION,
+                0,
+                Some(0x0011_2233)
+            )),
+            None
+        );
+        assert_eq!(
+            Snapshot::parse(&snapshot_json(
+                APPEARANCE_SCHEMA_VERSION + 1,
+                1,
+                Some(0x0011_2233)
+            )),
+            None
+        );
+        assert_eq!(Snapshot::parse("not json"), None);
+        assert_eq!(
+            Snapshot::parse(&snapshot_json(
+                APPEARANCE_SCHEMA_VERSION,
+                1,
+                Some(0x0000_0000)
+            )),
             Some(Snapshot {
                 generation: 1,
-                accent: 0,
-                source: "manual".into(),
+                accent: Some(0),
             })
         );
         assert_eq!(
-            Snapshot::validated(9, 0x00ff_ff00, "future-source".into()),
+            Snapshot::parse(&snapshot_json(APPEARANCE_SCHEMA_VERSION, 9, None)),
             Some(Snapshot {
                 generation: 9,
-                accent: 0x00ff_ff00,
-                source: "future-source".into(),
+                accent: None,
             })
         );
     }
@@ -1254,11 +1289,7 @@ mod tests {
             tracker.handle(Event::Signal {
                 epoch: 1,
                 sender: ":1.10".into(),
-                snapshot: Some(Snapshot {
-                    generation: 4,
-                    accent: 0x00aa_aa01,
-                    source: "wallpaper".into(),
-                }),
+                snapshot: Some(snapshot(4, 0x00aa_aa01)),
             }),
             vec![]
         );
@@ -1357,11 +1388,12 @@ mod tests {
 
     #[test]
     fn parse_changed_message() {
+        let valid_payload = snapshot_json(APPEARANCE_SCHEMA_VERSION, 7, Some(0));
         let message = Message::signal(PATH, INTERFACE, "Changed")
             .unwrap()
             .sender(":1.42")
             .unwrap()
-            .build(&(7u64, 0u32, "manual".to_owned()))
+            .build(&valid_payload)
             .unwrap();
         assert_eq!(
             parse_changed(&message),
@@ -1369,23 +1401,23 @@ mod tests {
                 ":1.42".to_owned(),
                 Some(Snapshot {
                     generation: 7,
-                    accent: 0,
-                    source: "manual".to_owned(),
+                    accent: Some(0),
                 })
             ))
         );
+        let invalid_payload = snapshot_json(APPEARANCE_SCHEMA_VERSION + 1, 7, Some(0));
         let invalid = Message::signal(PATH, INTERFACE, "Changed")
             .unwrap()
             .sender(":1.42")
             .unwrap()
-            .build(&(7u64, 0xff00_0000u32, "manual".to_owned()))
+            .build(&invalid_payload)
             .unwrap();
         assert_eq!(parse_changed(&invalid), Some((":1.42".to_owned(), None)));
         let wrong = Message::signal(PATH, INTERFACE, "Other")
             .unwrap()
             .sender(":1.42")
             .unwrap()
-            .build(&(7u64, 0u32, "manual".to_owned()))
+            .build(&valid_payload)
             .unwrap();
         assert_eq!(parse_changed(&wrong), None);
     }
@@ -1496,7 +1528,11 @@ mod tests {
                         ProducerWake::Command(ProducerCommand::Shutdown) => break,
                         ProducerWake::Command(ProducerCommand::Publish(published)) => {
                             state = published;
-                            let body = (state.generation, state.accent, state.source.clone());
+                            let body = snapshot_json(
+                                APPEARANCE_SCHEMA_VERSION,
+                                state.generation,
+                                state.accent,
+                            );
                             let _ = conn
                                 .emit_signal(None::<&str>, PATH, INTERFACE, "Changed", &body)
                                 .await;
@@ -1513,10 +1549,10 @@ mod tests {
                                         if !reply_delay.is_zero() {
                                             Timer::after(reply_delay).await;
                                         }
-                                        let body = (
+                                        let body = snapshot_json(
+                                            APPEARANCE_SCHEMA_VERSION,
                                             captured.generation,
                                             captured.accent,
-                                            captured.source.clone(),
                                         );
                                         let call_header = message.header();
                                         let _ = reply_conn.reply(&call_header, &body).await;
