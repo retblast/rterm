@@ -1189,7 +1189,7 @@ impl Workspace {
                             window.paint_path(
                                 path,
                                 if frosted {
-                                    rgba(0xedf4f9e6).into()
+                                    crate::ui::controls::frost_base()
                                 } else {
                                     frost_fallback(high_contrast)
                                 },
