@@ -109,13 +109,17 @@ impl Workspace {
         } else {
             0.
         };
-        let mut rows = div()
-            .id("branch-rows")
-            .flex()
-            .flex_col()
-            .gap(px(2.))
-            .max_h(px(172.))
-            .overflow_y_scroll();
+        let mut rows = meniscus_ui::controls::reveal_focus(
+            div()
+                .id("branch-rows")
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .max_h(px(172.))
+                .overflow_y_scroll(),
+            &self.branch_scroll,
+            &self.meniscus_tokens(cx),
+        );
         for (index, name) in panel.branches.iter().enumerate() {
             let row_name = name.clone();
             let worker_name = name.clone();

@@ -67,7 +67,7 @@ pub(crate) fn open_preferences(workspace: WeakEntity<ui::Workspace>, cx: &mut Ap
                 capturing: None,
                 workspace,
                 focus,
-                scroll: ScrollHandle::new(),
+                scroll: meniscus_ui::controls::PageScroll::default(),
                 focused: false,
                 selected: 0,
             })
@@ -87,7 +87,7 @@ pub(crate) struct Preferences {
     capturing: Option<KeyBindingAction>,
     workspace: WeakEntity<ui::Workspace>,
     focus: FocusHandle,
-    scroll: ScrollHandle,
+    scroll: meniscus_ui::controls::PageScroll,
     focused: bool,
     selected: usize,
 }
@@ -820,68 +820,80 @@ impl Render for Preferences {
                 .inset_0(),
             );
         }
+        let scroll_tokens = meniscus_core::theme::Tokens::new(
+            meniscus_core::theme::Meniscus::default(),
+            meniscus_core::theme::Preferences {
+                reduced_motion: self.settings.reduce_motion,
+                high_contrast,
+                reduced_transparency: self.settings.reduce_transparency,
+                ..Default::default()
+            },
+        );
         surface
             .child(header)
             .when_some(error, |d, banner| d.child(banner))
             .child(
-                div()
-                    .id("preferences-body")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .px(px(12.))
-                    .pb(px(16.))
-                    .child(section("Text"))
-                    .child(text_row)
-                    .child(section("Palette"))
-                    .child(palette_rows)
-                    .child(section("Reduce"))
-                    .child(toggle_row(
-                        "High contrast",
-                        high_contrast,
-                        6,
-                        SettingsUpdate::SetHighContrast,
-                    ))
-                    .child(toggle_row(
-                        "Reduce transparency",
-                        self.settings.reduce_transparency,
-                        7,
-                        SettingsUpdate::SetReduceTransparency,
-                    ))
-                    .child(toggle_row(
-                        "Reduce motion",
-                        self.settings.reduce_motion,
-                        8,
-                        SettingsUpdate::SetReduceMotion,
-                    ))
-                    .child(section("Notifications"))
-                    .child(notify_row)
-                    .child(section("Status bar"))
-                    .child(status_rows)
-                    .child(section("Scrollback"))
-                    .child(history_section)
-                    .child(section("Keyboard shortcuts"))
-                    .child(
-                        div().px(px(4.)).pb(px(4.)).child(
-                            div()
-                                .id("reset-shortcuts")
-                                .role(Role::Button)
-                                .text_size(px(11.))
-                                .text_color(rgb(SOFT))
-                                .px(px(4.))
-                                .rounded(px(4.))
-                                .when(selected == 38, |d| d.bg(selected_bg))
-                                .hover(|d| d.text_color(rgb(INK)))
-                                .on_click(cx.listener(|view, _, _, cx| {
-                                    view.selected = 34;
-                                    view.reset_shortcuts(cx);
-                                }))
-                                .child("Reset all shortcuts"),
-                        ),
-                    )
-                    .child(binding_rows)
-                    .when(high_contrast, |d| d.bg(rgb(0xffffff))),
+                meniscus_ui::controls::reveal_focus(
+                    div()
+                        .id("preferences-body")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll(),
+                    &self.scroll,
+                    &scroll_tokens,
+                )
+                .px(px(12.))
+                .pb(px(16.))
+                .child(section("Text"))
+                .child(text_row)
+                .child(section("Palette"))
+                .child(palette_rows)
+                .child(section("Reduce"))
+                .child(toggle_row(
+                    "High contrast",
+                    high_contrast,
+                    6,
+                    SettingsUpdate::SetHighContrast,
+                ))
+                .child(toggle_row(
+                    "Reduce transparency",
+                    self.settings.reduce_transparency,
+                    7,
+                    SettingsUpdate::SetReduceTransparency,
+                ))
+                .child(toggle_row(
+                    "Reduce motion",
+                    self.settings.reduce_motion,
+                    8,
+                    SettingsUpdate::SetReduceMotion,
+                ))
+                .child(section("Notifications"))
+                .child(notify_row)
+                .child(section("Status bar"))
+                .child(status_rows)
+                .child(section("Scrollback"))
+                .child(history_section)
+                .child(section("Keyboard shortcuts"))
+                .child(
+                    div().px(px(4.)).pb(px(4.)).child(
+                        div()
+                            .id("reset-shortcuts")
+                            .role(Role::Button)
+                            .text_size(px(11.))
+                            .text_color(rgb(SOFT))
+                            .px(px(4.))
+                            .rounded(px(4.))
+                            .when(selected == 38, |d| d.bg(selected_bg))
+                            .hover(|d| d.text_color(rgb(INK)))
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.selected = 34;
+                                view.reset_shortcuts(cx);
+                            }))
+                            .child("Reset all shortcuts"),
+                    ),
+                )
+                .child(binding_rows)
+                .when(high_contrast, |d| d.bg(rgb(0xffffff))),
             )
     }
 }
