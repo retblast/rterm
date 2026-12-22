@@ -5,7 +5,6 @@ mod memory;
 pub mod notebook;
 mod popup;
 mod prefs;
-mod projection;
 mod status;
 mod tree;
 
@@ -33,9 +32,7 @@ use crate::{
     },
     theme::Theme,
 };
-use controls::{
-    Motion, chrome_base, chrome_wash, context_wash, error_wash, frost_gradient, frost_wash,
-};
+use controls::{chrome_base, chrome_wash, context_wash, error_wash, frost_gradient, frost_wash};
 use notebook::{GUTTER, HEADER, NotebookSurface, STATUS};
 use popup::{Command, Popup};
 use tree::{
@@ -142,7 +139,6 @@ pub struct Workspace {
     /// Search modes chosen in the find popup.
     search_case: bool,
     search_regex: bool,
-    motion: Motion,
     high_contrast: bool,
     reduce_transparency: bool,
     error_tint: bool,
@@ -348,7 +344,6 @@ fn workspace_with_settings_and_start(
         query: String::new(),
         search_case: false,
         search_regex: false,
-        motion: Motion::with_reduced(settings.reduce_motion),
         high_contrast: settings.high_contrast,
         reduce_transparency: settings.reduce_transparency,
         error_tint: settings.error_tint,
@@ -770,7 +765,6 @@ impl Workspace {
         self.high_contrast = self.settings.high_contrast;
         self.reduce_transparency = self.settings.reduce_transparency;
         self.error_tint = self.settings.error_tint;
-        self.motion.reduced = self.settings.reduce_motion;
         self.status = status::Status::from_fields(&self.settings.status_fields);
         self.notifications = notify::Settings::from_preferences(&self.settings);
         for tab in &self.tabs {
@@ -1536,6 +1530,11 @@ impl Workspace {
         }
     }
 
+    /// Ends a divider drag wherever the pointer releases.
+    fn release(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
+        self.dragging = None;
+    }
+
     fn divider(&self, branch: tree::BranchLayout, cx: &mut Context<Self>) -> Stateful<Div> {
         let gap = divider_bounds(&branch);
         let columns = branch.axis == Axis::Columns;
@@ -1621,7 +1620,8 @@ impl Workspace {
         {
             window.prevent_default();
             cx.stop_propagation();
-            self.footer_motion.animate_to(0., self.motion.reduced);
+            self.footer_motion
+                .animate_to(0., self.settings.reduce_motion);
             self.focus_grid(window, cx);
             cx.notify();
             return;
@@ -1629,7 +1629,7 @@ impl Workspace {
         let closing = self.popup.is_some()
             && self
                 .panel_motion
-                .closing(Instant::now(), self.motion.reduced);
+                .closing(Instant::now(), self.settings.reduce_motion);
         if closing {
             // A stale panel is on its way out. It stops taking input at once:
             // finalize it: the panel stops taking input, the stale motion track resets,
@@ -1820,7 +1820,9 @@ impl Render for Workspace {
         // emerge/retract runs on the popup motion, and the frame that lands
         // on the final value tears the popup down when it is leaving.
         let panel_now = Instant::now();
-        let panel_progress = self.panel_motion.progress(panel_now, self.motion.reduced);
+        let panel_progress = self
+            .panel_motion
+            .progress(panel_now, self.settings.reduce_motion);
         if panel_progress != self.panel_motion.target() {
             window.request_animation_frame();
         } else if panel_progress == 0.0 && self.panel_motion.target() == 0.0 && self.popup.is_some()
@@ -1829,7 +1831,9 @@ impl Render for Workspace {
             self.focus_grid(window, cx);
         }
         let footer_now = Instant::now();
-        let footer_progress = self.footer_motion.progress(footer_now, self.motion.reduced);
+        let footer_progress = self
+            .footer_motion
+            .progress(footer_now, self.settings.reduce_motion);
         if footer_progress != self.footer_motion.target() {
             window.request_animation_frame();
         } else if footer_progress == 0.0 && self.footer_motion.target() == 0.0 {
@@ -1839,11 +1843,11 @@ impl Render for Workspace {
             && self.branch_panel.is_none()
             && self.footer_motion.target() != 0.0
         {
-            self.footer_motion.animate_to(0., self.motion.reduced);
+            self.footer_motion
+                .animate_to(0., self.settings.reduce_motion);
         }
         let width = f32::from(window.viewport_size().width);
         let footer = self.footer(width, cx);
-        self.motion.tick(window);
         // Error chrome follows the focused pane's own result. It derives
         // from failure only and fades over 160 ms, or at once when motion
         // is reduced. High contrast keeps the text cue and no wash.
@@ -1868,7 +1872,7 @@ impl Render for Workspace {
             self.error_since = Some(Instant::now());
         }
         if let Some(started) = self.error_since {
-            let step = if self.motion.reduced {
+            let step = if self.settings.reduce_motion {
                 1.
             } else {
                 (started.elapsed().as_secs_f32() / 0.16).min(1.)
@@ -1934,7 +1938,6 @@ impl Render for Workspace {
             }))
             .on_mouse_move(cx.listener(|view, event, window, cx| {
                 view.resize_split(event, window, cx);
-                view.motion.drag(event, cx);
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::release))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::release))

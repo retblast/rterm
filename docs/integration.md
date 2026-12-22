@@ -106,23 +106,17 @@ wallpaper subscription.
 
 ## Shared controls
 
-The local meniscus-gpui checkout at `d7afbb7` has a label-only button.
-The paper field and segmented selector were uncommitted. The checkout
-had no remote to pin. rterm uses the same GPUI Kit version as rshell and
-the same [projective renderer](../vendor/SOURCES.md). The local control
-builders in `src/ui/controls.rs` are shared within rterm.
-The port in `src/ui/controls/meniscus.rs` adapts the ghost button,
-hover fade, moving reflection, pressure transform and focus treatment
-from rshell's pinned controls, materials and Meniscus modules.
-The search field uses the same local control layer. This is a source
-copy. Check it against the pinned revision when updating either side.
+rterm depends on `meniscus-core` and `meniscus-ui` at
+`17a75f9517c012b5e06dd43d60f054b99e7a5181`. Buttons, rows, tab items,
+fields, toggles, frost surfaces, press physics, focus rings and design
+tokens come from that dependency. Both windows build their Meniscus
+tokens through `theme::meniscus_tokens`.
 
-For adoption by both clients, move the generic child projection layer
-in `src/ui/projection.rs`, the pressure sampler and the reflection painter
-into meniscus-gpui. Give its button an arbitrary child slot. Keep the
-native hit target separate from the painted subtree. Export shared
-material, focus, reduced motion and contrast tokens. Have rshell replace
-its private ghost builders and have rterm replace its wrappers in the
-same dependency upgrade. Compare both clients against the offline
-reference before removing the old builders. This repository does not
-change either consumer's external checkout.
+`src/ui/controls.rs` keeps only what rterm paints itself: the window
+chrome washes, the pointer edge glow, the icon set and a thin command
+button wrapper over `meniscus_ui::controls::projective_ghost` and
+`projective_press`. rterm still owns the grouped tab strip and its fused
+sheet, the popup emerge geometry, the popup backdrop blur that samples
+the app's own terminal pixels, and the independent VT palette. Keep
+shared control changes in meniscus and limit rterm to terminal-specific
+needs.

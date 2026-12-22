@@ -35,9 +35,11 @@ impl Workspace {
             && panel.pane == self.active
         {
             if self.footer_motion.target() > 0. {
-                self.footer_motion.animate_to(0., self.motion.reduced);
+                self.footer_motion
+                    .animate_to(0., self.settings.reduce_motion);
             } else {
-                self.footer_motion.animate_to(1., self.motion.reduced);
+                self.footer_motion
+                    .animate_to(1., self.settings.reduce_motion);
             }
             cx.notify();
             return;
@@ -58,7 +60,8 @@ impl Workspace {
             message: Some("Reading branches…".into()),
             busy: false,
         });
-        self.footer_motion.animate_to(1., self.motion.reduced);
+        self.footer_motion
+            .animate_to(1., self.settings.reduce_motion);
         cx.notify();
         let task = cx
             .background_executor()
@@ -102,13 +105,14 @@ impl Workspace {
         if panel.pane != self.active {
             return None;
         }
-        let content_opacity = if self.motion.reduced {
+        let content_opacity = if self.settings.reduce_motion {
             progress
         } else if progress >= 0.92 {
             1.
         } else {
             0.
         };
+        let tokens = self.meniscus_tokens(cx);
         let mut rows = meniscus_ui::controls::reveal_focus(
             div()
                 .id("branch-rows")
@@ -118,78 +122,79 @@ impl Workspace {
                 .max_h(px(172.))
                 .overflow_y_scroll(),
             &self.branch_scroll,
-            &self.meniscus_tokens(cx),
+            &tokens,
         );
         for (index, name) in panel.branches.iter().enumerate() {
             let row_name = name.clone();
             let worker_name = name.clone();
             let click_name = name.clone();
             let pane_id = panel.pane;
-            let row = div()
-                .id(("branch", index))
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(6.))
-                .px(px(8.))
-                .py(px(6.))
-                .rounded(px(8.))
-                .role(Role::Button)
-                .focusable()
-                .tab_stop(true)
-                .aria_label(format!("Switch to {row_name}"))
-                .on_click(cx.listener(move |view, _, _, cx| {
-                    let Some(panel) = view.branch_panel.as_ref() else {
-                        return;
-                    };
-                    if panel.pane != view.active || panel.busy {
-                        return;
-                    }
-                    let click_cwd = panel.cwd.clone();
-                    let live = {
-                        let pane = view.current();
-                        let pane = pane.read(cx);
-                        (pane.target_is_local(), pane.cwd())
-                    };
-                    if !live.0 || live.1 != click_cwd {
-                        return;
-                    }
-                    if let Some(panel) = view.branch_panel.as_mut() {
-                        panel.busy = true;
-                        panel.message = Some(format!("Switching to {click_name}…"));
-                    }
-                    cx.notify();
-                    let worker_name = worker_name.clone();
-                    let click_name = click_name.clone();
-                    let task = cx
-                        .background_executor()
-                        .spawn(async move { crate::git::local::select(&click_cwd, &worker_name) });
-                    cx.spawn(async move |this, cx| {
-                        let result = task.await;
-                        let _ = this.update(cx, |view, cx| {
-                            let live = {
-                                let pane = view.current();
-                                let pane = pane.read(cx);
-                                (pane.target_is_local(), pane.cwd())
-                            };
-                            let Some(panel) = view.branch_panel.as_mut() else {
-                                return;
-                            };
-                            if panel.pane != pane_id || !live.0 || live.1 != panel.cwd {
-                                return;
-                            }
-                            panel.busy = false;
-                            panel.message = Some(match result {
-                                Ok(()) => format!("Switched to {click_name}"),
-                                Err(err) => format!("Could not switch to {click_name}: {err}"),
-                            });
-                            cx.notify();
+            let row = meniscus_ui::controls::projective_ghost(
+                format!("branch-{index}"),
+                &tokens,
+                meniscus_ui::theme::ControlState::Resting,
+            )
+            .role(Role::Button)
+            .aria_label(format!("Switch to {row_name}"))
+            .on_click(cx.listener(move |view, _, _, cx| {
+                let Some(panel) = view.branch_panel.as_ref() else {
+                    return;
+                };
+                if panel.pane != view.active || panel.busy {
+                    return;
+                }
+                let click_cwd = panel.cwd.clone();
+                let live = {
+                    let pane = view.current();
+                    let pane = pane.read(cx);
+                    (pane.target_is_local(), pane.cwd())
+                };
+                if !live.0 || live.1 != click_cwd {
+                    return;
+                }
+                if let Some(panel) = view.branch_panel.as_mut() {
+                    panel.busy = true;
+                    panel.message = Some(format!("Switching to {click_name}…"));
+                }
+                cx.notify();
+                let worker_name = worker_name.clone();
+                let click_name = click_name.clone();
+                let task = cx
+                    .background_executor()
+                    .spawn(async move { crate::git::local::select(&click_cwd, &worker_name) });
+                cx.spawn(async move |this, cx| {
+                    let result = task.await;
+                    let _ = this.update(cx, |view, cx| {
+                        let live = {
+                            let pane = view.current();
+                            let pane = pane.read(cx);
+                            (pane.target_is_local(), pane.cwd())
+                        };
+                        let Some(panel) = view.branch_panel.as_mut() else {
+                            return;
+                        };
+                        if panel.pane != pane_id || !live.0 || live.1 != panel.cwd {
+                            return;
+                        }
+                        panel.busy = false;
+                        panel.message = Some(match result {
+                            Ok(()) => format!("Switched to {click_name}"),
+                            Err(err) => format!("Could not switch to {click_name}: {err}"),
                         });
-                    })
-                    .detach();
-                }))
-                .child(div().flex_1().truncate().child(row_name.clone()));
-            rows = rows.child(row);
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }))
+            .child(meniscus_ui::controls::press_content(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .truncate()
+                    .child(row_name.clone()),
+                &tokens,
+            ));
+            rows = rows.child(meniscus_ui::controls::projective_press(row, &tokens));
         }
         let message = panel.message.clone();
         let base = div()

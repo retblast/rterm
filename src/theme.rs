@@ -12,6 +12,30 @@ use std::{
 };
 
 const BLUE: u32 = 0x3584e4;
+
+/// Build the Meniscus token set for the current preferences. Shared by the
+/// terminal window and the preferences window.
+pub(crate) fn meniscus_tokens(
+    accent: u32,
+    reduce_motion: bool,
+    high_contrast: bool,
+    reduce_transparency: bool,
+) -> meniscus_core::theme::Tokens {
+    let color = meniscus_core::theme::Color::from_rgb(
+        ((accent >> 16) & 0xff) as u8,
+        ((accent >> 8) & 0xff) as u8,
+        (accent & 0xff) as u8,
+    );
+    let prefs = meniscus_core::theme::Preferences {
+        accent: Some(color),
+        reduced_motion: reduce_motion,
+        high_contrast,
+        reduced_transparency: reduce_transparency,
+        ..Default::default()
+    };
+    meniscus_core::theme::Tokens::new(meniscus_core::theme::Meniscus::default(), prefs)
+}
+
 pub struct Theme {
     pub accent: u32,
     pub blur: bool,

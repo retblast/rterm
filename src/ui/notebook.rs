@@ -3,7 +3,7 @@
 //! cannot expose the window through their shared baseline.
 use super::{
     Axis, Command, Popup, Workspace,
-    controls::{Icon, mix},
+    controls::Icon,
     tree::{PaneId, TabId},
 };
 use gpui::{prelude::*, *};
@@ -616,7 +616,7 @@ impl Workspace {
 
     pub(super) fn strip(&mut self, window: &Window, cx: &Context<Self>) -> Div {
         self.reveal
-            .update(window, self.motion.reduced, self.popup.is_none());
+            .update(window, self.settings.reduce_motion, self.popup.is_none());
         if self.groups.is_empty() {
             return div()
                 .flex()
@@ -624,15 +624,13 @@ impl Workspace {
                 .items_end()
                 .relative()
                 .h(px(HEADER))
-                .child(
-                    self.project(
-                        Command::New,
-                        self.tool(Command::New, "New terminal", Icon::Plus, cx)
-                            .track_focus(&self.toolbar)
-                            .ml(px(10.))
-                            .mb(px(1.)),
-                    ),
-                );
+                .child(div().ml(px(10.)).mb(px(1.)).child(self.tool_focus(
+                    Command::New,
+                    "New terminal",
+                    Icon::Plus,
+                    &self.toolbar,
+                    cx,
+                )));
         }
         let groups = groups(self);
         let active = groups
@@ -713,7 +711,7 @@ impl Workspace {
                         color,
                         (
                             group.panes.len() > 1,
-                            if pane_expanded && !self.motion.reduced {
+                            if pane_expanded && !self.settings.reduce_motion {
                                 Some(window)
                             } else {
                                 None
@@ -723,20 +721,12 @@ impl Workspace {
                     ));
                 }
                 if extra > 0. && group.panes.len() > 1 {
-                    let button = self
-                        .button(
-                            Command::CloseGroup(group.id),
-                            "Close all panes in this group",
-                            Icon::Close.draw(16., color),
-                            cx,
-                        )
-                        .size(px(28.))
-                        .flex_none()
-                        .bg(if i == active {
-                            rgba(0xffffff22)
-                        } else {
-                            rgba(0xffffff99)
-                        });
+                    let button = self.button(
+                        Command::CloseGroup(group.id),
+                        "Close all panes in this group",
+                        Icon::Close.draw(16., color),
+                        cx,
+                    );
                     content = content.child(
                         div()
                             .flex()
@@ -746,7 +736,18 @@ impl Workspace {
                             .w(px(extra))
                             .h_full()
                             .overflow_hidden()
-                            .child(self.project(Command::CloseGroup(group.id), button)),
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_none()
+                                    .rounded(px(8.))
+                                    .bg(if i == active {
+                                        rgba(0xffffff22)
+                                    } else {
+                                        rgba(0xffffff99)
+                                    })
+                                    .child(button),
+                            ),
                     );
                 }
                 content.into_any_element()
@@ -759,28 +760,24 @@ impl Workspace {
             .relative()
             .h(px(HEADER))
             .child(tabs)
-            .child(
-                self.project(
-                    Command::New,
-                    self.tool(Command::New, "New terminal", Icon::Plus, cx)
-                        .track_focus(&self.toolbar)
-                        .ml(px(10.))
-                        .mb(px(1.)),
-                ),
-            );
+            .child(div().ml(px(10.)).mb(px(1.)).child(self.tool_focus(
+                Command::New,
+                "New terminal",
+                Icon::Plus,
+                &self.toolbar,
+                cx,
+            )));
         if layout.arrows {
             for (backward, name, icon) in [
                 (true, "Previous tab", Icon::Left),
                 (false, "Next tab", Icon::Right),
             ] {
-                strip = strip.child(
-                    self.project(
-                        Command::Cycle(backward),
-                        self.tool(Command::Cycle(backward), name, icon, cx)
-                            .ml(px(2.))
-                            .mb(px(1.)),
-                    ),
-                );
+                strip = strip.child(div().ml(px(2.)).mb(px(1.)).child(self.tool(
+                    Command::Cycle(backward),
+                    name,
+                    icon,
+                    cx,
+                )));
             }
         }
         let effective = self.split_effective_axis(window.modifiers().alt);
@@ -797,7 +794,7 @@ impl Workspace {
             .size(px(16.))
             .flex_none()
             .text_color(rgb(0x344351));
-        let icon = if self.motion.reduced {
+        let icon = if self.settings.reduce_motion {
             icon.with_transformation(Transformation::rotate(radians(angle_to)))
                 .into_any_element()
         } else {
@@ -819,35 +816,25 @@ impl Workspace {
                 },
             ))
             .child(
-                self.project(
-                    Command::SplitToggle,
-                    self.button(Command::SplitToggle, label, icon, cx)
-                        .size(px(30.))
-                        .flex_none()
-                        .mb(px(5.))
-                        .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
-                        .on_hover(cx.listener(|view, hover, _, cx| {
-                            if view.split_hovered != *hover {
-                                view.split_hovered = *hover;
-                                cx.notify();
-                            }
-                        })),
-                ),
+                div()
+                    .id("split-tool")
+                    .flex_none()
+                    .mb(px(5.))
+                    .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
+                    .on_hover(cx.listener(|view, hover, _, cx| {
+                        if view.split_hovered != *hover {
+                            view.split_hovered = *hover;
+                            cx.notify();
+                        }
+                    }))
+                    .child(self.button(Command::SplitToggle, label, icon, cx)),
             )
-            .child(
-                self.project(
-                    Command::Show(Popup::Menu),
-                    self.tool(Command::Show(Popup::Menu), "Menu", Icon::Menu, cx)
-                        .aria_expanded(self.popup.is_some())
-                        .when(self.popup.is_some(), |d| {
-                            d.bg(rgba(
-                                (mix(0xffffff, cx.global::<super::Theme>().accent, 15) << 8) | 0xb8,
-                            ))
-                        })
-                        .ml(px(5.))
-                        .mb(px(5.)),
-                ),
-            )
+            .child(div().ml(px(5.)).mb(px(5.)).child(self.tool(
+                Command::Show(Popup::Menu),
+                "Menu",
+                Icon::Menu,
+                cx,
+            )))
     }
 }
 

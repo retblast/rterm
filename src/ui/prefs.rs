@@ -16,10 +16,7 @@ use crate::{
         SettingsHandle, SettingsUpdate, validate_keystroke,
     },
     theme, ui,
-    ui::controls::{
-        Icon, chrome_wash, frost_base, frost_fallback, frost_gradient, frost_light, frost_shadow,
-        frost_wash,
-    },
+    ui::controls::{Icon, frost_shadow},
 };
 
 thread_local! {
@@ -417,26 +414,6 @@ fn section(title: &str) -> Div {
         .child(title.to_uppercase())
 }
 
-fn toggle(active: bool, accent: u32) -> Div {
-    div()
-        .w(px(34.))
-        .h(px(19.))
-        .rounded_full()
-        .flex()
-        .items_center()
-        .bg(if active { rgb(accent) } else { rgb(0xb9c4cd) })
-        .child(
-            div()
-                .size(px(15.))
-                .rounded_full()
-                .bg(rgb(0xffffff))
-                .ml(if active { px(17.) } else { px(2.) })
-                .shadow(vec![
-                    BoxShadow::new(px(0.), px(1.), rgba(0x0000002e).into()).blur_radius(px(2.)),
-                ]),
-        )
-}
-
 fn swatch(background: u32, foreground: u32) -> Div {
     div()
         .size(px(18.))
@@ -459,6 +436,12 @@ impl Render for Preferences {
         let high_contrast = self.settings.high_contrast;
         let frosted = !high_contrast && !self.settings.reduce_transparency;
         let blur = theme_blur && frosted;
+        let tokens = crate::theme::meniscus_tokens(
+            accent,
+            self.settings.reduce_motion,
+            high_contrast,
+            self.settings.reduce_transparency,
+        );
         window.set_background_appearance(if blur {
             WindowBackgroundAppearance::Blurred
         } else {
@@ -582,25 +565,13 @@ impl Render for Preferences {
                           index: usize,
                           update: fn(bool) -> SettingsUpdate| {
             let id = format!("toggle-{label}");
-            div()
-                .id(ElementId::Name(id.into()))
-                .role(Role::Button)
-                .aria_selected(active || selected == index)
-                .flex()
-                .w_full()
-                .items_center()
-                .justify_between()
-                .px(px(10.))
-                .py(px(7.))
-                .rounded(px(8.))
+            let control = meniscus_ui::controls::projective_toggle(id, label, active, &tokens)
                 .when(selected == index, |d| d.bg(selected_bg))
-                .hover(|d| d.bg(rgba(WASH)))
                 .on_click(cx.listener(move |view, _, _, cx| {
                     view.selected = index;
                     view.apply(update(!active), cx);
-                }))
-                .child(div().child(label))
-                .child(toggle(active, accent))
+                }));
+            meniscus_ui::controls::projective_press(control, &tokens)
         };
 
         // ---- Notifications ---------------------------------------------------
@@ -649,32 +620,25 @@ impl Render for Preferences {
             let row = 12 + index;
             let active = self.settings.status_fields.iter().any(|f| f == key);
             let key_owned = (*key).to_owned();
-            status_rows = status_rows.child(
-                div()
-                    .id(("field", index))
-                    .role(Role::Button)
-                    .aria_selected(active || selected == row)
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .px(px(10.))
-                    .py(px(6.))
-                    .rounded(px(8.))
-                    .when(selected == row, |d| d.bg(selected_bg))
-                    .hover(|d| d.bg(rgba(WASH)))
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.selected = row;
-                        let mut fields = view.settings.status_fields.clone();
-                        if let Some(pos) = fields.iter().position(|f| f == &key_owned) {
-                            fields.remove(pos);
-                        } else {
-                            fields.push(key_owned.clone());
-                        }
-                        view.apply(SettingsUpdate::SetStatusFields(fields), cx);
-                    }))
-                    .child(div().child(label))
-                    .child(toggle(active, accent)),
-            );
+            let control = meniscus_ui::controls::projective_toggle(
+                format!("field-{index}"),
+                label,
+                active,
+                &tokens,
+            )
+            .when(selected == row, |d| d.bg(selected_bg))
+            .on_click(cx.listener(move |view, _, _, cx| {
+                view.selected = row;
+                let mut fields = view.settings.status_fields.clone();
+                if let Some(pos) = fields.iter().position(|f| f == &key_owned) {
+                    fields.remove(pos);
+                } else {
+                    fields.push(key_owned.clone());
+                }
+                view.apply(SettingsUpdate::SetStatusFields(fields), cx);
+            }));
+            status_rows =
+                status_rows.child(meniscus_ui::controls::projective_press(control, &tokens));
         }
 
         // ---- Scrollback ----------------------------------------------------
@@ -785,50 +749,32 @@ impl Render for Preferences {
                     .child(message)
             });
 
+        let (frost_bg, _, _) = meniscus_ui::materials::frost_palette(&tokens);
         let mut surface = div()
             .id("preferences")
             .relative()
             .size_full()
             .flex()
             .flex_col()
-            .shadow(frost_shadow(high_contrast))
-            .bg(if frosted {
-                transparent_black().into()
-            } else {
-                frost_fallback(high_contrast)
-            })
+            .bg(frost_bg)
             .text_color(rgb(INK))
             .font_family(crate::fonts::configured().ui.clone())
             .text_size(px(13.))
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::on_key));
-        if frosted {
-            for layer in [
-                frost_base(),
-                chrome_wash(accent),
-                frost_gradient(),
-                frost_wash(accent),
-            ] {
-                surface = surface.child(div().absolute().inset_0().bg(layer));
-            }
-            surface = surface.child(
-                canvas(
-                    |_, _, _| (),
-                    move |bounds, _, window, _| frost_light(window, bounds, 16.),
-                )
-                .absolute()
-                .inset_0(),
-            );
+        if !high_contrast {
+            surface = surface.shadow(frost_shadow(&tokens));
         }
-        let scroll_tokens = meniscus_core::theme::Tokens::new(
-            meniscus_core::theme::Meniscus::default(),
-            meniscus_core::theme::Preferences {
-                reduced_motion: self.settings.reduce_motion,
-                high_contrast,
-                reduced_transparency: self.settings.reduce_transparency,
-                ..Default::default()
-            },
+        let (rim_dark, rim_light) = meniscus_ui::materials::panel_rim_lines(
+            tokens.meniscus().frost.rim,
+            tokens.fallbacks.edge,
+            &tokens,
         );
+        surface = surface.child(meniscus_ui::materials::surface_rim(
+            0.,
+            rim_light.unwrap_or_else(|| transparent_black().into()),
+            rim_dark,
+        ));
         surface
             .child(header)
             .when_some(error, |d, banner| d.child(banner))
@@ -840,7 +786,7 @@ impl Render for Preferences {
                         .min_h_0()
                         .overflow_y_scroll(),
                     &self.scroll,
-                    &scroll_tokens,
+                    &tokens,
                 )
                 .px(px(12.))
                 .pb(px(16.))

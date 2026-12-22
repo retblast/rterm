@@ -135,14 +135,17 @@ impl Workspace {
             && panel.pane == self.active
         {
             if self.footer_motion.target() > 0. {
-                self.footer_motion.animate_to(0., self.motion.reduced);
+                self.footer_motion
+                    .animate_to(0., self.settings.reduce_motion);
             } else {
-                self.footer_motion.animate_to(1., self.motion.reduced);
+                self.footer_motion
+                    .animate_to(1., self.settings.reduce_motion);
             }
             cx.notify();
             return;
         }
-        self.footer_motion.animate_to(1., self.motion.reduced);
+        self.footer_motion
+            .animate_to(1., self.settings.reduce_motion);
         self.branch_panel = None;
         let pane = self.current();
         let (process_name, process_rss_kib) = {
@@ -227,7 +230,7 @@ impl Workspace {
             .gap(px(4.))
             .text_size(px(12.))
             .text_color(rgb(0x2e3436));
-        let content_opacity = if self.motion.reduced {
+        let content_opacity = if self.settings.reduce_motion {
             progress
         } else if progress >= 0.92 {
             1.

@@ -1,37 +1,9 @@
-//! Shared pressure, light and keyboard states for notebook and popup controls.
+//! Window chrome helpers and the command buttons built on Meniscus.
+//! Meniscus owns control look, press physics and keyboard rings. This
+//! module keeps only what rterm paints itself: the window chrome washes
+//! and the pointer edge glow.
 use super::{Command, Workspace};
 use gpui::{prelude::*, *};
-use std::{cell::Cell, rc::Rc, time::Instant};
-
-mod meniscus;
-use meniscus::{DEPTH, Ghost, PANEL, PANEL_STRENGTH, PressVisual, STATE, TRACK, press_position};
-
-// Adapted from rshell's field builder. Search is focused whenever it is visible.
-pub(super) fn field(accent: u32, high_contrast: bool) -> Stateful<Div> {
-    let mut inset = BoxShadow::new(px(0.), px(1.), rgba(0x00000014).into()).blur_radius(px(2.));
-    inset.inset = true;
-    let focus = mix(0x254864, accent, 38);
-    div()
-        .id("search-field")
-        .relative()
-        .flex_shrink_0()
-        .rounded(px(11.))
-        .bg(rgb(if high_contrast { 0xffffff } else { 0xfffefc }))
-        .text_color(rgb(0x242424))
-        .border_1()
-        .border_color(rgb(focus))
-        .when(!high_contrast, |d| {
-            d.shadow(vec![
-                inset,
-                BoxShadow::new(px(0.), px(0.), rgba((accent << 8) | 56).into())
-                    .spread_radius(px(2.)),
-            ])
-        })
-        .on_mouse_down(MouseButton::Left, |_, w, cx| {
-            w.prevent_default();
-            cx.stop_propagation();
-        })
-}
 
 macro_rules! icons {
     ($($name:ident => $file:literal),*) => {
@@ -60,6 +32,9 @@ icons! {
     Bell => "bell"
 }
 
+/// Ink of the chrome icons and labels on the glass frame.
+pub(super) const ICON_INK: u32 = 0x344351;
+
 pub(super) fn mix(base: u32, accent: u32, weight: u32) -> u32 {
     [0, 8, 16].iter().fold(0, |result, &shift| {
         let base = (base >> shift) & 255;
@@ -78,7 +53,6 @@ const CHROME_WASH_ALPHA: u32 = 0x24;
 /// wash. The chrome text keeps a contrast of 7.8:1 over the washed
 /// surface, so the stronger tint stays inside the contrast rule.
 const ERROR_WASH_ALPHA: u32 = 0x32;
-const FROST_BASE: u32 = 0xedf4f9ed;
 const FROST_WASH_ALPHA: u32 = 0x14;
 const FROST_GRADIENT_START: u32 = 0xeef7ff69;
 const FROST_GRADIENT_END: u32 = 0xeef4fa43;
@@ -128,20 +102,6 @@ pub(super) fn context_wash(colour: u32) -> Background {
     )
 }
 
-/// Solid fallback for the frost material. Accessibility modes use it.
-pub(super) fn frost_fallback(high_contrast: bool) -> Background {
-    if high_contrast {
-        return rgb(0xffffff).into();
-    }
-    rgb(0xf6f8fb).into()
-}
-
-/// Frost base layer of the modern menu. The panel paints it above the
-/// blurred backdrop, below the accent wash and gradient layers.
-pub(super) fn frost_base() -> Background {
-    rgba(FROST_BASE).into()
-}
-
 /// Accent wash of the frosted gradient. The mock paints the whole group at
 /// 56 percent, so the 14 percent accent wash keeps 8 percent.
 pub(super) fn frost_wash(accent: u32) -> Background {
@@ -162,48 +122,67 @@ pub(super) fn frost_gradient() -> Background {
     )
 }
 
-/// Frost depth and rim. Meniscus uses two drop shadows, a white inner rim and
-/// a faint black hairline.
-pub(super) fn frost_shadow(high_contrast: bool) -> Vec<BoxShadow> {
-    let mut rim = BoxShadow::new(px(0.), px(0.), rgba(0xffffff99).into()).blur_radius(px(1.));
-    rim.inset = true;
-    let mut edge = if high_contrast {
-        BoxShadow::new(px(0.), px(0.), rgb(0x2e3436).into()).blur_radius(px(1.))
-    } else {
-        BoxShadow::new(px(0.), px(0.), rgba(0x0000001f).into()).blur_radius(px(1.))
-    };
-    edge.inset = true;
-    vec![
-        BoxShadow::new(px(0.), px(12.), rgba(0x00000033).into()).blur_radius(px(16.)),
-        BoxShadow::new(px(0.), px(2.), rgba(0x00000029).into()).blur_radius(px(3.)),
-        rim,
-        edge,
-    ]
+/// Paint one soft reflection clipped to a rounded face. Meniscus keeps its
+/// own light painter private; the window edge glow is frame chrome, not a
+/// control, so rterm carries this small painter for it.
+fn soft_light(
+    window: &mut Window,
+    bounds: Bounds<Pixels>,
+    radius: f32,
+    position: [f32; 2],
+    reach: [f32; 2],
+    color: Rgba,
+) {
+    const SIDES: usize = 48;
+    const BANDS: u8 = 12;
+    static DIRECTIONS: std::sync::LazyLock<[(f32, f32); SIDES]> = std::sync::LazyLock::new(|| {
+        std::array::from_fn(|index| (std::f32::consts::TAU * index as f32 / SIDES as f32).sin_cos())
+    });
+    let width = f32::from(bounds.size.width);
+    let height = f32::from(bounds.size.height);
+    if color.a <= 0. || width <= 0. || height <= 0. {
+        return;
+    }
+    let [x, y] = position;
+    let center = [x * width, y * height];
+    let corner = radius.min(width.min(height) / 2.);
+    let mut clear = 1.;
+    for ring in (1..=BANDS).rev() {
+        let share = f32::from(ring) / f32::from(BANDS);
+        let target = 1. - color.a * (1. - share * 0.94).powi(2);
+        let alpha = 1. - target / clear;
+        clear = target;
+        let points = DIRECTIONS.map(|(sin, cos)| {
+            let x = (center[0] + cos * reach[0] * share).clamp(0., width);
+            let y = (center[1] + sin * reach[1] * share).clamp(0., height);
+            let cx = x.clamp(corner, width - corner);
+            let cy = y.clamp(corner, height - corner);
+            let distance = (x - cx).hypot(y - cy);
+            if distance > corner {
+                [
+                    cx + (x - cx) * corner / distance,
+                    cy + (y - cy) * corner / distance,
+                ]
+            } else {
+                [x, y]
+            }
+        });
+        let points: Vec<Point<Pixels>> = points
+            .iter()
+            .map(|&[x, y]| bounds.origin + point(px(x), px(y)))
+            .collect();
+        let mut path = PathBuilder::fill();
+        path.add_polygon(&points, true);
+        if let Ok(path) = path.build() {
+            window.paint_path(path, Rgba { a: alpha, ..color });
+        }
+    }
 }
 
-/// Broad top-left light for a frost panel. The HTML mock keeps the wash at
-/// the upper left and fades it toward the lower right.
-pub(super) fn frost_light(window: &mut Window, bounds: Bounds<Pixels>, radius: f32) {
-    meniscus::paint_soft_light(
-        window,
-        bounds,
-        radius,
-        [0.15, 0.],
-        [
-            f32::from(bounds.size.width) * 0.6,
-            f32::from(bounds.size.height) * 0.6,
-        ],
-        Rgba {
-            a: 0.16,
-            ..rgb(0xffffff)
-        },
-    );
-}
-
-/// Radial white edge glow painted inside the client area by the shared
-/// soft-light helper. One thin 2px strip per edge; the strip is skipped
-/// when the pointer is more than 125px from that edge. The helper clamps
-/// the highlight to the strip, so no extra clip is needed.
+/// Radial white edge glow painted inside the client area. One thin 2px strip
+/// per edge; the strip is skipped when the pointer is more than 125px from
+/// that edge. The painter clamps the highlight to the strip, so no extra
+/// clip is needed.
 pub(super) fn edge_glow(window: &mut Window, bounds: Bounds<Pixels>) {
     let cursor = window.mouse_position();
     let width = f32::from(bounds.size.width);
@@ -226,7 +205,7 @@ pub(super) fn edge_glow(window: &mut Window, bounds: Bounds<Pixels>) {
         }
         let px = (x - origin_x) / strip_w;
         let py = (y - origin_y) / strip_h;
-        meniscus::paint_soft_light(
+        soft_light(
             window,
             Bounds {
                 origin: Point::new(origin_x.into(), origin_y.into()),
@@ -242,115 +221,33 @@ pub(super) fn edge_glow(window: &mut Window, bounds: Bounds<Pixels>) {
         );
     }
 }
-#[derive(Default, Clone, Copy)]
-struct Light {
-    x: f32,
-    y: f32,
-    depth: f32,
-}
 
-impl Light {
-    fn contact(bounds: Bounds<Pixels>, point: Point<Pixels>, strength: f32) -> Self {
-        let [x, y] = press_position(bounds, point);
-        Self {
-            x: (x * 2. - 1.) * strength,
-            y: (y * 2. - 1.) * strength,
-            depth: strength,
-        }
-    }
-
-    fn blend(self, to: Self, t: f32) -> Self {
-        Self {
-            x: self.x + t * (to.x - self.x),
-            y: self.y + t * (to.y - self.y),
-            depth: self.depth + t * (to.depth - self.depth),
-        }
+/// One renderer-side mapping of a Meniscus shadow layer. Meniscus keeps its
+/// own GPUI conversion private, so consumers map the token here.
+pub(super) fn shadow_layer(layer: meniscus_core::theme::meniscus::ShadowLayer) -> BoxShadow {
+    BoxShadow {
+        color: meniscus_ui::materials::to_rgba(layer.color).into(),
+        offset: point(px(0.), px(layer.y)),
+        blur_radius: px(layer.sigma * 2.),
+        spread_radius: px(0.),
+        inset: false,
     }
 }
 
-#[derive(Default)]
-pub(super) struct Motion {
-    pub reduced: bool,
-    pressed: Option<Command>,
-    pressed_at: Option<Instant>,
-    bounds: Bounds<Pixels>,
-    from: Light,
-    target: Light,
-    current: Light,
-    start: Option<Instant>,
-}
-
-impl Motion {
-    /// Builds the motion state with the stored motion preference.
-    pub fn with_reduced(reduced: bool) -> Self {
-        Self {
-            reduced,
-            ..Default::default()
-        }
-    }
-
-    fn visual(&self, command: Command) -> PressVisual {
-        let Light { x, y, depth } = self.current;
-        if self.pressed != Some(command) || depth <= 0. {
-            return PressVisual::default();
-        }
-        let position = self.bounds.origin
-            + point(
-                self.bounds.size.width * (0.5 + 0.5 * x / depth),
-                self.bounds.size.height * (0.5 + 0.5 * y / depth),
-            );
-        PressVisual {
-            amount: depth,
-            position,
-            pressed_at: self.pressed_at,
-        }
-    }
-
-    fn transition(&mut self, target: Light) {
-        self.start = Some(Instant::now());
-        self.from = self.current;
-        self.target = target;
-    }
-
-    pub fn tick(&mut self, window: &Window) {
-        let Some(start) = self.start else { return };
-        let duration = if self.target.depth > 0. { TRACK } else { STATE }.as_secs_f32();
-        let elapsed = if self.reduced {
-            1.
-        } else {
-            (start.elapsed().as_secs_f32() / duration).min(1.)
-        };
-        self.current = self.from.blend(self.target, 1. - (1. - elapsed).powi(3));
-        if elapsed < 1. {
-            window.request_animation_frame();
-        } else {
-            self.start = None;
-            if self.target.depth == 0. {
-                self.pressed = None;
-            }
-        }
-    }
-
-    pub fn drag(&mut self, event: &MouseMoveEvent, cx: &mut Context<Workspace>) {
-        if self.target.depth > 0. {
-            let target = if event.pressed_button == Some(MouseButton::Left) {
-                Light::contact(self.bounds, event.position, self.target.depth)
-            } else {
-                Light::default()
-            };
-            self.transition(target);
-            cx.notify();
-        }
-    }
+/// The two-layer drop shadow of a Meniscus frost surface.
+pub(super) fn frost_shadow(tokens: &meniscus_core::theme::Tokens) -> Vec<BoxShadow> {
+    let shadow = tokens.meniscus().frost.shadow;
+    vec![shadow_layer(shadow.key), shadow_layer(shadow.contact)]
 }
 
 impl Workspace {
-    pub(super) fn release(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.dragging = None;
-        if self.motion.target.depth > 0. {
-            self.motion.transition(Light::default());
-            cx.notify();
-        }
+    pub(super) fn meniscus_tokens(&self, cx: &App) -> meniscus_core::theme::Tokens {
+        crate::theme::meniscus_tokens(
+            cx.global::<super::Theme>().accent,
+            self.settings.reduce_motion,
+            self.high_contrast,
+            self.reduce_transparency,
+        )
     }
 
     fn dark_face(&self, command: Command) -> bool {
@@ -361,159 +258,52 @@ impl Workspace {
             Command::CloseGroup(group) => self
                 .current_group()
                 .is_some_and(|current| current.id == group),
+            Command::Show(super::Popup::Menu) => self.popup.is_some(),
+            Command::ToggleSearchCase => self.search_case,
+            Command::ToggleSearchRegex => self.search_regex,
             _ => false,
         }
     }
 
-    pub(super) fn pressure(
-        &self,
-        base: Stateful<Div>,
-        command: Command,
-        cx: &Context<Self>,
-    ) -> Stateful<Div> {
-        let base = self.pressure_face(base, command, cx);
-        if command == Command::Panel {
-            return match self.panel_shade(command) {
-                Some(shade) => base.child(shade),
-                None => base,
-            };
-        }
-        let press = self.motion.visual(command);
-        Ghost {
-            accent: cx.global::<super::Theme>().accent,
-            dark: self.dark_face(command),
-            reduced: self.motion.reduced,
-            high_contrast: self.high_contrast,
-            press,
-        }
-        .ghost_face_projective(base)
-    }
-
-    /// Capture the face bounds and route presses. A panel adds its own shade
-    /// layer, so the shade can sit above the frosted material.
-    pub(super) fn pressure_face(
-        &self,
-        base: Stateful<Div>,
-        command: Command,
-        cx: &Context<Self>,
-    ) -> Stateful<Div> {
-        let bounds = Rc::new(Cell::new(Bounds::default()));
-        let capture = bounds.clone();
-        let panel = command == Command::Panel;
-        let strength = if panel { PANEL_STRENGTH } else { 1. };
-        base.child(
-            canvas(move |b, _, _| capture.set(b), |_, _, _, _| {})
-                .absolute()
-                .inset_0(),
-        )
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |view, event: &MouseDownEvent, window, cx| {
-                let motion = &mut view.motion;
-                motion.bounds = bounds.get();
-                if motion.pressed != Some(command) {
-                    motion.current = Light::default();
-                }
-                motion.pressed = Some(command);
-                motion.pressed_at = Some(Instant::now());
-                motion.transition(Light::contact(motion.bounds, event.position, strength));
-                window.prevent_default();
-                cx.stop_propagation();
-                cx.notify();
-            }),
-        )
-    }
-
-    /// The shade that marks a pressed panel.
-    pub(super) fn panel_shade(&self, command: Command) -> Option<Div> {
-        let press = self.motion.visual(command);
-        if press.amount == 0. {
-            return None;
-        }
-        Some(div().absolute().inset_0().rounded(px(PANEL)).bg(Rgba {
-            a: 0.02 * press.amount / PANEL_STRENGTH,
-            ..rgb(0)
-        }))
-    }
-
-    pub(super) fn meniscus_tokens(&self, cx: &App) -> meniscus_core::theme::Tokens {
-        let accent = cx.global::<super::Theme>().accent;
-        let color = meniscus_core::theme::Color::from_rgb(
-            ((accent >> 16) & 0xff) as u8,
-            ((accent >> 8) & 0xff) as u8,
-            (accent & 0xff) as u8,
-        );
-        let prefs = meniscus_core::theme::Preferences {
-            accent: Some(color),
-            reduced_motion: self.motion.reduced,
-            high_contrast: self.high_contrast,
-            reduced_transparency: self.reduce_transparency,
-            ..Default::default()
-        };
-        meniscus_core::theme::Tokens::new(meniscus_core::theme::Meniscus::default(), prefs)
-    }
-
-    pub(super) fn project(&self, command: Command, face: Stateful<Div>) -> AnyElement {
-        let press = self.motion.visual(command);
-        if self.motion.reduced || self.high_contrast || press.amount == 0. {
-            return face.into_any_element();
-        }
-        super::projection::Projected {
-            child: face.into_any_element(),
-            transform: press.transform(self.motion.bounds, DEPTH, 1.),
-        }
-        .into_any_element()
-    }
-
+    /// A command button: a Meniscus ghost face with the command wired as its
+    /// activation. `content` is the icon or label inside the face.
     pub(super) fn button(
         &self,
         command: Command,
         label: impl Into<SharedString>,
         content: impl IntoElement,
         cx: &Context<Self>,
-    ) -> Stateful<Div> {
-        let active_tab = self.dark_face(command);
-        let ring = mix(
-            if active_tab { 0xffffff } else { 0x21435d },
-            cx.global::<super::Theme>().accent,
-            30,
-        );
-        let base = div()
-            .id(format!("{command:?}"))
-            .relative()
-            .flex()
-            .items_center()
-            .justify_center()
-            .role(Role::Button)
-            .aria_label(label)
-            .focusable()
-            .tab_stop(true)
-            .on_click(cx.listener(move |view, _, window, cx| view.execute(command, window, cx)));
-        let base = meniscus::keyboard_focus(base, rgb(ring));
-        let press = self.motion.visual(command);
-        let idle = self.motion.reduced || self.high_contrast || press.amount == 0.;
-        let face = if idle {
-            content.into_any_element()
+    ) -> impl IntoElement {
+        self.button_with_focus(command, label, content, None, cx)
+    }
+
+    fn button_with_focus(
+        &self,
+        command: Command,
+        label: impl Into<SharedString>,
+        content: impl IntoElement,
+        focus: Option<&FocusHandle>,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let tokens = self.meniscus_tokens(cx);
+        let state = if self.dark_face(command) {
+            meniscus_ui::theme::ControlState::Selected
         } else {
-            let [x, y] = press_position(self.motion.bounds, press.position);
-            let offset_x = (x - 0.5) * DEPTH * press.amount;
-            let offset_y = (y - 0.5) * DEPTH * press.amount;
-            if offset_x == 0. && offset_y == 0. {
-                content.into_any_element()
-            } else {
-                div()
-                    .relative()
-                    .flex()
-                    .size_full()
-                    .left(px(offset_x))
-                    .top(px(offset_y))
-                    .items_center()
-                    .justify_center()
-                    .child(content)
-                    .into_any_element()
-            }
+            meniscus_ui::theme::ControlState::Resting
         };
-        self.pressure(base, command, cx).child(face)
+        let ghost = meniscus_ui::controls::projective_ghost(format!("{command:?}"), &tokens, state);
+        let ghost = match focus {
+            Some(handle) => ghost.track_focus(handle),
+            None => ghost,
+        };
+        meniscus_ui::controls::projective_press(
+            ghost
+                .role(Role::Button)
+                .aria_label(label.into())
+                .on_click(cx.listener(move |view, _, window, cx| view.execute(command, window, cx)))
+                .child(content),
+            &tokens,
+        )
     }
 
     pub(super) fn tool(
@@ -522,20 +312,30 @@ impl Workspace {
         label: &'static str,
         icon: Icon,
         cx: &Context<Self>,
-    ) -> Stateful<Div> {
-        self.button(command, label, icon.draw(16., 0x344351), cx)
-            .size(px(30.))
-            .flex_none()
+    ) -> impl IntoElement {
+        self.button(command, label, icon.draw(16., ICON_INK), cx)
+    }
+
+    /// A tool button bound to an explicit focus handle, so a shortcut such as
+    /// F6 can move keyboard focus onto it.
+    pub(super) fn tool_focus(
+        &self,
+        command: Command,
+        label: &'static str,
+        icon: Icon,
+        focus: &FocusHandle,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        self.button_with_focus(command, label, icon.draw(16., ICON_INK), Some(focus), cx)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        Bounds, CHROME_BASE_BLUR, CHROME_BASE_OPAQUE, CHROME_WASH_ALPHA, ERROR_WASH_ALPHA,
-        FROST_BASE, FROST_GRADIENT_END, FROST_GRADIENT_START, FROST_WASH_ALPHA, Light, chrome_base,
-        chrome_wash, error_wash, frost_base, frost_fallback, frost_gradient, frost_wash,
-        linear_color_stop, linear_gradient, mix, point, px, rgba, size,
+        Background, CHROME_BASE_BLUR, CHROME_BASE_OPAQUE, CHROME_WASH_ALPHA, ERROR_WASH_ALPHA,
+        FROST_GRADIENT_END, FROST_GRADIENT_START, FROST_WASH_ALPHA, Rgba, chrome_base, chrome_wash,
+        error_wash, linear_color_stop, linear_gradient, mix, rgba,
     };
 
     fn alpha(colour: u32) -> f32 {
@@ -549,9 +349,9 @@ mod tests {
         );
     }
 
-    fn solid_hex(background: super::Background) -> u32 {
+    fn solid_hex(background: Background) -> u32 {
         let colour = background.as_solid().expect("solid background");
-        u32::from(super::Rgba::from(colour))
+        u32::from(Rgba::from(colour))
     }
 
     fn layer_over(top: u32, top_alpha: f32, bottom: u32) -> u32 {
@@ -650,72 +450,6 @@ mod tests {
         );
         let ratio = contrast(0x22303b, surface);
         assert!(ratio >= 4.5, "chrome contrast {ratio}");
-    }
-
-    #[test]
-    fn frost_keeps_the_mock_layers_separate() {
-        let accent = 0x3584e4;
-        assert_eq!(solid_hex(frost_base()), FROST_BASE);
-        assert_close(alpha(FROST_WASH_ALPHA), 0.14 * 0.56);
-        assert_close(alpha(FROST_GRADIENT_START), 188. / 255. * 0.56);
-        assert_close(alpha(FROST_GRADIENT_END), 119. / 255. * 0.56);
-        assert_eq!(
-            frost_wash(accent),
-            linear_gradient(
-                135.,
-                linear_color_stop(rgba((accent << 8) | FROST_WASH_ALPHA), 0.),
-                linear_color_stop(rgba(accent << 8), 0.76),
-            )
-        );
-        assert_eq!(
-            frost_gradient(),
-            linear_gradient(
-                145.,
-                linear_color_stop(rgba(FROST_GRADIENT_START), 0.),
-                linear_color_stop(rgba(FROST_GRADIENT_END), 1.),
-            )
-        );
-    }
-
-    #[test]
-    fn frost_keeps_menu_ink_legible_over_any_backdrop() {
-        // Panel text and row icon colours, as painted in the popup.
-        for ink in [0x0b1720, 0x374b5c] {
-            for backdrop in [0x000000, 0x242424, 0x808080, 0xffffff] {
-                for accent in [0x000000, 0x3584e4, 0xffffff] {
-                    // Layer order: base, accent wash, gradient, accent wash.
-                    // The final wash has faded out at the bottom corner.
-                    let base = layer_over(0xedf4f9, alpha(FROST_BASE), backdrop);
-                    let washed = layer_over(accent, alpha(CHROME_WASH_ALPHA), base);
-                    let top = layer_over(
-                        accent,
-                        alpha(FROST_WASH_ALPHA),
-                        layer_over(0xeef7ff, alpha(FROST_GRADIENT_START), washed),
-                    );
-                    let bottom = layer_over(0xeef4fa, alpha(FROST_GRADIENT_END), base);
-                    assert!(contrast(ink, top) >= 4.5, "top {top:06x}");
-                    assert!(contrast(ink, bottom) >= 4.5, "bottom {bottom:06x}");
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn frost_falls_back_to_solid_panels() {
-        assert_eq!(solid_hex(frost_fallback(true)), 0xffffffff);
-        assert_eq!(solid_hex(frost_fallback(false)), 0xf6f8fbff);
-    }
-
-    #[test]
-    fn contact_tracks_corners_and_clamps_held_drags() {
-        let bounds = Bounds::new(point(px(5.), px(5.)), size(px(20.), px(20.)));
-        for x in [-1., 0., 1.] {
-            for y in [-1., 0., 1.] {
-                let point = point(px(15. + x * 14.), px(15. + y * 14.));
-                let light = Light::contact(bounds, point, 0.3);
-                assert_eq!((light.x, light.y), (x * 0.3, y * 0.3));
-            }
-        }
     }
 
     #[test]
