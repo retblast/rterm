@@ -133,8 +133,9 @@ or use private Meniscus helpers.
   a 2 px stroke and does not cover these custom assets.
 - The grouped tab strip, fused sheet, drag and keyboard reorder and
   overflow handling in `src/ui/notebook.rs`. rterm consumes the shared
-  `tab_item` and `tab_panel` press coupling but keeps its own strip
-  layout.
+  `tab_item`, `tab_panel` press coupling and `block_panel_press` guard,
+  but paints its own dark terminal tab face and close icon. The tab
+  tokens clear the Meniscus paper fill so that face stays visible.
 - The popup emerge card geometry, opening seed placement, translate and
   clip behavior, and the in-window backdrop blur that samples the app's
   own terminal pixels. rterm uses the shared `emerge_progress`, `phase`,
@@ -151,6 +152,10 @@ or use private Meniscus helpers.
   policy switcher remains a local row because the shared segmented group
   has no separate keyboard-cursor state. Binding capture keeps its
   pending, conflict and retry flow.
+- Meniscus compositor region hints and refraction
+  (`meniscus_ui::compositor`, `SurfaceTag`, `set_frost_backdrop`). rterm
+  still monitors blur capability itself and provides opaque fallbacks
+  when the compositor blur is unavailable.
 - The independent VT/ANSI palette and the pure-Rust ghostty adapter.
 
 Keep shared control changes in meniscus and limit rterm to

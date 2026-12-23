@@ -108,10 +108,7 @@ fn memory_row(label: &str, value: &str) -> Div {
         .items_center()
         .gap(px(8.))
         .text_size(px(12.))
-        .font_features(FontFeatures::new([(
-            FontFeatureTag::expect_valid(*b"tnum"),
-            1,
-        )]))
+        .font_features(meniscus_ui::materials::tabular_numbers())
         .text_color(rgb(0x4d5054))
         .child(div().flex_1().child(label.to_owned()))
         .child(

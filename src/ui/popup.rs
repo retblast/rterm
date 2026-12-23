@@ -1187,26 +1187,36 @@ impl Workspace {
             if !tokens.preferences().high_contrast {
                 panel = panel.shadow(frost_shadow(&tokens));
             }
-            panel = panel.bg(frost_bg);
             if frosted {
-                // The blurred copy of the app's own pixels sits under the
-                // frost tint, so the panel never shows sharp glyphs.
+                // The blurred copy of the app's own pixels must sit under
+                // the frost tint. A parent background paints before its
+                // children, so the tint is a later sibling of the blur.
                 let panes = self.visible_panes();
                 let layout = if self.zoom.is_zoomed() {
                     TreeLayout::default()
                 } else {
                     self.tree_layout.clone()
                 };
-                panel = panel.child(
-                    canvas(
-                        |_, _, _| (),
-                        move |bounds, _, window, cx| {
-                            backdrop_blur(window, cx, bounds, PANEL_RADIUS, &panes, &layout)
-                        },
+                panel = panel
+                    .child(
+                        canvas(
+                            |_, _, _| (),
+                            move |bounds, _, window, cx| {
+                                backdrop_blur(window, cx, bounds, PANEL_RADIUS, &panes, &layout)
+                            },
+                        )
+                        .absolute()
+                        .inset_0(),
                     )
-                    .absolute()
-                    .inset_0(),
-                );
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .rounded(px(PANEL_RADIUS))
+                            .bg(frost_bg),
+                    );
+            } else {
+                panel = panel.bg(frost_bg);
             }
             let (rim_dark, rim_light) = meniscus_ui::materials::panel_rim_lines(
                 tokens.meniscus().frost.rim,
@@ -1416,6 +1426,7 @@ impl Workspace {
                 let mut item =
                     meniscus_ui::row::Row::new(format!("menu-item-{index}"), label.clone())
                         .role(Role::MenuItem)
+                        .aria_selected(selected)
                         .selected(selected)
                         .focusable(false)
                         .leading(div().size(px(16.)).child(row.icon.draw(16., 0x374b5c)))
@@ -1425,9 +1436,12 @@ impl Workspace {
                 if width >= px(255.) {
                     item = item.trailing_hint(state.clone());
                 }
-                if matches!(state.as_str(), "On" | "Off") {
-                    item = item.aria_label(format!("{label} {state}"));
-                }
+                let aria_label = if state.is_empty() {
+                    label
+                } else {
+                    format!("{label} {state}")
+                };
+                item = item.aria_label(aria_label);
                 let button = div()
                     .id(format!("menu-item-hover-{index}"))
                     .w_full()

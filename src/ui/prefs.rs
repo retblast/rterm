@@ -698,13 +698,22 @@ impl Render for Preferences {
             });
 
         let (frost_bg, _, _) = meniscus_ui::materials::frost_palette(&tokens);
+        // A translucent frost window needs compositor blur behind it. Without
+        // that blur the window is opaque, so use the solid frost fallback.
+        let surface_bg: Background = if blur {
+            frost_bg.into()
+        } else if high_contrast {
+            rgb(0xffffff).into()
+        } else {
+            meniscus_ui::materials::to_rgba(tokens.fallbacks.frost).into()
+        };
         let mut surface = div()
             .id("preferences")
             .relative()
             .size_full()
             .flex()
             .flex_col()
-            .bg(frost_bg)
+            .bg(surface_bg)
             .text_color(rgb(INK))
             .font_family(crate::fonts::configured().ui.clone())
             .text_size(px(13.))

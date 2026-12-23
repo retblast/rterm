@@ -1953,6 +1953,7 @@ impl Render for Workspace {
                     .inset_0(),
                 )
             })
+            .child(NotebookSurface::Terminal.sheet_shadow(window.viewport_size()))
             .child(self.strip(window, cx))
             .child(if self.tabs.is_empty() {
                 self.sheet(window, cx).into_any_element()

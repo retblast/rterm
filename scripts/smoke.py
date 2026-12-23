@@ -2083,7 +2083,9 @@ def frost_session(home, _pid, pointer):
     assert green_samples() == [0, 0, 255, 255], "Missing sharp grid boundary"
     def settled_blur():
         levels = green_samples()
-        return min(levels) > 180 and all(
+        # Meniscus frost is translucent; blur must still lighten the red
+        # side and spread the red/cyan edge across the samples.
+        return min(levels) > 140 and all(
             b - a >= 2 for a, b in zip(levels, levels[1:])
         )
 

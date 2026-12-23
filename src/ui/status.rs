@@ -179,10 +179,7 @@ impl Workspace {
             .px(px(6.))
             .gap(px(19.))
             .text_size(px(12.))
-            .font_features(FontFeatures::new([(
-                gpui::FontFeatureTag::expect_valid(*b"tnum"),
-                1,
-            )]))
+            .font_features(meniscus_ui::materials::tabular_numbers())
             .text_color(rgb(ink))
             .child(
                 div()

@@ -113,6 +113,23 @@ impl NotebookSurface {
         }
     }
 
+    /// The sheet's drop shadow painted below the tab strip and sheet. The
+    /// active tab fuses with the sheet above this shadow, so the shadow must
+    /// not darken the tab faces.
+    pub fn sheet_shadow(self, viewport: Size<Pixels>) -> Div {
+        div()
+            .absolute()
+            .left(px(GUTTER))
+            .top(px(HEADER))
+            .w(viewport.width - px(2. * GUTTER))
+            .h(viewport.height - px(HEADER + STATUS))
+            .rounded(px(SHEET_RADIUS))
+            .rounded_tl(px(0.))
+            .shadow(vec![
+                BoxShadow::new(px(0.), px(3.), rgba(0x15233438).into()).blur_radius(px(9.)),
+            ])
+    }
+
     /// Place directly below the tab strip in the same column.
     pub fn sheet(self) -> Div {
         div()
@@ -124,9 +141,6 @@ impl NotebookSurface {
             .rounded(px(SHEET_RADIUS))
             .rounded_tl(px(0.))
             .bg(rgb(self.fill()))
-            .shadow(vec![
-                BoxShadow::new(px(0.), px(3.), rgba(0x15233438).into()).blur_radius(px(9.)),
-            ])
     }
 
     /// Render a contiguous range of tabs. Supply separate activation and
@@ -446,7 +460,12 @@ impl Layout {
 
 impl Workspace {
     fn pane_label_w(&self, width: f32) -> f32 {
-        (width - if width < 65. { 2. } else { 10. }) - if width >= 87. { 21. } else { 0. }
+        // Meniscus tab_item spends 24 px on horizontal padding and up to 2 px
+        // on the selected border. The close control and optional terminal icon
+        // take the rest before the title can use the space.
+        let close = if width < 65. { 20. } else { 24. };
+        let icon = if width >= 87. { 21. } else { 0. };
+        (width - 26. - close - icon).max(0.)
     }
 
     fn tab_width(
@@ -572,25 +591,71 @@ impl Workspace {
             .overflow_hidden()
             .items_center()
             .gap(px(5.))
-            .px(px(if width < 65. { 1. } else { 5. }))
             .when(width >= 87., |d| d.child(Icon::Terminal.draw(16., color)))
             .when(active, |d| d.font_weight(FontWeight::SEMIBOLD))
             .child(label_inner);
-        let tokens = self.meniscus_tokens(cx);
+        let close = meniscus_ui::controls::block_panel_press(
+            div()
+                .id(format!("pane-tab-close-{}", id.value()))
+                .role(Role::Button)
+                .aria_label(format!("Close {title}"))
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .w(px(if width < 65. { 20. } else { 24. }))
+                .h(px(24.))
+                .rounded(px(8.))
+                .hover(|d| d.bg(rgba(0xffffff73)))
+                .focusable()
+                .tab_index(0)
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    cx.stop_propagation();
+                    view.execute(Command::Close(id), window, cx);
+                }))
+                .child(Icon::Close.draw(13., color)),
+        );
+        // The notebook paints its own terminal tab faces, including the dark
+        // selected face and concave feet. Keep the shared tab item's press,
+        // focus and accessibility, but let that face show through instead of
+        // painting the light Meniscus paper over it. The close control uses
+        // the shared block_panel_press guard below.
+        let mut tokens = self.meniscus_tokens(cx);
+        let high_contrast = tokens.preferences().high_contrast;
+        let edge = tokens.fallbacks.edge;
+        tokens.paper.background = meniscus_core::theme::Color::new(0, 0, 0, 0);
+        tokens.paper.border = Some(if high_contrast {
+            edge
+        } else {
+            meniscus_core::theme::Color::new(0, 0, 0, 0)
+        });
+        tokens.accent_ink = meniscus_core::theme::Color::from_rgb(
+            ((color >> 16) & 0xff) as u8,
+            ((color >> 8) & 0xff) as u8,
+            (color & 0xff) as u8,
+        );
+        let close = meniscus_ui::controls::focus_ring(close, tokens.radii.button, &tokens);
+        let content = div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .gap(px(2.))
+            .child(label)
+            .child(close);
         let press = tab.tab_press.clone();
         let tab_item = meniscus_ui::theme::tab::tab_item(
             format!("pane-tab-item-{}", id.value()),
             title.clone(),
-            label,
+            content,
             active,
             press,
             cx.listener(move |view, _, window, cx| {
                 view.execute(Command::Select(id), window, cx);
             }),
-            Some(Box::new(cx.listener(move |view, _, window, cx| {
-                view.execute(Command::Close(id), window, cx);
-            }))),
-            format!("Close {title}"),
+            None,
+            String::new(),
             &tokens,
         );
         div()

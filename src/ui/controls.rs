@@ -250,18 +250,14 @@ impl Workspace {
         )
     }
 
-    fn dark_face(&self, command: Command) -> bool {
+    /// The Meniscus toggle state for a command, or `None` for a momentary
+    /// action. Passing `None` keeps `aria_toggled` off ordinary buttons.
+    fn button_toggle(&self, command: Command) -> Option<bool> {
         match command {
-            Command::Select(pane) | Command::Close(pane) => {
-                pane == self.active || self.peer() == Some(pane)
-            }
-            Command::CloseGroup(group) => self
-                .current_group()
-                .is_some_and(|current| current.id == group),
-            Command::Show(super::Popup::Menu) => self.popup.is_some(),
-            Command::ToggleSearchCase => self.search_case,
-            Command::ToggleSearchRegex => self.search_regex,
-            _ => false,
+            Command::Show(super::Popup::Menu) => Some(self.popup.is_some()),
+            Command::ToggleSearchCase => Some(self.search_case),
+            Command::ToggleSearchRegex => Some(self.search_regex),
+            _ => None,
         }
     }
 
@@ -286,13 +282,13 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> AnyElement {
         let tokens = self.meniscus_tokens(cx);
-        let selected = self.dark_face(command);
+        let selected = self.button_toggle(command);
         let label: SharedString = label.into();
         let button = meniscus_ui::pebble::button(
             format!("{command:?}"),
             label.clone(),
             content,
-            Some(selected),
+            selected,
             true,
             &tokens,
             cx.listener(move |view, _, window, cx| view.execute(command, window, cx)),
@@ -308,6 +304,9 @@ impl Workspace {
             .id(ElementId::from(format!("{command:?}-focus")))
             .role(Role::Button)
             .aria_label(label)
+            .when_some(selected, |wrapper, value| {
+                wrapper.aria_toggled(if value { Toggled::True } else { Toggled::False })
+            })
             .rounded_full()
             .track_focus(focus)
             .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
