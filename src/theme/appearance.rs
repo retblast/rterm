@@ -113,14 +113,18 @@ pub(super) fn start(
         }
     }
     drop(inputs_tx);
-    let mut source = AccentSource::new(super::BLUE);
-    while let Ok(input) = inputs_rx.recv_blocking() {
-        if let Some(accent) = source.apply(input)
-            && publish_tx.send_blocking(accent).is_err()
-        {
-            return;
+    // The coordinator runs off the GPUI thread so theme installation
+    // returns immediately and window creation can proceed.
+    thread::spawn(move || {
+        let mut source = AccentSource::new(super::BLUE);
+        while let Ok(input) = inputs_rx.recv_blocking() {
+            if let Some(accent) = source.apply(input)
+                && publish_tx.send_blocking(accent).is_err()
+            {
+                return;
+            }
         }
-    }
+    });
 }
 
 #[cfg(test)]
