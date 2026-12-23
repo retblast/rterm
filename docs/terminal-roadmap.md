@@ -52,7 +52,7 @@ The batch numbers identify work, not a requirement to serialize all tasks.
 | --- | --- | --- | --- |
 | B01 | Planned | `src/core.rs`, `src/core/{vt.c,vt.rs,pty.rs,tests.rs}`, `src/ui.rs`, `src/ui/status.rs` | Per-pane command state and error chrome in three shells |
 | B02 | Planned | `src/core/search.rs`, `src/pane.rs`, `src/ui/popup.rs` | Prompt navigation, output actions, duration and notifications |
-| B03 | Producer available, client planned | `src/theme.rs`, `src/ui/controls.rs`, `docs/interop/` | Bus races, fallback and context precedence |
+| B03 | Implemented | `src/theme.rs`, `src/ui/controls.rs`, `docs/interop/` | Shared appearance client, fallback and context precedence |
 | B04 | Implemented | `src/main.rs`, `src/ui.rs`, `src/ui/{popup,status}.rs`, `src/fonts.rs` | Durable settings, editable shortcuts, palettes and history limits |
 | B05 | Implemented | `src/main.rs`, `src/window.rs`, `src/core.rs`, `src/core/pty.rs` | Profile launches and literal argument tests |
 | B06 | Implemented | Launch path from B05, `src/ui/popup.rs` | Local, container and remote identities with bounded discovery and evidence |
@@ -135,26 +135,25 @@ service, cancellation, multiple background tabs and rapid focus changes.
 
 ## B03. Resolve appearance and context
 
-The rshell 0.23.0 producer at `a2efa373203082dc11ea2d35adda0c13bb10edb6`
-matches the [local XML](interop/org.rshell.Appearance1.xml). The producer
-status in the [original proposal](interop/appearance.md) is historical.
-Do not assume it is running. Implement only the consumer in rterm.
+rterm consumes the shared Meniscus appearance service
+`org.meniscus.Appearance1`. `rcomp` publishes complete JSON snapshots
+from rshell settings, Meniscus policy and the preference overlay. The
+[shared appearance integration](interop/appearance.md) records the
+contract, the `meniscus-client` adapter and the known client limits. Do
+not assume a provider is running.
 
-Use the session bus name and interface `org.rshell.Appearance1` and path
-`/org/rshell/Appearance1`. Watch owner changes and subscribe to `Changed`
-before `GetSnapshot`. Accept the highest generation per unique owner.
-Reject late replies from former owners. Reset on replacement and reconnect
-after bus loss. Validate opaque RGB, including black. Keep the file watcher
-as the offline fallback. Test signal-before-reply, source-only changes,
-slideshow, owner restart and absence on a private bus with two windows.
+Validate opaque accents, accept only strictly newer generations while
+connected and ignore wrong versions and invalid payloads. Keep the
+`rshell` file watcher as the warm offline fallback. A snapshot accent
+overrides it; a snapshot without an accent returns to it. Snapshot
+accessibility flags leave rterm's own settings in control.
 
-Proposed tint order, highest first, is command failure, local root (amber),
-SSH (violet), container (teal), profile override, session accent. Allow
-per-context overrides and disabling tints. Keep independent accessible
-labels for simultaneous contexts even during failure. A theme update during
-failure must appear when the error clears. Never mutate the global theme to
-express a single pane's state. Remote titles and terminal output cannot
-establish trusted identity.
+Tint order, highest first, is command failure, local root (amber),
+SSH (violet), container (teal), profile override, session accent. Keep
+independent accessible labels for simultaneous contexts even during
+failure. A theme update during failure must appear when the error clears.
+Never mutate the global theme to express a single pane's state. Remote
+titles and terminal output cannot establish trusted identity.
 
 ## B04–B06. Preferences, launch and environment
 

@@ -88,35 +88,70 @@ history in pages, so the available row count can vary.
 ## Accent source
 
 `theme::install` installs one global provider for the standalone app.
-The watcher subscribes before reading the initial state. It reads
-`rshell/shell.json` and `rshell/tokens.toml` under the XDG config
-directory. It falls back to `$HOME/.config`. It never writes these
-files. Invalid edits keep the last valid result. An explicit manual
-colour takes precedence over the theme and the built-in blue.
-The VT palette is independent of the provider.
+`src/theme/appearance.rs` is a thin adapter over
+`meniscus_client::AppearanceClient`, which subscribes to
+`org.meniscus.Appearance1` and accepts validated JSON snapshots. The
+shared client owns retry, signal ordering and generation filtering. An
+accepted snapshot accent overrides the standalone fallback. A snapshot
+with no opaque accent leaves the fallback in effect.
 
-At rshell revision `d1226fe70902a5f4f4b71776f891cc5fcc1d3fc9`,
-`sync_wallpaper_accent` sets in-process tokens and can update compositor
-borders. No public resolved wallpaper colour producer was found.
-The [shared appearance proposal](interop/appearance.md) specifies a
-read-only session bus service for the final resolved accent. It covers
-startup, update ordering, owner changes and offline operation. It requires
-a separate rshell change. The current client uses files and has no live
-wallpaper subscription.
+The warm fallback remains the `rshell` file watcher. It subscribes before
+reading the initial state. It reads `rshell/shell.json` and
+`rshell/tokens.toml` under the XDG config directory. It falls back to
+`$HOME/.config`. It never writes these files. Invalid edits keep the last
+valid result. An explicit manual colour takes precedence over the theme
+and the built-in blue. A late file change stays warm while a snapshot
+accent is active. Snapshot accessibility flags do not replace rterm's own
+settings; the preferences window owns high contrast, reduced motion and
+reduced transparency. The VT palette is independent of the provider.
+
+The wire contract, provider boundary and known shared-client limits are
+documented in [shared appearance](interop/appearance.md).
 
 ## Shared controls
 
-rterm depends on `meniscus-core` and `meniscus-ui` at
-`17a75f9517c012b5e06dd43d60f054b99e7a5181`. Buttons, rows, tab items,
-fields, toggles, frost surfaces, press physics, focus rings and design
-tokens come from that dependency. Both windows build their Meniscus
-tokens through `theme::meniscus_tokens`.
+rterm depends on `meniscus-core`, `meniscus-client` and `meniscus-ui` at
+`7485817cf0fe035ba7a4e49161456c9e4b03d1b0`. Buttons, rows, tab items,
+fields, toggles, frost surfaces, press physics, focus rings, panel emerge
+math and design tokens come from that dependency. Both windows build
+their Meniscus tokens through `theme::meniscus_tokens`.
 
+Shared components cover the window buttons (`button::icon_button`,
+`button::button`, `pebble::button`), branch and preferences rows
+(`row::Row`), toggle rows (`toggle::row`), popup menu rows, the popup
+reveal scroll (`PageScroll`), tab items and panel press physics.
 `src/ui/controls.rs` keeps only what rterm paints itself: the window
-chrome washes, the pointer edge glow, the icon set and a thin command
-button wrapper over `meniscus_ui::controls::projective_ghost` and
-`projective_press`. rterm still owns the grouped tab strip and its fused
-sheet, the popup emerge geometry, the popup backdrop blur that samples
-the app's own terminal pixels, and the independent VT palette. Keep
-shared control changes in meniscus and limit rterm to terminal-specific
-needs.
+chrome washes, the pointer edge glow, the icon set, the shadow token
+mapping and a thin command button wrapper over `pebble::button` with a
+keyboard focus wrapper for shortcuts such as F6.
+
+The following stay in rterm because they carry terminal-specific behavior
+or use private Meniscus helpers.
+
+- The 18 local SVG icons in `assets/` use Lucide's 1.6 px stroke and feed
+  custom drag previews and icon drawing. Meniscus `icons::IconName` uses
+  a 2 px stroke and does not cover these custom assets.
+- The grouped tab strip, fused sheet, drag and keyboard reorder and
+  overflow handling in `src/ui/notebook.rs`. rterm consumes the shared
+  `tab_item` and `tab_panel` press coupling but keeps its own strip
+  layout.
+- The popup emerge card geometry, opening seed placement, translate and
+  clip behavior, and the in-window backdrop blur that samples the app's
+  own terminal pixels. rterm uses the shared `emerge_progress`, `phase`,
+  `smooth` and `lerp` helpers, but the resolved card mask and blur path
+  are local.
+- The popup query field key routing and editing model in
+  `Workspace::key` and `popup_key`. It serves search, target input and
+  title-prefix modes with command-specific limits and does not use
+  `meniscus_ui::text_input`.
+- The font resolver in `src/fonts.rs`. It resolves `RTERM_FC_MATCH`, grid
+  font features, ligatures and fallback families for terminal cells and
+  does not use the Meniscus typography role resolver.
+- The preferences keyboard cursor and key-capture model. The notification
+  policy switcher remains a local row because the shared segmented group
+  has no separate keyboard-cursor state. Binding capture keeps its
+  pending, conflict and retry flow.
+- The independent VT/ANSI palette and the pure-Rust ghostty adapter.
+
+Keep shared control changes in meniscus and limit rterm to
+terminal-specific needs.
