@@ -168,9 +168,10 @@ pub fn install(cx: &mut App) {
         }
     })
     .detach();
-    // The bus consumer owns accent precedence: a valid Appearance1 snapshot
-    // wins while its owner is live, and the file watcher below stays live
-    // as the warm fallback whenever no valid snapshot is active.
+    // The shared appearance client owns accent precedence: an accepted
+    // org.meniscus.Appearance1 snapshot accent wins, and the file watcher
+    // below stays warm as the standalone fallback while no snapshot accent
+    // applies.
     let (fallback_tx, fallback_rx) = async_channel::bounded(1);
     let (tx, rx) = async_channel::bounded(1);
     appearance::start(fallback_rx, tx);

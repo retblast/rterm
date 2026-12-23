@@ -16,12 +16,13 @@ use crate::{
     pane::Pane,
 };
 use gpui::{prelude::*, *};
+use meniscus_ui::panel::{emerge_progress, lerp, phase, smooth};
 
-// --- Emerge motion, ported from rshell's frost panel -----------------------
+// --- Emerge motion for the in-window popup panel ---------------------------
 //
 // The panel grows out of its control from a 24 px seed and shrinks back on
-// close. The geometry is the same `smooth(phase())` interpolation rshell uses;
-// the opacity rides the same progress. Keep the two in lockstep with rshell.
+// close. Meniscus owns the easing math and progress clamping; the masked
+// card geometry and the in-window backdrop blur are rterm-specific.
 
 const OPEN: std::time::Duration = std::time::Duration::from_millis(370);
 const CLOSE: std::time::Duration = std::time::Duration::from_millis(360);
@@ -45,18 +46,6 @@ fn cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32, x: f32) -> f32 {
         t -= (x_of_t - x) / d;
     }
     ((ay * t + by) * t + cy) * t
-}
-
-fn smooth(t: f32) -> f32 {
-    t * t * (3. - 2. * t)
-}
-
-fn phase(p: f32, start: f32, end: f32) -> f32 {
-    ((p - start) / (end - start)).clamp(0., 1.)
-}
-
-fn lerp(a: f32, b: f32, t: f32) -> f32 {
-    a + (b - a) * t
 }
 
 /// Open/retract progress of the popup panel. `0` is closed, `1` is settled.
@@ -1150,8 +1139,9 @@ impl Workspace {
         opens_up: bool,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
+        let progress = emerge_progress(progress, self.settings.reduce_motion);
         let frosted = !self.high_contrast && !self.reduce_transparency;
-        let emerging = progress < 1.0 && !self.settings.reduce_motion;
+        let emerging = progress < 1.0;
         let tokens = self.meniscus_tokens(cx);
         let (frost_bg, _, _) = meniscus_ui::materials::frost_palette(&tokens);
         let mut panel = base.overflow_hidden();
@@ -1423,48 +1413,31 @@ impl Workspace {
                 let selected = self.choice == index;
                 let state = row.shortcut.clone();
                 let label = row.label.clone();
-                let state_style = if selected {
-                    meniscus_ui::theme::ControlState::Selected
-                } else {
-                    meniscus_ui::theme::ControlState::Resting
-                };
-                let content = div()
-                    .flex()
+                let mut item =
+                    meniscus_ui::row::Row::new(format!("menu-item-{index}"), label.clone())
+                        .role(Role::MenuItem)
+                        .selected(selected)
+                        .focusable(false)
+                        .leading(div().size(px(16.)).child(row.icon.draw(16., 0x374b5c)))
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            view.execute(Command::MenuItem(index), window, cx);
+                        }));
+                if width >= px(255.) {
+                    item = item.trailing_hint(state.clone());
+                }
+                if matches!(state.as_str(), "On" | "Off") {
+                    item = item.aria_label(format!("{label} {state}"));
+                }
+                let button = div()
+                    .id(format!("menu-item-hover-{index}"))
                     .w_full()
-                    .items_center()
-                    .gap(px(11.))
-                    .child(div().size(px(16.)).child(row.icon.draw(16., 0x374b5c)))
-                    .child(div().flex_1().min_w(px(0.)).truncate().child(label.clone()))
-                    .when(width >= px(255.), |d| {
-                        d.child(div().text_size(px(12.)).child(state.clone()))
-                    });
-                let control = meniscus_ui::controls::projective_ghost(
-                    format!("menu-item-{index}"),
-                    &tokens,
-                    state_style,
-                )
-                .role(Role::MenuItem)
-                .w_full()
-                .h(px(34.))
-                .tab_stop(false)
-                .when(!matches!(state.as_str(), "On" | "Off"), |d| {
-                    d.aria_keyshortcuts(state.clone())
-                })
-                .when(matches!(state.as_str(), "On" | "Off"), |d| {
-                    d.aria_label(format!("{} {}", row.label, state))
-                })
-                .when(selected, |d| d.aria_active_descendant())
-                .on_click(cx.listener(move |view, _, window, cx| {
-                    view.execute(Command::MenuItem(index), window, cx);
-                }))
-                .on_hover(cx.listener(move |view, hover, _, cx| {
-                    if *hover && view.choice != index {
-                        view.choice = index;
-                        cx.notify();
-                    }
-                }))
-                .child(meniscus_ui::controls::press_content(content, &tokens));
-                let button = meniscus_ui::controls::projective_press(control, &tokens);
+                    .on_hover(cx.listener(move |view, hover, _, cx| {
+                        if *hover && view.choice != index {
+                            view.choice = index;
+                            cx.notify();
+                        }
+                    }))
+                    .child(item.build(&tokens));
                 list = list.child(
                     div()
                         .when(row.separator, |d| {

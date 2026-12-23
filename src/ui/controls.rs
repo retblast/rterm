@@ -265,15 +265,15 @@ impl Workspace {
         }
     }
 
-    /// A command button: a Meniscus ghost face with the command wired as its
-    /// activation. `content` is the icon or label inside the face.
+    /// A command button: a Meniscus pebble button with the command wired as
+    /// its activation. `content` is the icon or label inside the face.
     pub(super) fn button(
         &self,
         command: Command,
         label: impl Into<SharedString>,
         content: impl IntoElement,
         cx: &Context<Self>,
-    ) -> impl IntoElement {
+    ) -> AnyElement {
         self.button_with_focus(command, label, content, None, cx)
     }
 
@@ -284,26 +284,40 @@ impl Workspace {
         content: impl IntoElement,
         focus: Option<&FocusHandle>,
         cx: &Context<Self>,
-    ) -> impl IntoElement {
+    ) -> AnyElement {
         let tokens = self.meniscus_tokens(cx);
-        let state = if self.dark_face(command) {
-            meniscus_ui::theme::ControlState::Selected
-        } else {
-            meniscus_ui::theme::ControlState::Resting
-        };
-        let ghost = meniscus_ui::controls::projective_ghost(format!("{command:?}"), &tokens, state);
-        let ghost = match focus {
-            Some(handle) => ghost.track_focus(handle),
-            None => ghost,
-        };
-        meniscus_ui::controls::projective_press(
-            ghost
-                .role(Role::Button)
-                .aria_label(label.into())
-                .on_click(cx.listener(move |view, _, window, cx| view.execute(command, window, cx)))
-                .child(content),
+        let selected = self.dark_face(command);
+        let label: SharedString = label.into();
+        let button = meniscus_ui::pebble::button(
+            format!("{command:?}"),
+            label.clone(),
+            content,
+            Some(selected),
+            true,
             &tokens,
-        )
+            cx.listener(move |view, _, window, cx| view.execute(command, window, cx)),
+        );
+        let Some(focus) = focus else {
+            return button;
+        };
+        let radius = tokens.controls.target / 2.;
+        // The wrapper owns the caller's focus handle. Give it the same role
+        // and label so assistive technology announces the focused button
+        // instead of falling back to the window.
+        let wrapper = div()
+            .id(ElementId::from(format!("{command:?}-focus")))
+            .role(Role::Button)
+            .aria_label(label)
+            .rounded_full()
+            .track_focus(focus)
+            .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
+                if event.is_keyboard() {
+                    view.execute(command, window, cx);
+                }
+            }));
+        meniscus_ui::controls::focus_ring(wrapper, radius, &tokens)
+            .child(button)
+            .into_any_element()
     }
 
     pub(super) fn tool(
