@@ -20,6 +20,7 @@ pub(crate) fn meniscus_tokens(
     reduce_motion: bool,
     high_contrast: bool,
     reduce_transparency: bool,
+    compositor_blur: bool,
 ) -> meniscus_core::theme::Tokens {
     let color = meniscus_core::theme::Color::from_rgb(
         ((accent >> 16) & 0xff) as u8,
@@ -31,6 +32,11 @@ pub(crate) fn meniscus_tokens(
         reduced_motion: reduce_motion,
         high_contrast,
         reduced_transparency: reduce_transparency,
+        compositor_blur: if compositor_blur {
+            meniscus_core::theme::BlurCapability::Supported
+        } else {
+            meniscus_core::theme::BlurCapability::Unsupported
+        },
         ..Default::default()
     };
     meniscus_core::theme::Tokens::new(meniscus_core::theme::Meniscus::default(), prefs)

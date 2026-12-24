@@ -112,7 +112,7 @@ impl Workspace {
         } else {
             0.
         };
-        let tokens = self.meniscus_tokens(cx);
+        let tokens = self.panel_tokens(cx);
         let mut rows = meniscus_ui::controls::reveal_focus(
             div()
                 .id("branch-rows")

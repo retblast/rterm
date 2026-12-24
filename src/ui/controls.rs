@@ -35,6 +35,7 @@ icons! {
 /// Ink of the chrome icons and labels on the glass frame.
 pub(super) const ICON_INK: u32 = 0x344351;
 
+#[cfg(test)]
 pub(super) fn mix(base: u32, accent: u32, weight: u32) -> u32 {
     [0, 8, 16].iter().fold(0, |result, &shift| {
         let base = (base >> shift) & 255;
@@ -247,7 +248,20 @@ impl Workspace {
             self.settings.reduce_motion,
             self.high_contrast,
             self.reduce_transparency,
+            cx.global::<super::Theme>().blur,
         )
+    }
+
+    /// Tokens for an in-window popup panel. The panel blurs its own copy of
+    /// the terminal backdrop, so its frost and controls may use translucent
+    /// materials when the compositor does not blur the window. Reduced
+    /// transparency and high contrast still resolve solid fallbacks.
+    pub(super) fn panel_tokens(&self, cx: &App) -> meniscus_core::theme::Tokens {
+        let mut tokens = self.meniscus_tokens(cx);
+        if !self.high_contrast && !self.reduce_transparency {
+            tokens.set_compositor_blur(meniscus_core::theme::BlurCapability::Supported);
+        }
+        tokens
     }
 
     /// The Meniscus toggle state for a command, or `None` for a momentary
@@ -270,7 +284,17 @@ impl Workspace {
         content: impl IntoElement,
         cx: &Context<Self>,
     ) -> AnyElement {
-        self.button_with_focus(command, label, content, None, cx)
+        let button = self.button_with_focus(command, label, content, None, cx);
+        if matches!(command, Command::Show(super::Popup::Menu)) {
+            return div()
+                .id("menu-tool")
+                .flex()
+                .flex_none()
+                .aria_expanded(self.popup.is_some())
+                .child(button)
+                .into_any_element();
+        }
+        button
     }
 
     fn button_with_focus(

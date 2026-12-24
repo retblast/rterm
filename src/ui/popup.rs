@@ -1142,7 +1142,7 @@ impl Workspace {
         let progress = emerge_progress(progress, self.settings.reduce_motion);
         let frosted = !self.high_contrast && !self.reduce_transparency;
         let emerging = progress < 1.0;
-        let tokens = self.meniscus_tokens(cx);
+        let tokens = self.panel_tokens(cx);
         let (frost_bg, _, _) = meniscus_ui::materials::frost_palette(&tokens);
         let mut panel = base.overflow_hidden();
         if emerging {
@@ -1325,7 +1325,7 @@ impl Workspace {
                 Popup::Prefix(_) => "Title prefix",
                 _ => "",
             };
-            let tokens = self.meniscus_tokens(cx);
+            let tokens = self.panel_tokens(cx);
             content = content.child(
                 meniscus_ui::controls::field("search-field".into(), true, &tokens)
                     .flex()
@@ -1416,9 +1416,9 @@ impl Workspace {
             let mut list = meniscus_ui::controls::reveal_focus(
                 div().id("commands").overflow_y_scroll().max_h(list_max),
                 &self.scroll,
-                &self.meniscus_tokens(cx),
+                &self.panel_tokens(cx),
             );
-            let tokens = self.meniscus_tokens(cx);
+            let tokens = self.panel_tokens(cx);
             for (index, row) in self.rows(popup, cx).into_iter().enumerate() {
                 let selected = self.choice == index;
                 let state = row.shortcut.clone();
@@ -1463,7 +1463,7 @@ impl Workspace {
             content = content.child(list);
         }
         panel = panel.child(content);
-        let tokens = self.meniscus_tokens(cx);
+        let tokens = self.panel_tokens(cx);
         let panel = meniscus_ui::controls::projective_press(panel, &tokens);
         div()
             .absolute()

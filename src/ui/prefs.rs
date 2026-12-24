@@ -433,19 +433,14 @@ impl Render for Preferences {
         let accent = cx.global::<theme::Theme>().accent;
         let theme_blur = cx.global::<theme::Theme>().blur;
         let high_contrast = self.settings.high_contrast;
-        let frosted = !high_contrast && !self.settings.reduce_transparency;
-        let blur = theme_blur && frosted;
         let tokens = crate::theme::meniscus_tokens(
             accent,
             self.settings.reduce_motion,
             high_contrast,
             self.settings.reduce_transparency,
+            theme_blur,
         );
-        window.set_background_appearance(if blur {
-            WindowBackgroundAppearance::Blurred
-        } else {
-            WindowBackgroundAppearance::Opaque
-        });
+        meniscus_ui::compositor::configure_window(window, &tokens, false);
 
         // ---- Header ---------------------------------------------------------
         // Block the header drag on the close button before the pebble handles
@@ -456,7 +451,7 @@ impl Render for Preferences {
                 "close-preferences",
                 "Close preferences",
                 Icon::Close.draw(15., INK),
-                false,
+                None,
                 true,
                 &tokens,
                 cx.listener(|_, _, window, _| {
@@ -489,7 +484,7 @@ impl Render for Preferences {
                 id,
                 label,
                 label,
-                selected == index,
+                None,
                 true,
                 &tokens,
                 cx.listener(move |view, _, _, cx| {
@@ -698,9 +693,9 @@ impl Render for Preferences {
             });
 
         let (frost_bg, _, _) = meniscus_ui::materials::frost_palette(&tokens);
-        // A translucent frost window needs compositor blur behind it. Without
-        // that blur the window is opaque, so use the solid frost fallback.
-        let surface_bg: Background = if blur {
+        // Meniscus materials fall back to solid tints when blur is unavailable
+        // or an accessibility preference disables it.
+        let surface_bg: Background = if !tokens.uses_solid_fallbacks() {
             frost_bg.into()
         } else if high_contrast {
             rgb(0xffffff).into()

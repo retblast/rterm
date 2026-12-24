@@ -49,7 +49,6 @@ struct Tab {
     last_notice: u64,
     armed: Option<u64>,
     sticky_failure: Option<i32>,
-    tab_press: meniscus_ui::theme::tab::TabPress,
 }
 
 impl Tab {
@@ -122,9 +121,10 @@ pub struct Workspace {
     dragging: Option<SplitId>,
     tree_layout: TreeLayout,
     zoom: PaneZoom,
-    reveal: notebook::Reveal,
+    grouped_reveal: meniscus_ui::theme::tab::GroupedTabReveal,
     popup: Option<Popup>,
     popup_focus: FocusHandle,
+    root_focus: FocusHandle,
     panel_motion: popup::PanelMotion,
     footer_motion: popup::PanelMotion,
     memory_panel: Option<memory::MemoryPanel>,
@@ -142,7 +142,6 @@ pub struct Workspace {
     high_contrast: bool,
     reduce_transparency: bool,
     error_tint: bool,
-    blurred: bool,
     status: status::Status,
     notifications: notify::Settings,
     settings: Settings,
@@ -328,9 +327,10 @@ fn workspace_with_settings_and_start(
         dragging: None,
         tree_layout: TreeLayout::default(),
         zoom: PaneZoom::default(),
-        reveal: notebook::Reveal::default(),
+        grouped_reveal: meniscus_ui::theme::tab::GroupedTabReveal::default(),
         popup: None,
         popup_focus: cx.focus_handle(),
+        root_focus: cx.focus_handle(),
         panel_motion: popup::PanelMotion::default(),
         footer_motion: popup::PanelMotion::default(),
         memory_panel: None,
@@ -347,7 +347,6 @@ fn workspace_with_settings_and_start(
         high_contrast: settings.high_contrast,
         reduce_transparency: settings.reduce_transparency,
         error_tint: settings.error_tint,
-        blurred: false,
         status: status::Status::from_fields(&settings.status_fields),
         notifications: notify::Settings::from_preferences(&settings),
         settings,
@@ -1052,7 +1051,6 @@ impl Workspace {
             last_notice: 0,
             armed: None,
             sticky_failure: None,
-            tab_press: meniscus_ui::theme::tab::TabPress::default(),
         });
     }
 
@@ -1063,7 +1061,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.reveal = notebook::Reveal::default();
+        self.grouped_reveal = meniscus_ui::theme::tab::GroupedTabReveal::default();
         let pane = self.create_tab(spec, inherited, window, cx);
         self.groups.push(PaneGroup::new(TabId::next(), pane));
         self.activate_pane(pane);
@@ -1091,7 +1089,7 @@ impl Workspace {
         if self.zoom.pane() == Some(pane) {
             self.zoom.clear();
         }
-        self.reveal = notebook::Reveal::default();
+        self.grouped_reveal = meniscus_ui::theme::tab::GroupedTabReveal::default();
         self.layout_dirty = true;
         if was_active {
             let candidate = self
@@ -1114,6 +1112,7 @@ impl Workspace {
                 self.activate_pane(candidate);
             }
         }
+        restore_focus_after_render(window, &self.root_focus);
         self.focus_grid(window, cx);
         cx.notify();
     }
@@ -1141,7 +1140,7 @@ impl Workspace {
         {
             self.zoom.clear();
         }
-        self.reveal = notebook::Reveal::default();
+        self.grouped_reveal = meniscus_ui::theme::tab::GroupedTabReveal::default();
         self.layout_dirty = true;
         if was_active {
             let candidate = self
@@ -1164,6 +1163,7 @@ impl Workspace {
                 self.activate_pane(candidate);
             }
         }
+        restore_focus_after_render(window, &self.root_focus);
         self.focus_grid(window, cx);
         cx.notify();
     }
@@ -1177,7 +1177,7 @@ impl Workspace {
             self.show_toast("Pane limit reached. Press Ctrl+Shift+T for a new tab", cx);
             return;
         }
-        self.reveal = notebook::Reveal::default();
+        self.grouped_reveal = meniscus_ui::theme::tab::GroupedTabReveal::default();
         self.zoom.clear();
         let first = self.active;
         let spec = self.inherited_spec(cx);
@@ -1211,7 +1211,7 @@ impl Workspace {
             },
         );
         self.zoom.clear();
-        self.reveal = notebook::Reveal::default();
+        self.grouped_reveal = meniscus_ui::theme::tab::GroupedTabReveal::default();
         let active = self.active;
         self.activate_pane(active);
     }
@@ -1271,7 +1271,6 @@ impl Workspace {
                 last_notice: transfer_tab.last_notice,
                 armed: transfer_tab.armed,
                 sticky_failure: transfer_tab.sticky_failure,
-                tab_press: meniscus_ui::theme::tab::TabPress::default(),
             });
         }
         let focused = transfer.group.focused;
@@ -1313,7 +1312,7 @@ impl Workspace {
         {
             self.zoom.clear();
         }
-        self.reveal = notebook::Reveal::default();
+        self.grouped_reveal = meniscus_ui::theme::tab::GroupedTabReveal::default();
         if panes.contains(&self.active) {
             let candidate = self
                 .groups
@@ -1339,6 +1338,7 @@ impl Workspace {
             window.remove_window();
             return;
         }
+        restore_focus_after_render(window, &self.root_focus);
         self.focus_grid(window, cx);
         cx.notify();
     }
@@ -1434,14 +1434,14 @@ impl Workspace {
 
     fn move_group(&mut self, group: TabId, offset: isize) {
         if tree::move_group(&mut self.groups, group, offset) {
-            self.reveal = notebook::Reveal::default();
+            self.grouped_reveal = meniscus_ui::theme::tab::GroupedTabReveal::default();
             self.layout_dirty = true;
         }
     }
 
     fn reorder_group(&mut self, dragged: TabId, target: TabId) {
         if tree::reorder_group(&mut self.groups, dragged, target) {
-            self.reveal = notebook::Reveal::default();
+            self.grouped_reveal = meniscus_ui::theme::tab::GroupedTabReveal::default();
             self.layout_dirty = true;
         }
     }
@@ -1676,6 +1676,24 @@ impl Workspace {
     }
 }
 
+/// Restore the workspace root focus after a layout change removes the focused
+/// child. GPUI dispatches modifier changes along the focused path, so an
+/// unreported focus drop would stop Alt-hover reveal updates.
+fn restore_focus_after_render(window: &Window, focus: &FocusHandle) {
+    let focus = focus.clone();
+    window.on_next_frame(move |window, _| {
+        let focus = focus.clone();
+        window.on_next_frame(move |window, cx| {
+            if window
+                .focused(cx)
+                .is_some_and(|focused| !focused.is_rendered(window))
+            {
+                window.focus(&focus, cx);
+            }
+        });
+    });
+}
+
 static DEFAULT_BINDINGS: OnceLock<KeyBindings> = OnceLock::new();
 
 /// Returns true when one action still uses its built-in binding.
@@ -1806,14 +1824,8 @@ impl Render for Workspace {
         }
         let accent = cx.global::<Theme>().accent;
         let blur = cx.global::<Theme>().blur && !self.high_contrast && !self.reduce_transparency;
-        if self.blurred != blur {
-            window.set_background_appearance(if blur {
-                WindowBackgroundAppearance::Blurred
-            } else {
-                WindowBackgroundAppearance::Opaque
-            });
-            self.blurred = blur;
-        }
+        let tokens = self.meniscus_tokens(cx);
+        meniscus_ui::compositor::configure_window(window, &tokens, false);
         self.persist_layout(window, cx);
         self.refresh_tree_layout(window);
         // The panel owns its own frame schedule while it animates: the
@@ -1888,6 +1900,7 @@ impl Render for Workspace {
             .id("workspace")
             .aria_label("rterm")
             .role(Role::Window)
+            .track_focus(&self.root_focus)
             .relative()
             .size_full()
             .flex()
@@ -1932,7 +1945,7 @@ impl Render for Workspace {
             )
             .capture_key_down(cx.listener(Self::key))
             .on_modifiers_changed(cx.listener(|view, _, _, cx| {
-                if view.reveal.hovered.is_some() || view.split_hovered {
+                if view.grouped_reveal.hovered_group().is_some() || view.split_hovered {
                     cx.notify();
                 }
             }))
@@ -1953,16 +1966,9 @@ impl Render for Workspace {
                     .inset_0(),
                 )
             })
-            .child(NotebookSurface::Terminal.sheet_shadow(window.viewport_size()))
+            .child(NotebookSurface::Terminal.sheet_shadow(window.viewport_size(), &tokens))
             .child(self.strip(window, cx))
-            .child(if self.tabs.is_empty() {
-                self.sheet(window, cx).into_any_element()
-            } else {
-                let tokens = self.meniscus_tokens(cx);
-                let press = self.current_tab().tab_press.clone();
-                meniscus_ui::theme::tab::tab_panel(self.sheet(window, cx), &press, &tokens)
-                    .into_any_element()
-            })
+            .child(self.sheet(window, cx))
             .child(footer)
             .when_some(self.toast, |root, message| {
                 root.child(

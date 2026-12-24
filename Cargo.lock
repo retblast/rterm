@@ -1631,7 +1631,7 @@ dependencies = [
 [[package]]
 name = "gpui"
 version = "0.3.0"
-source = "git+https://github.com/retblast/gpui.git?rev=839dab41bd0ed5cd43fcd5971e9dd10d1b143f58#839dab41bd0ed5cd43fcd5971e9dd10d1b143f58"
+source = "git+https://github.com/retblast/gpui.git?rev=dc69d4533bc5177ff069d9de27ee47779cb5d7db#dc69d4533bc5177ff069d9de27ee47779cb5d7db"
 dependencies = [
  "accesskit 0.25.2",
  "anyhow",
@@ -1695,7 +1695,7 @@ dependencies = [
 [[package]]
 name = "gpui-macros"
 version = "0.3.0"
-source = "git+https://github.com/retblast/gpui.git?rev=839dab41bd0ed5cd43fcd5971e9dd10d1b143f58#839dab41bd0ed5cd43fcd5971e9dd10d1b143f58"
+source = "git+https://github.com/retblast/gpui.git?rev=dc69d4533bc5177ff069d9de27ee47779cb5d7db#dc69d4533bc5177ff069d9de27ee47779cb5d7db"
 dependencies = [
  "heck",
  "proc-macro2",
@@ -1706,7 +1706,7 @@ dependencies = [
 [[package]]
 name = "gpui_derive_refineable"
 version = "0.3.0"
-source = "git+https://github.com/retblast/gpui.git?rev=839dab41bd0ed5cd43fcd5971e9dd10d1b143f58#839dab41bd0ed5cd43fcd5971e9dd10d1b143f58"
+source = "git+https://github.com/retblast/gpui.git?rev=dc69d4533bc5177ff069d9de27ee47779cb5d7db#dc69d4533bc5177ff069d9de27ee47779cb5d7db"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1716,7 +1716,7 @@ dependencies = [
 [[package]]
 name = "gpui_http_client"
 version = "0.3.0"
-source = "git+https://github.com/retblast/gpui.git?rev=839dab41bd0ed5cd43fcd5971e9dd10d1b143f58#839dab41bd0ed5cd43fcd5971e9dd10d1b143f58"
+source = "git+https://github.com/retblast/gpui.git?rev=dc69d4533bc5177ff069d9de27ee47779cb5d7db#dc69d4533bc5177ff069d9de27ee47779cb5d7db"
 dependencies = [
  "anyhow",
  "bytes",
@@ -1732,7 +1732,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform"
 version = "0.3.0"
-source = "git+https://github.com/retblast/gpui.git?rev=839dab41bd0ed5cd43fcd5971e9dd10d1b143f58#839dab41bd0ed5cd43fcd5971e9dd10d1b143f58"
+source = "git+https://github.com/retblast/gpui.git?rev=dc69d4533bc5177ff069d9de27ee47779cb5d7db#dc69d4533bc5177ff069d9de27ee47779cb5d7db"
 dependencies = [
  "anyhow",
  "console_error_panic_hook",
@@ -1747,7 +1747,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_apple"
 version = "0.3.0"
-source = "git+https://github.com/retblast/gpui.git?rev=839dab41bd0ed5cd43fcd5971e9dd10d1b143f58#839dab41bd0ed5cd43fcd5971e9dd10d1b143f58"
+source = "git+https://github.com/retblast/gpui.git?rev=dc69d4533bc5177ff069d9de27ee47779cb5d7db#dc69d4533bc5177ff069d9de27ee47779cb5d7db"
 dependencies = [
  "anyhow",
  "async-task",
@@ -1779,7 +1779,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_ios"
 version = "0.3.0"
-source = "git+https://github.com/retblast/gpui.git?rev=839dab41bd0ed5cd43fcd5971e9dd10d1b143f58#839dab41bd0ed5cd43fcd5971e9dd10d1b143f58"
+source = "git+https://github.com/retblast/gpui.git?rev=dc69d4533bc5177ff069d9de27ee47779cb5d7db#dc69d4533bc5177ff069d9de27ee47779cb5d7db"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
@@ -1801,7 +1801,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_linux"
 version = "0.3.0"
-source = "git+https://github.com/retblast/gpui.git?rev=839dab41bd0ed5cd43fcd5971e9dd10d1b143f58#839dab41bd0ed5cd43fcd5971e9dd10d1b143f58"
+source = "git+https://github.com/retblast/gpui.git?rev=dc69d4533bc5177ff069d9de27ee47779cb5d7db#dc69d4533bc5177ff069d9de27ee47779cb5d7db"
 dependencies = [
  "accesskit 0.25.2",
  "accesskit_unix",
@@ -1834,13 +1834,14 @@ dependencies = [
  "wayland-protocols",
  "wayland-protocols-plasma",
  "wayland-protocols-wlr",
+ "wayland-scanner",
  "xkbcommon",
 ]
 
 [[package]]
 name = "gpui_platform_macos"
 version = "0.3.0"
-source = "git+https://github.com/retblast/gpui.git?rev=839dab41bd0ed5cd43fcd5971e9dd10d1b143f58#839dab41bd0ed5cd43fcd5971e9dd10d1b143f58"
+source = "git+https://github.com/retblast/gpui.git?rev=dc69d4533bc5177ff069d9de27ee47779cb5d7db#dc69d4533bc5177ff069d9de27ee47779cb5d7db"
 dependencies = [
  "accesskit 0.25.2",
  "accesskit_macos",
@@ -1880,7 +1881,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_web"
 version = "0.3.0"
-source = "git+https://github.com/retblast/gpui.git?rev=839dab41bd0ed5cd43fcd5971e9dd10d1b143f58#839dab41bd0ed5cd43fcd5971e9dd10d1b143f58"
+source = "git+https://github.com/retblast/gpui.git?rev=dc69d4533bc5177ff069d9de27ee47779cb5d7db#dc69d4533bc5177ff069d9de27ee47779cb5d7db"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -1910,7 +1911,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_windows"
 version = "0.3.0"
-source = "git+https://github.com/retblast/gpui.git?rev=839dab41bd0ed5cd43fcd5971e9dd10d1b143f58#839dab41bd0ed5cd43fcd5971e9dd10d1b143f58"
+source = "git+https://github.com/retblast/gpui.git?rev=dc69d4533bc5177ff069d9de27ee47779cb5d7db#dc69d4533bc5177ff069d9de27ee47779cb5d7db"
 dependencies = [
  "accesskit 0.25.2",
  "accesskit_windows",
@@ -1940,7 +1941,7 @@ dependencies = [
 [[package]]
 name = "gpui_refineable"
 version = "0.3.0"
-source = "git+https://github.com/retblast/gpui.git?rev=839dab41bd0ed5cd43fcd5971e9dd10d1b143f58#839dab41bd0ed5cd43fcd5971e9dd10d1b143f58"
+source = "git+https://github.com/retblast/gpui.git?rev=dc69d4533bc5177ff069d9de27ee47779cb5d7db#dc69d4533bc5177ff069d9de27ee47779cb5d7db"
 dependencies = [
  "gpui_derive_refineable",
 ]
@@ -1948,7 +1949,7 @@ dependencies = [
 [[package]]
 name = "gpui_renderer_d3d11"
 version = "0.3.0"
-source = "git+https://github.com/retblast/gpui.git?rev=839dab41bd0ed5cd43fcd5971e9dd10d1b143f58#839dab41bd0ed5cd43fcd5971e9dd10d1b143f58"
+source = "git+https://github.com/retblast/gpui.git?rev=dc69d4533bc5177ff069d9de27ee47779cb5d7db#dc69d4533bc5177ff069d9de27ee47779cb5d7db"
 dependencies = [
  "anyhow",
  "etagere",
@@ -1963,7 +1964,7 @@ dependencies = [
 [[package]]
 name = "gpui_renderer_metal"
 version = "0.3.0"
-source = "git+https://github.com/retblast/gpui.git?rev=839dab41bd0ed5cd43fcd5971e9dd10d1b143f58#839dab41bd0ed5cd43fcd5971e9dd10d1b143f58"
+source = "git+https://github.com/retblast/gpui.git?rev=dc69d4533bc5177ff069d9de27ee47779cb5d7db#dc69d4533bc5177ff069d9de27ee47779cb5d7db"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
@@ -1985,7 +1986,7 @@ dependencies = [
 [[package]]
 name = "gpui_renderer_wgpu"
 version = "0.3.0"
-source = "git+https://github.com/retblast/gpui.git?rev=839dab41bd0ed5cd43fcd5971e9dd10d1b143f58#839dab41bd0ed5cd43fcd5971e9dd10d1b143f58"
+source = "git+https://github.com/retblast/gpui.git?rev=dc69d4533bc5177ff069d9de27ee47779cb5d7db#dc69d4533bc5177ff069d9de27ee47779cb5d7db"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -2012,7 +2013,7 @@ dependencies = [
 [[package]]
 name = "gpui_scheduler"
 version = "0.3.0"
-source = "git+https://github.com/retblast/gpui.git?rev=839dab41bd0ed5cd43fcd5971e9dd10d1b143f58#839dab41bd0ed5cd43fcd5971e9dd10d1b143f58"
+source = "git+https://github.com/retblast/gpui.git?rev=dc69d4533bc5177ff069d9de27ee47779cb5d7db#dc69d4533bc5177ff069d9de27ee47779cb5d7db"
 dependencies = [
  "async-task",
  "backtrace",
@@ -2027,7 +2028,7 @@ dependencies = [
 [[package]]
 name = "gpui_shared_string"
 version = "0.3.0"
-source = "git+https://github.com/retblast/gpui.git?rev=839dab41bd0ed5cd43fcd5971e9dd10d1b143f58#839dab41bd0ed5cd43fcd5971e9dd10d1b143f58"
+source = "git+https://github.com/retblast/gpui.git?rev=dc69d4533bc5177ff069d9de27ee47779cb5d7db#dc69d4533bc5177ff069d9de27ee47779cb5d7db"
 dependencies = [
  "schemars",
  "serde",
@@ -2037,7 +2038,7 @@ dependencies = [
 [[package]]
 name = "gpui_sum_tree"
 version = "0.3.0"
-source = "git+https://github.com/retblast/gpui.git?rev=839dab41bd0ed5cd43fcd5971e9dd10d1b143f58#839dab41bd0ed5cd43fcd5971e9dd10d1b143f58"
+source = "git+https://github.com/retblast/gpui.git?rev=dc69d4533bc5177ff069d9de27ee47779cb5d7db#dc69d4533bc5177ff069d9de27ee47779cb5d7db"
 dependencies = [
  "heapless",
  "rayon",
@@ -2046,7 +2047,7 @@ dependencies = [
 [[package]]
 name = "gpui_util"
 version = "0.3.0"
-source = "git+https://github.com/retblast/gpui.git?rev=839dab41bd0ed5cd43fcd5971e9dd10d1b143f58#839dab41bd0ed5cd43fcd5971e9dd10d1b143f58"
+source = "git+https://github.com/retblast/gpui.git?rev=dc69d4533bc5177ff069d9de27ee47779cb5d7db#dc69d4533bc5177ff069d9de27ee47779cb5d7db"
 dependencies = [
  "anyhow",
  "log",
@@ -2899,8 +2900,8 @@ dependencies = [
 
 [[package]]
 name = "meniscus-client"
-version = "0.1.0"
-source = "git+https://github.com/retblast/meniscus.git?rev=7485817cf0fe035ba7a4e49161456c9e4b03d1b0#7485817cf0fe035ba7a4e49161456c9e4b03d1b0"
+version = "0.2.0"
+source = "git+https://github.com/retblast/meniscus.git?rev=c7239a664d6bca5895fd0e26b33e47e5c2367a0b#c7239a664d6bca5895fd0e26b33e47e5c2367a0b"
 dependencies = [
  "async-channel",
  "async-io",
@@ -2913,8 +2914,8 @@ dependencies = [
 
 [[package]]
 name = "meniscus-core"
-version = "0.1.0"
-source = "git+https://github.com/retblast/meniscus.git?rev=7485817cf0fe035ba7a4e49161456c9e4b03d1b0#7485817cf0fe035ba7a4e49161456c9e4b03d1b0"
+version = "0.2.0"
+source = "git+https://github.com/retblast/meniscus.git?rev=c7239a664d6bca5895fd0e26b33e47e5c2367a0b#c7239a664d6bca5895fd0e26b33e47e5c2367a0b"
 dependencies = [
  "derive_more",
  "serde",
@@ -2924,8 +2925,8 @@ dependencies = [
 
 [[package]]
 name = "meniscus-ui"
-version = "0.1.0"
-source = "git+https://github.com/retblast/meniscus.git?rev=7485817cf0fe035ba7a4e49161456c9e4b03d1b0#7485817cf0fe035ba7a4e49161456c9e4b03d1b0"
+version = "0.2.0"
+source = "git+https://github.com/retblast/meniscus.git?rev=c7239a664d6bca5895fd0e26b33e47e5c2367a0b#c7239a664d6bca5895fd0e26b33e47e5c2367a0b"
 dependencies = [
  "accesskit 0.24.1",
  "chrono",

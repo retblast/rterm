@@ -490,19 +490,40 @@ def workspace_session(home, _pid, pointer):
     key("-M", "ctrl", "-k", "Tab")
     assert focus_pid("focus-restored-group") == pids[1]
 
-    # The first group starts at the left gutter. Two 116 px pane faces and
-    # the 30 px Alt reveal put the group close button near x=252; the new
-    # expanded grouped tabs widen each face by 120 px, moving the button
-    # right by the same amount. The old absolute guess is now a derived
-    # value, not a hard-coded coordinate.
-    group_close_x = 252 + 120
+    # Meniscus owns the grouped strip and its Alt reveal width, so measure
+    # the expanded active group edge instead of hard-coding a close-chip x.
+    def group_end():
+        row = run("grim", "-g", "0,10 700x1", "-t", "ppm", "-").split(b"\n", 3)[3]
+        spans = []
+        start = None
+        gap = 0
+        for x in range(700):
+            dark = max(row[x * 3 : x * 3 + 3]) < 130
+            if dark:
+                if start is None:
+                    start = x
+                gap = 0
+            elif start is not None:
+                gap += 1
+                if gap > 4:
+                    spans.append((start, x - gap))
+                    start = None
+                    gap = 0
+        if start is not None:
+            spans.append((start, 699))
+        return max(spans, key=lambda span: span[1] - span[0])[1]
+
     pointer.move(100, 24)
     time.sleep(0.2)
     with sp.Popen(
         ["wtype", "-s", "350", "-M", "alt", "-s", "2500", "-m", "alt"]
     ) as keyboard:
-        time.sleep(0.7)
-        pointer.move(group_close_x, 24)
+        time.sleep(0.4)
+        rest = group_end()
+        wait_for(lambda: group_end() > rest + 5, "Alt group reveal", 2.0)
+        end = group_end()
+        pointer.move(end - 15, 24)
+        time.sleep(0.25)
         pointer.button(True)
         pointer.button(False)
         assert keyboard.wait(timeout=4) == 0
@@ -2475,7 +2496,14 @@ def check_split_group(home, pointer):
             segments.append((start, 699))
         if not segments:
             return 0, 0
-        return max(segments, key=lambda span: span[1] - span[0])
+
+        def selected(span):
+            a, b = span
+            values = [max(row[x * 3 : x * 3 + 3]) for x in range(a, min(b + 1, 700))]
+            return statistics.median(values) > 33
+
+        chosen = [span for span in segments if selected(span)]
+        return max(chosen or segments, key=lambda span: span[1] - span[0])
 
     def group_width():
         start, end = active_group()
@@ -2512,7 +2540,9 @@ def check_split_group(home, pointer):
 
             def selected():
                 value = delta()
-                return value > 10 if side == "left" else value < -10
+                # Meniscus 0.2 tints sibling panes subtly, so the selected
+                # pane and its sibling differ by a small but steady amount.
+                return value > 2 if side == "left" else value < -2
 
             try:
                 wait_for(selected, f"{side} pane selection")
@@ -2567,10 +2597,12 @@ def check_split_group(home, pointer):
 
     rest = group_width()
 
-    # Two grouped faces with the 120 px expanded titles plus the 30 px
-    # reveal.
+    # Meniscus reveals the close-all chip and widens only titles that still
+    # overflow at the expanded width.
+    reveal_target = rest + 20
+
     def expanded():
-        return group_width() >= 364
+        return group_width() >= reveal_target
 
     def reveal(close):
         wait_for(lambda: abs(group_width() - rest) <= 2, "group at resting width")
@@ -2588,10 +2620,10 @@ def check_split_group(home, pointer):
             deadline = time.monotonic() + 1.9
             while time.monotonic() < deadline:
                 samples.append(group_width())
-                if samples[-1] >= 364:
+                if samples[-1] >= reveal_target:
                     break
             print("Group close reveal widths", sorted(set(samples)))
-            assert samples[-1] >= 364, (
+            assert samples[-1] >= reveal_target, (
                 f"Alt did not expand the hovered split: {sorted(set(samples))}"
             )
             # Wait for the reveal to settle before sampling the expanded end.
@@ -2642,11 +2674,16 @@ def notebook(home, pointer):
     def edges(scale):
         ppm = run("grim", "-t", "ppm", "-").split(b"\n", 3)
         width = int(ppm[1].split()[0])
-        charcoal = bytes([36] * 3)
         starts = []
         for y in range(round((HEADER - 14) * scale), round((HEADER + 6) * scale)):
             row = ppm[3][3 * width * y : 3 * width * (y + 1)]
-            starts.append(row.find(charcoal * 3) // 3)
+            # A hovered active pane is a lighter dark face; any dark pixel
+            # marks the shared first-tab and sheet left edge.
+            start = next(
+                (x for x in range(width) if max(row[x * 3 : x * 3 + 3]) < 130),
+                -1,
+            )
+            starts.append(start)
         print(f"First tab and sheet edges at {scale:.3f}x", sorted(set(starts)))
         return max(starts) - min(starts) <= 1 and all(
             abs(x - GUTTER * scale) <= 1 for x in starts

@@ -9,7 +9,7 @@ this accent.
 ## Contract
 
 The contract lives in `meniscus-core` at
-`7485817cf0fe035ba7a4e49161456c9e4b03d1b0`, in
+`c7239a664d6bca5895fd0e26b33e47e5c2367a0b`, in
 `core/src/appearance.rs`. The service uses the session bus name and
 interface `org.meniscus.Appearance1` at `/org/meniscus/Appearance1`.
 It has two members.
