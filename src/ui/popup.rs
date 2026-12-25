@@ -2,7 +2,7 @@ use std::time::Instant;
 
 use super::{
     Axis, FocusDirection, Workspace,
-    controls::{Icon, frost_shadow},
+    controls::Icon,
     notebook::{GUTTER, HEADER, SHEET_RADIUS, STATUS},
     shortcut_label,
     tree::{
@@ -64,7 +64,7 @@ impl PanelMotion {
         if distance == 0. {
             return self.target;
         }
-        let popover = meniscus_core::theme::motion::Motion::default().popover;
+        let popover = meniscus_core::theme::Motion::default().popover;
         let base = if reduced {
             REDUCED
         } else if self.target > self.from {
@@ -139,7 +139,7 @@ struct Card {
 fn emerging_card(size: Size<Pixels>, seed_x: f32, progress: f32, opens_up: bool) -> Card {
     let wide = f32::from(size.width);
     let tall = f32::from(size.height);
-    let seed = meniscus_core::theme::motion::Motion::default()
+    let seed = meniscus_core::theme::Motion::default()
         .popover
         .seed
         .min(wide.max(tall));
@@ -1187,7 +1187,7 @@ impl Workspace {
             );
         } else {
             if !tokens.preferences().high_contrast {
-                panel = panel.shadow(frost_shadow(&tokens));
+                panel = panel.shadow(meniscus_ui::controls::frost_shadows(&tokens));
             }
             if frosted {
                 // The blurred copy of the app's own pixels must sit under
@@ -1246,7 +1246,7 @@ impl Workspace {
         // The emerge: while the card is growing it is one solid frost shape,
         // and the content fades in. Once settled the card becomes the usual
         // frosted stack.
-        let popover = meniscus_core::theme::motion::Motion::default().popover;
+        let popover = meniscus_core::theme::Motion::default().popover;
         let content_opacity = page_opacity(
             emerge_progress(progress, self.settings.reduce_motion),
             popover.page_fade_end,

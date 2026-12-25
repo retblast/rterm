@@ -123,63 +123,6 @@ pub(super) fn frost_gradient() -> Background {
     )
 }
 
-/// Paint one soft reflection clipped to a rounded face. Meniscus keeps its
-/// own light painter private; the window edge glow is frame chrome, not a
-/// control, so rterm carries this small painter for it.
-fn soft_light(
-    window: &mut Window,
-    bounds: Bounds<Pixels>,
-    radius: f32,
-    position: [f32; 2],
-    reach: [f32; 2],
-    color: Rgba,
-) {
-    const SIDES: usize = 48;
-    const BANDS: u8 = 12;
-    static DIRECTIONS: std::sync::LazyLock<[(f32, f32); SIDES]> = std::sync::LazyLock::new(|| {
-        std::array::from_fn(|index| (std::f32::consts::TAU * index as f32 / SIDES as f32).sin_cos())
-    });
-    let width = f32::from(bounds.size.width);
-    let height = f32::from(bounds.size.height);
-    if color.a <= 0. || width <= 0. || height <= 0. {
-        return;
-    }
-    let [x, y] = position;
-    let center = [x * width, y * height];
-    let corner = radius.min(width.min(height) / 2.);
-    let mut clear = 1.;
-    for ring in (1..=BANDS).rev() {
-        let share = f32::from(ring) / f32::from(BANDS);
-        let target = 1. - color.a * (1. - share * 0.94).powi(2);
-        let alpha = 1. - target / clear;
-        clear = target;
-        let points = DIRECTIONS.map(|(sin, cos)| {
-            let x = (center[0] + cos * reach[0] * share).clamp(0., width);
-            let y = (center[1] + sin * reach[1] * share).clamp(0., height);
-            let cx = x.clamp(corner, width - corner);
-            let cy = y.clamp(corner, height - corner);
-            let distance = (x - cx).hypot(y - cy);
-            if distance > corner {
-                [
-                    cx + (x - cx) * corner / distance,
-                    cy + (y - cy) * corner / distance,
-                ]
-            } else {
-                [x, y]
-            }
-        });
-        let points: Vec<Point<Pixels>> = points
-            .iter()
-            .map(|&[x, y]| bounds.origin + point(px(x), px(y)))
-            .collect();
-        let mut path = PathBuilder::fill();
-        path.add_polygon(&points, true);
-        if let Ok(path) = path.build() {
-            window.paint_path(path, Rgba { a: alpha, ..color });
-        }
-    }
-}
-
 /// Radial white edge glow painted inside the client area. One thin 2px strip
 /// per edge; the strip is skipped when the pointer is more than 125px from
 /// that edge. The painter clamps the highlight to the strip, so no extra
@@ -206,7 +149,7 @@ pub(super) fn edge_glow(window: &mut Window, bounds: Bounds<Pixels>) {
         }
         let px = (x - origin_x) / strip_w;
         let py = (y - origin_y) / strip_h;
-        soft_light(
+        meniscus_ui::materials::paint_soft_light(
             window,
             Bounds {
                 origin: Point::new(origin_x.into(), origin_y.into()),
@@ -221,24 +164,6 @@ pub(super) fn edge_glow(window: &mut Window, bounds: Bounds<Pixels>) {
             },
         );
     }
-}
-
-/// One renderer-side mapping of a Meniscus shadow layer. Meniscus keeps its
-/// own GPUI conversion private, so consumers map the token here.
-pub(super) fn shadow_layer(layer: meniscus_core::theme::meniscus::ShadowLayer) -> BoxShadow {
-    BoxShadow {
-        color: meniscus_ui::materials::to_rgba(layer.color).into(),
-        offset: point(px(0.), px(layer.y)),
-        blur_radius: px(layer.sigma * 2.),
-        spread_radius: px(0.),
-        inset: false,
-    }
-}
-
-/// The two-layer drop shadow of a Meniscus frost surface.
-pub(super) fn frost_shadow(tokens: &meniscus_core::theme::Tokens) -> Vec<BoxShadow> {
-    let shadow = tokens.meniscus().frost.shadow;
-    vec![shadow_layer(shadow.key), shadow_layer(shadow.contact)]
 }
 
 impl Workspace {

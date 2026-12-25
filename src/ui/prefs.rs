@@ -16,7 +16,7 @@ use crate::{
         SettingsHandle, SettingsUpdate, validate_keystroke,
     },
     theme, ui,
-    ui::controls::{Icon, frost_shadow},
+    ui::controls::Icon,
 };
 
 thread_local! {
@@ -477,7 +477,6 @@ impl Render for Preferences {
             .child(close);
 
         // ---- Text size ------------------------------------------------------
-        let selected_bg = rgba((accent << 8) | 0x59);
         let selected = self.selected;
         let zoom = |label: &'static str, id: &'static str, delta: i32, index: usize| {
             meniscus_ui::button::button(
@@ -538,8 +537,7 @@ impl Render for Preferences {
                           index: usize,
                           update: fn(bool) -> SettingsUpdate| {
             let id = format!("toggle-{label}");
-            meniscus_ui::toggle::row(id, label, active, &tokens)
-                .when(selected == index, |d| d.bg(selected_bg))
+            meniscus_ui::toggle::row_highlighted(id, label, active, selected == index, &tokens)
                 .on_click(cx.listener(move |view, _, _, cx| {
                     view.selected = index;
                     view.apply(update(!active), cx);
@@ -556,10 +554,11 @@ impl Render for Preferences {
         for (offset, (policy, label)) in policies.into_iter().enumerate() {
             let index = 9 + offset;
             let active = self.settings.notify_policy == policy;
-            notify_row = notify_row.with_choice(
+            notify_row = notify_row.with_highlighted_choice(
                 format!("notify-{}", policy as usize),
                 label,
                 active,
+                selected == index,
                 cx.listener(move |view, _, _, cx| {
                     view.selected = index;
                     view.apply(SettingsUpdate::SetNotifyPolicy(policy), cx);
@@ -575,19 +574,23 @@ impl Render for Preferences {
             let row = 12 + index;
             let active = self.settings.status_fields.iter().any(|f| f == key);
             let key_owned = (*key).to_owned();
-            let control =
-                meniscus_ui::toggle::row(format!("field-{index}"), label, active, &tokens)
-                    .when(selected == row, |d| d.bg(selected_bg))
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.selected = row;
-                        let mut fields = view.settings.status_fields.clone();
-                        if let Some(pos) = fields.iter().position(|f| f == &key_owned) {
-                            fields.remove(pos);
-                        } else {
-                            fields.push(key_owned.clone());
-                        }
-                        view.apply(SettingsUpdate::SetStatusFields(fields), cx);
-                    }));
+            let control = meniscus_ui::toggle::row_highlighted(
+                format!("field-{index}"),
+                label,
+                active,
+                selected == row,
+                &tokens,
+            )
+            .on_click(cx.listener(move |view, _, _, cx| {
+                view.selected = row;
+                let mut fields = view.settings.status_fields.clone();
+                if let Some(pos) = fields.iter().position(|f| f == &key_owned) {
+                    fields.remove(pos);
+                } else {
+                    fields.push(key_owned.clone());
+                }
+                view.apply(SettingsUpdate::SetStatusFields(fields), cx);
+            }));
             status_rows = status_rows.child(control);
         }
 
@@ -696,7 +699,7 @@ impl Render for Preferences {
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::on_key));
         if !high_contrast {
-            surface = surface.shadow(frost_shadow(&tokens));
+            surface = surface.shadow(meniscus_ui::controls::frost_shadows(&tokens));
         }
         let (rim_dark, rim_light) = meniscus_ui::materials::panel_rim_lines(
             tokens.meniscus().frost.rim,

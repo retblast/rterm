@@ -80,8 +80,8 @@ impl NotebookSurface {
             .shadow
             .map(|shadow| {
                 vec![
-                    super::controls::shadow_layer(shadow.key),
-                    super::controls::shadow_layer(shadow.contact),
+                    meniscus_ui::controls::shadow_layer(shadow.key),
+                    meniscus_ui::controls::shadow_layer(shadow.contact),
                 ]
             })
             .unwrap_or_default();
