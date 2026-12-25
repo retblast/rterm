@@ -2,7 +2,7 @@ use std::time::Instant;
 
 use super::{
     Axis, FocusDirection, Workspace,
-    controls::{Icon, frost_fallback, frost_light, frost_shadow, mix},
+    controls::Icon,
     notebook::{GUTTER, HEADER, SHEET_RADIUS, STATUS},
     shortcut_label,
     tree::{
@@ -16,17 +16,16 @@ use crate::{
     pane::Pane,
 };
 use gpui::{prelude::*, *};
+use meniscus_ui::panel::{emerge_progress, lerp, page_opacity, phase, smooth};
 
-// --- Emerge motion, ported from rshell's frost panel -----------------------
+// --- Emerge motion for the in-window popup panel ---------------------------
 //
-// The panel grows out of its control from a 24 px seed and shrinks back on
-// close. The geometry is the same `smooth(phase())` interpolation rshell uses;
-// the opacity rides the same progress. Keep the two in lockstep with rshell.
+// The panel grows out of its control from the Meniscus popover seed and
+// shrinks back on close. Meniscus owns the popover timing, seed, and easing
+// math; the masked card geometry and the in-window backdrop blur are
+// rterm-specific.
 
-const OPEN: std::time::Duration = std::time::Duration::from_millis(370);
-const CLOSE: std::time::Duration = std::time::Duration::from_millis(360);
 const REDUCED: std::time::Duration = std::time::Duration::from_millis(120);
-const SEED: f32 = 24.;
 
 fn cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32, x: f32) -> f32 {
     let cx = 3. * x1;
@@ -47,18 +46,6 @@ fn cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32, x: f32) -> f32 {
     ((ay * t + by) * t + cy) * t
 }
 
-fn smooth(t: f32) -> f32 {
-    t * t * (3. - 2. * t)
-}
-
-fn phase(p: f32, start: f32, end: f32) -> f32 {
-    ((p - start) / (end - start)).clamp(0., 1.)
-}
-
-fn lerp(a: f32, b: f32, t: f32) -> f32 {
-    a + (b - a) * t
-}
-
 /// Open/retract progress of the popup panel. `0` is closed, `1` is settled.
 /// A retract that starts mid-emerge reverses from the current progress.
 #[derive(Default)]
@@ -77,12 +64,13 @@ impl PanelMotion {
         if distance == 0. {
             return self.target;
         }
+        let popover = meniscus_core::theme::Motion::default().popover;
         let base = if reduced {
             REDUCED
         } else if self.target > self.from {
-            OPEN
+            popover.open
         } else {
-            CLOSE
+            popover.close
         };
         let duration = base
             .mul_f32(distance)
@@ -151,7 +139,10 @@ struct Card {
 fn emerging_card(size: Size<Pixels>, seed_x: f32, progress: f32, opens_up: bool) -> Card {
     let wide = f32::from(size.width);
     let tall = f32::from(size.height);
-    let seed = SEED.min(wide.max(tall));
+    let seed = meniscus_core::theme::Motion::default()
+        .popover
+        .seed
+        .min(wide.max(tall));
     let growth = smooth(phase(progress, 0.12, 1.));
     let width = lerp(seed.min(wide), wide, growth);
     let seed_x = if opens_up {
@@ -248,7 +239,6 @@ pub(super) enum Command {
     Confirm(Target),
     Preferences,
     Back,
-    Panel,
     MenuItem(usize),
     OpenTarget(usize),
     Toolbar,
@@ -434,10 +424,10 @@ impl Workspace {
         let fresh = self.popup.is_none()
             || self
                 .panel_motion
-                .closing(Instant::now(), self.motion.reduced);
+                .closing(Instant::now(), self.settings.reduce_motion);
         self.popup = Some(popup);
         if fresh {
-            self.panel_motion.emerge(self.motion.reduced);
+            self.panel_motion.emerge(self.settings.reduce_motion);
         }
         self.settings_error = None;
         self.choice = 0;
@@ -452,9 +442,9 @@ impl Workspace {
         if self.popup.is_some()
             && !self
                 .panel_motion
-                .closing(Instant::now(), self.motion.reduced)
+                .closing(Instant::now(), self.settings.reduce_motion)
         {
-            self.panel_motion.retract(self.motion.reduced);
+            self.panel_motion.retract(self.settings.reduce_motion);
         }
     }
 
@@ -560,7 +550,7 @@ impl Workspace {
         // show request still lands: it reverses the retract into an emerge.
         if self
             .panel_motion
-            .closing(Instant::now(), self.motion.reduced)
+            .closing(Instant::now(), self.settings.reduce_motion)
             && !matches!(command, Command::Show(_))
         {
             return;
@@ -729,13 +719,13 @@ impl Workspace {
                 return;
             }
             Cancel => self.settings_error = None,
-            Panel | MenuItem(_) | Show(_) | SetTitlePrefix(_) | Preferences | Back => (),
+            MenuItem(_) | Show(_) | SetTitlePrefix(_) | Preferences | Back => (),
             OpenTarget(index) => self.open_target(index, window, cx),
         }
         if self.popup.is_none()
             || self
                 .panel_motion
-                .closing(Instant::now(), self.motion.reduced)
+                .closing(Instant::now(), self.settings.reduce_motion)
         {
             self.focus_grid(window, cx);
         }
@@ -962,7 +952,7 @@ impl Workspace {
         // While the panel is on its way out it stops taking input.
         if self
             .panel_motion
-            .closing(Instant::now(), self.motion.reduced)
+            .closing(Instant::now(), self.settings.reduce_motion)
         {
             return;
         }
@@ -1151,8 +1141,11 @@ impl Workspace {
         opens_up: bool,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
+        let progress = emerge_progress(progress, self.settings.reduce_motion);
         let frosted = !self.high_contrast && !self.reduce_transparency;
-        let emerging = progress < 1.0 && !self.motion.reduced;
+        let emerging = progress < 1.0;
+        let tokens = self.panel_tokens(cx);
+        let (frost_bg, _, _) = meniscus_ui::materials::frost_palette(&tokens);
         let mut panel = base.overflow_hidden();
         if emerging {
             let panes = self.visible_panes();
@@ -1161,7 +1154,6 @@ impl Workspace {
             } else {
                 self.tree_layout.clone()
             };
-            let high_contrast = self.high_contrast;
             panel = panel.child(
                 canvas(
                     |_, _, _| (),
@@ -1186,14 +1178,7 @@ impl Workspace {
                             points.iter().map(|p| *p + bounds.origin).collect();
                         path.add_polygon(&points, true);
                         if let Ok(path) = path.build() {
-                            window.paint_path(
-                                path,
-                                if frosted {
-                                    crate::ui::controls::frost_base()
-                                } else {
-                                    frost_fallback(high_contrast)
-                                },
-                            );
+                            window.paint_path(path, frost_bg);
                         }
                     },
                 )
@@ -1201,61 +1186,48 @@ impl Workspace {
                 .inset_0(),
             );
         } else {
-            panel = panel
-                .shadow(frost_shadow(self.high_contrast))
-                .bg(if frosted {
-                    transparent_black().into()
-                } else {
-                    frost_fallback(self.high_contrast)
-                });
+            panel = panel.shadow(meniscus_ui::controls::frost_shadows(&tokens));
             if frosted {
-                // The blurred backdrop sits under the tint layers of the mock:
-                // base, accent wash, gradient, then the accent wash again.
+                // The blurred copy of the app's own pixels must sit under
+                // the frost tint. A parent background paints before its
+                // children, so the tint is a later sibling of the blur.
                 let panes = self.visible_panes();
                 let layout = if self.zoom.is_zoomed() {
                     TreeLayout::default()
                 } else {
                     self.tree_layout.clone()
                 };
-                panel = panel.child(
-                    canvas(
-                        |_, _, _| (),
-                        move |bounds, _, window, cx| {
-                            backdrop_blur(window, cx, bounds, PANEL_RADIUS, &panes, &layout)
-                        },
-                    )
-                    .absolute()
-                    .inset_0(),
-                );
-                let tokens = self.meniscus_tokens(cx);
-                let (frost_bg, _, _) = meniscus_ui::materials::frost_palette(&tokens);
-                let (rim_light, rim_dark) = meniscus_ui::materials::panel_rim_lines(
-                    tokens.meniscus().frost.rim,
-                    tokens.fallbacks.edge,
-                    &tokens,
-                );
                 panel = panel
+                    .child(
+                        canvas(
+                            |_, _, _| (),
+                            move |bounds, _, window, cx| {
+                                backdrop_blur(window, cx, bounds, PANEL_RADIUS, &panes, &layout)
+                            },
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
                     .child(
                         div()
                             .absolute()
                             .inset_0()
                             .rounded(px(PANEL_RADIUS))
                             .bg(frost_bg),
-                    )
-                    .child(meniscus_ui::materials::surface_rim(
-                        PANEL_RADIUS,
-                        rim_light,
-                        rim_dark.unwrap_or_else(|| transparent_black().into()),
-                    ));
-                panel = panel.child(
-                    canvas(
-                        |_, _, _| (),
-                        move |bounds, _, window, _| frost_light(window, bounds, PANEL_RADIUS),
-                    )
-                    .absolute()
-                    .inset_0(),
-                );
+                    );
+            } else {
+                panel = panel.bg(frost_bg);
             }
+            let (rim_dark, rim_light) = meniscus_ui::materials::panel_rim_lines(
+                tokens.meniscus().frost.rim,
+                tokens.fallbacks.edge,
+                &tokens,
+            );
+            panel = panel.child(meniscus_ui::materials::surface_rim(
+                PANEL_RADIUS,
+                rim_light.unwrap_or_else(|| transparent_black().into()),
+                rim_dark,
+            ));
         }
         panel
     }
@@ -1267,18 +1239,17 @@ impl Workspace {
         window: &Window,
         cx: &Context<Self>,
     ) -> Div {
-        let accent = cx.global::<super::Theme>().accent;
         let size = window.viewport_size();
         let width = (size.width - px(2. * GUTTER)).min(px(280.));
         // The emerge: while the card is growing it is one solid frost shape,
         // and the content fades in. Once settled the card becomes the usual
         // frosted stack.
-        let emerging = progress < 1.0 && !self.motion.reduced;
-        let content_opacity = if self.motion.reduced {
-            progress
-        } else {
-            smooth(phase(progress, 0.3, 1.0))
-        };
+        let popover = meniscus_core::theme::Motion::default().popover;
+        let content_opacity = page_opacity(
+            emerge_progress(progress, self.settings.reduce_motion),
+            popover.page_fade_end,
+            self.settings.reduce_motion,
+        );
         let base = div()
             .id("panel")
             .key_context("RtermPopup")
@@ -1306,11 +1277,7 @@ impl Workspace {
                 Popup::Confirm(_) => "A program is running",
                 Popup::Menu => "Menu",
             });
-        let base = self.pressure_face(base, Command::Panel, cx);
         let mut panel = self.panel_surface(base, progress, false, cx);
-        if !emerging && let Some(shade) = self.panel_shade(Command::Panel) {
-            panel = panel.child(shade);
-        }
         let mut content = div().opacity(content_opacity);
         if Self::parent_of(popup).is_some() {
             let title = match popup {
@@ -1327,10 +1294,7 @@ impl Workspace {
                     .items_center()
                     .gap(px(2.))
                     .pb(px(4.))
-                    .child(self.project(
-                        Command::Back,
-                        self.tool(Command::Back, "Back", Icon::Left, cx),
-                    ))
+                    .child(self.tool(Command::Back, "Back", Icon::Left, cx))
                     .child(
                         div()
                             .flex_1()
@@ -1338,10 +1302,7 @@ impl Workspace {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(title),
                     )
-                    .child(self.project(
-                        Command::Cancel,
-                        self.tool(Command::Cancel, "Close", Icon::Close, cx),
-                    )),
+                    .child(self.tool(Command::Cancel, "Close", Icon::Close, cx)),
             );
         }
         if let Some(error) = self
@@ -1365,15 +1326,20 @@ impl Workspace {
                 Popup::Prefix(_) => "Title prefix",
                 _ => "",
             };
+            let tokens = self.panel_tokens(cx);
             content = content.child(
-                super::controls::field(accent, self.high_contrast)
+                meniscus_ui::controls::field("search-field".into(), true, &tokens)
                     .flex()
                     .h(px(36.))
                     .items_center()
                     .gap(px(8.))
                     .px(px(10.))
-                    .child(Icon::Search.draw(16., 0x344351))
-                    .child(div().min_w_0().truncate().text_ellipsis_start().child(
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    })
+                    .child(Icon::Search.draw(16., super::controls::ICON_INK))
+                    .child(div().min_w(px(0.)).truncate().text_ellipsis_start().child(
                         if self.query.is_empty() {
                             placeholder.to_string()
                         } else {
@@ -1393,18 +1359,6 @@ impl Workspace {
                             .child(error),
                     );
                 }
-                let mode = |active: bool, label: &'static str| {
-                    div()
-                        .px(px(7.))
-                        .h(px(22.))
-                        .flex()
-                        .items_center()
-                        .rounded(px(7.))
-                        .text_size(px(11.))
-                        .bg(rgb(if active { 0x254864 } else { 0xffffff }))
-                        .text_color(rgb(if active { 0xffffff } else { 0x0b1720 }))
-                        .child(label)
-                };
                 content = content.child(
                     div()
                         .flex()
@@ -1412,23 +1366,12 @@ impl Workspace {
                         .gap(px(6.))
                         .px(px(4.))
                         .pt(px(6.))
-                        .child(self.project(
-                            Command::ToggleSearchCase,
-                            self.button(
-                                Command::ToggleSearchCase,
-                                "Match case",
-                                mode(self.search_case, "Aa"),
-                                cx,
-                            ),
-                        ))
-                        .child(self.project(
+                        .child(self.button(Command::ToggleSearchCase, "Match case", "Aa", cx))
+                        .child(self.button(
                             Command::ToggleSearchRegex,
-                            self.button(
-                                Command::ToggleSearchRegex,
-                                "Regular expression",
-                                mode(self.search_regex, ".*"),
-                                cx,
-                            ),
+                            "Regular expression",
+                            ".*",
+                            cx,
                         ))
                         .child(
                             div()
@@ -1474,57 +1417,55 @@ impl Workspace {
             let mut list = meniscus_ui::controls::reveal_focus(
                 div().id("commands").overflow_y_scroll().max_h(list_max),
                 &self.scroll,
-                &self.meniscus_tokens(cx),
+                &self.panel_tokens(cx),
             );
+            let tokens = self.panel_tokens(cx);
             for (index, row) in self.rows(popup, cx).into_iter().enumerate() {
                 let selected = self.choice == index;
                 let state = row.shortcut.clone();
                 let label = row.label.clone();
-                let content = div()
-                    .flex()
+                let mut item =
+                    meniscus_ui::row::Row::new(format!("menu-item-{index}"), label.clone())
+                        .role(Role::MenuItem)
+                        .aria_selected(selected)
+                        .selected(selected)
+                        .focusable(false)
+                        .leading(div().size(px(16.)).child(row.icon.draw(16., 0x374b5c)))
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            view.execute(Command::MenuItem(index), window, cx);
+                        }));
+                if width >= px(255.) {
+                    item = item.trailing_hint(state.clone());
+                }
+                let aria_label = if state.is_empty() {
+                    label
+                } else {
+                    format!("{label} {state}")
+                };
+                item = item.aria_label(aria_label);
+                let button = div()
+                    .id(format!("menu-item-hover-{index}"))
                     .w_full()
-                    .items_center()
-                    .gap(px(11.))
-                    .px(px(10.))
-                    .child(div().size(px(16.)).child(row.icon.draw(16., 0x374b5c)))
-                    .child(div().flex_1().min_w_0().truncate().child(label.clone()))
-                    .when(width >= px(255.), |d| {
-                        d.child(div().text_size(px(12.)).child(state.clone()))
-                    });
-                let button = self
-                    .button(Command::MenuItem(index), label.clone(), content, cx)
-                    .role(Role::MenuItem)
-                    .w_full()
-                    .h(px(34.))
-                    .tab_stop(false)
-                    .when(!matches!(state.as_str(), "On" | "Off"), |d| {
-                        d.aria_keyshortcuts(state.clone())
-                    })
-                    .when(matches!(state.as_str(), "On" | "Off"), |d| {
-                        d.aria_label(format!("{} {}", row.label, state))
-                    })
-                    .when(selected, |d| {
-                        d.aria_active_descendant()
-                            .bg(rgb(mix(0xffffff, accent, 15)))
-                            .font_weight(FontWeight::SEMIBOLD)
-                    })
                     .on_hover(cx.listener(move |view, hover, _, cx| {
                         if *hover && view.choice != index {
                             view.choice = index;
                             cx.notify();
                         }
-                    }));
+                    }))
+                    .child(item.build(&tokens));
                 list = list.child(
                     div()
                         .when(row.separator, |d| {
                             d.child(div().mx(px(9.)).my(px(4.)).h(px(1.)).bg(rgba(0x1d32461b)))
                         })
-                        .child(self.project(Command::MenuItem(index), button)),
+                        .child(button),
                 );
             }
             content = content.child(list);
         }
         panel = panel.child(content);
+        let tokens = self.panel_tokens(cx);
+        let panel = meniscus_ui::controls::projective_press(panel, &tokens);
         div()
             .absolute()
             .inset_0()
@@ -1535,7 +1476,7 @@ impl Workspace {
                     view.execute(Command::Cancel, window, cx);
                 }),
             ))
-            .child(self.project(Command::Panel, panel))
+            .child(panel)
     }
 }
 

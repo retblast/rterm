@@ -36,11 +36,14 @@ Inspect `Pane::busy` before dropping the last handle. The host should ask
 before it destroys a busy session. Pane creation needs no standalone
 window and no global theme registration.
 
-Use `ui::notebook::NotebookSurface::Editor` for a strip that owns editor
-paper. Use `Terminal` for a strip that owns a charcoal sheet. Pass
-`Strip` to `tabs` with an ordered visible range and distinct selection
-and close controls. Place `sheet()` below the strip. An embedded pane
-does not change the owning variant.
+Meniscus owns notebook tabs. Build terminal or editor tabs with
+`meniscus_ui::theme::tab::TabStyle` and `grouped_tabs` or
+`tab_folder_styled`; do not copy the strip layout into a host. Use
+`ui::notebook::NotebookSurface::Editor` for an editor sheet and
+`Terminal` for a charcoal sheet, and place `sheet()` below the host's
+Meniscus strip. An embedded pane does not change the owning variant.
+`sheet_shadow()` takes the resolved tokens and maps the `TabStyle`
+shadow to GPUI.
 
 ## Ownership and events
 
@@ -88,41 +91,88 @@ history in pages, so the available row count can vary.
 ## Accent source
 
 `theme::install` installs one global provider for the standalone app.
-The watcher subscribes before reading the initial state. It reads
-`rshell/shell.json` and `rshell/tokens.toml` under the XDG config
-directory. It falls back to `$HOME/.config`. It never writes these
-files. Invalid edits keep the last valid result. An explicit manual
-colour takes precedence over the theme and the built-in blue.
-The VT palette is independent of the provider.
+`src/theme/appearance.rs` is a thin adapter over
+`meniscus_client::AppearanceClient`, which subscribes to
+`org.meniscus.Appearance1` and accepts validated JSON snapshots. The
+shared client owns retry, signal ordering and generation filtering. An
+accepted snapshot accent overrides the standalone fallback. A snapshot
+with no opaque accent leaves the fallback in effect.
 
-At rshell revision `d1226fe70902a5f4f4b71776f891cc5fcc1d3fc9`,
-`sync_wallpaper_accent` sets in-process tokens and can update compositor
-borders. No public resolved wallpaper colour producer was found.
-The [shared appearance proposal](interop/appearance.md) specifies a
-read-only session bus service for the final resolved accent. It covers
-startup, update ordering, owner changes and offline operation. It requires
-a separate rshell change. The current client uses files and has no live
-wallpaper subscription.
+The warm fallback remains the `rshell` file watcher. It subscribes before
+reading the initial state. It reads `rshell/shell.json` and
+`rshell/tokens.toml` under the XDG config directory. It falls back to
+`$HOME/.config`. It never writes these files. Invalid edits keep the last
+valid result. An explicit manual colour takes precedence over the theme
+and the built-in blue. A late file change stays warm while a snapshot
+accent is active. Snapshot accessibility flags do not replace rterm's own
+settings; the preferences window owns high contrast, reduced motion and
+reduced transparency. The VT palette is independent of the provider.
+
+The wire contract, provider boundary and known shared-client limits are
+documented in [shared appearance](interop/appearance.md).
 
 ## Shared controls
 
-The local meniscus-gpui checkout at `d7afbb7` has a label-only button.
-The paper field and segmented selector were uncommitted. The checkout
-had no remote to pin. rterm uses the same GPUI Kit version as rshell and
-the same [projective renderer](../vendor/SOURCES.md). The local control
-builders in `src/ui/controls.rs` are shared within rterm.
-The port in `src/ui/controls/meniscus.rs` adapts the ghost button,
-hover fade, moving reflection, pressure transform and focus treatment
-from rshell's pinned controls, materials and Meniscus modules.
-The search field uses the same local control layer. This is a source
-copy. Check it against the pinned revision when updating either side.
+rterm depends on `meniscus-core`, `meniscus-client` and `meniscus-ui` at
+`376630c2b912f0d6257725f784fbc62bc82cc89c` (`meniscus 0.3.0`). Buttons,
+rows, grouped tabs, fields, toggles, segmented controls, frost surfaces,
+shadow mapping, radial light painting, press physics, focus rings, panel
+emerge math and design tokens come from that dependency. Both windows build
+their Meniscus tokens through `theme::meniscus_tokens` and report compositor
+blur capability through `BlurCapability`; Meniscus resolves solid fallbacks
+when blur is unknown or unavailable.
 
-For adoption by both clients, move the generic child projection layer
-in `src/ui/projection.rs`, the pressure sampler and the reflection painter
-into meniscus-gpui. Give its button an arbitrary child slot. Keep the
-native hit target separate from the painted subtree. Export shared
-material, focus, reduced motion and contrast tokens. Have rshell replace
-its private ghost builders and have rterm replace its wrappers in the
-same dependency upgrade. Compare both clients against the offline
-reference before removing the old builders. This repository does not
-change either consumer's external checkout.
+Shared components cover the window buttons (`button::icon_button`,
+`button::button`, `pebble::button` with `selected: Option<bool>`), branch
+and preferences rows (`row::Row`), toggle rows (`toggle::row_highlighted`),
+segmented controls (`controls::segmented` with `with_highlighted_choice`),
+shadow helpers (`controls::shadow_layer`, `controls::frost_shadows`),
+radial light painting (`materials::paint_soft_light`), popup menu rows, the
+popup reveal scroll (`PageScroll`), terminal grouped tabs
+(`tab::grouped_tabs` with `TabStyle`, `GroupedTabStrip`,
+`GroupedTabMetrics`, `GroupedTabReveal`) and `compositor::configure_window`
+with automatic component region hints. Projective controls are never used
+raw; any `materials::projective_control` must be finished with
+`finish_projective_control` or replaced by `projective_control_pressed`.
+`src/ui/controls.rs` keeps only what rterm paints itself: the window
+chrome washes, the pointer edge glow wrapper over `paint_soft_light`, the
+icon set and a thin command button wrapper over `button::icon_button` and
+`pebble::button` with a keyboard focus wrapper for shortcuts such as F6.
+
+The following stay in rterm because they carry terminal-specific behavior
+or use private Meniscus helpers.
+
+- The 18 local SVG icons in `assets/` use Lucide's 1.6 px stroke and feed
+  custom chrome controls and icon drawing. Meniscus `icons::IconName` uses
+  a 2 px stroke and does not cover these custom assets.
+- The terminal sheet in `src/ui/notebook.rs` and its `NotebookSurface`
+  variant fills. Meniscus owns the grouped strip, overflow window, drag
+  reorder, Alt-hover reveal, title marquee, close controls and tab style;
+  rterm maps its pane/group data into `GroupedTabStrip`, keeps the pane
+  layout domain and paints the sheet below the strip.
+- The popup emerge card geometry, opening seed placement, translate and
+  clip behavior, and the in-window backdrop blur that samples the app's
+  own terminal pixels. rterm uses the shared `emerge_progress`, `phase`,
+  `smooth` and `lerp` helpers, but the resolved card mask and blur path
+  are local. Popup panels report their self-rendered blurred backdrop to
+  Meniscus so its frost and controls stay translucent over that copy,
+  while the terminal window itself remains opaque when the compositor
+  cannot blur it.
+- The popup query field key routing and editing model in
+  `Workspace::key` and `popup_key`. It serves search, target input and
+  title-prefix modes with command-specific limits and does not use
+  `meniscus_ui::text_input`.
+- The font resolver in `src/fonts.rs`. It resolves `RTERM_FC_MATCH`, grid
+  font features, ligatures and fallback families for terminal cells and
+  does not use the Meniscus typography role resolver.
+- The preferences keyboard cursor and key-capture model. The notification
+  policy switcher remains a local row because the shared segmented group
+  has no separate keyboard-cursor state. Binding capture keeps its
+  pending, conflict and retry flow.
+- The compositor capability monitor in `src/blur.rs`. It reads Wayland
+  capability events and reports them to Meniscus; the components own the
+  surface hints and opaque fallbacks through `compositor::configure_window`.
+- The independent VT/ANSI palette and the pure-Rust ghostty adapter.
+
+Keep shared control changes in meniscus and limit rterm to
+terminal-specific needs.

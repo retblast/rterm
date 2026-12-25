@@ -149,6 +149,8 @@ mod tests {
                     "user.email=test@example.com",
                     "-c",
                     "user.name=Test",
+                    "-c",
+                    "commit.gpgsign=false",
                     "commit",
                     "--allow-empty",
                     "-q",

@@ -5,7 +5,6 @@ mod memory;
 pub mod notebook;
 mod popup;
 mod prefs;
-mod projection;
 mod status;
 mod tree;
 
@@ -33,9 +32,7 @@ use crate::{
     },
     theme::Theme,
 };
-use controls::{
-    Motion, chrome_base, chrome_wash, context_wash, error_wash, frost_gradient, frost_wash,
-};
+use controls::{chrome_base, chrome_wash, context_wash, error_wash, frost_gradient, frost_wash};
 use notebook::{GUTTER, HEADER, NotebookSurface, STATUS};
 use popup::{Command, Popup};
 use tree::{
@@ -52,7 +49,6 @@ struct Tab {
     last_notice: u64,
     armed: Option<u64>,
     sticky_failure: Option<i32>,
-    tab_press: meniscus_ui::theme::tab::TabPress,
 }
 
 impl Tab {
@@ -125,9 +121,10 @@ pub struct Workspace {
     dragging: Option<SplitId>,
     tree_layout: TreeLayout,
     zoom: PaneZoom,
-    reveal: notebook::Reveal,
+    grouped_reveal: meniscus_ui::theme::tab::GroupedTabReveal,
     popup: Option<Popup>,
     popup_focus: FocusHandle,
+    root_focus: FocusHandle,
     panel_motion: popup::PanelMotion,
     footer_motion: popup::PanelMotion,
     memory_panel: Option<memory::MemoryPanel>,
@@ -142,11 +139,9 @@ pub struct Workspace {
     /// Search modes chosen in the find popup.
     search_case: bool,
     search_regex: bool,
-    motion: Motion,
     high_contrast: bool,
     reduce_transparency: bool,
     error_tint: bool,
-    blurred: bool,
     status: status::Status,
     notifications: notify::Settings,
     settings: Settings,
@@ -332,9 +327,10 @@ fn workspace_with_settings_and_start(
         dragging: None,
         tree_layout: TreeLayout::default(),
         zoom: PaneZoom::default(),
-        reveal: notebook::Reveal::default(),
+        grouped_reveal: meniscus_ui::theme::tab::GroupedTabReveal::default(),
         popup: None,
         popup_focus: cx.focus_handle(),
+        root_focus: cx.focus_handle(),
         panel_motion: popup::PanelMotion::default(),
         footer_motion: popup::PanelMotion::default(),
         memory_panel: None,
@@ -348,11 +344,9 @@ fn workspace_with_settings_and_start(
         query: String::new(),
         search_case: false,
         search_regex: false,
-        motion: Motion::with_reduced(settings.reduce_motion),
         high_contrast: settings.high_contrast,
         reduce_transparency: settings.reduce_transparency,
         error_tint: settings.error_tint,
-        blurred: false,
         status: status::Status::from_fields(&settings.status_fields),
         notifications: notify::Settings::from_preferences(&settings),
         settings,
@@ -770,7 +764,6 @@ impl Workspace {
         self.high_contrast = self.settings.high_contrast;
         self.reduce_transparency = self.settings.reduce_transparency;
         self.error_tint = self.settings.error_tint;
-        self.motion.reduced = self.settings.reduce_motion;
         self.status = status::Status::from_fields(&self.settings.status_fields);
         self.notifications = notify::Settings::from_preferences(&self.settings);
         for tab in &self.tabs {
@@ -1058,7 +1051,6 @@ impl Workspace {
             last_notice: 0,
             armed: None,
             sticky_failure: None,
-            tab_press: meniscus_ui::theme::tab::TabPress::default(),
         });
     }
 
@@ -1069,7 +1061,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.reveal = notebook::Reveal::default();
+        self.grouped_reveal = meniscus_ui::theme::tab::GroupedTabReveal::default();
         let pane = self.create_tab(spec, inherited, window, cx);
         self.groups.push(PaneGroup::new(TabId::next(), pane));
         self.activate_pane(pane);
@@ -1097,7 +1089,7 @@ impl Workspace {
         if self.zoom.pane() == Some(pane) {
             self.zoom.clear();
         }
-        self.reveal = notebook::Reveal::default();
+        self.grouped_reveal = meniscus_ui::theme::tab::GroupedTabReveal::default();
         self.layout_dirty = true;
         if was_active {
             let candidate = self
@@ -1120,6 +1112,7 @@ impl Workspace {
                 self.activate_pane(candidate);
             }
         }
+        restore_focus_after_render(window, &self.root_focus);
         self.focus_grid(window, cx);
         cx.notify();
     }
@@ -1147,7 +1140,7 @@ impl Workspace {
         {
             self.zoom.clear();
         }
-        self.reveal = notebook::Reveal::default();
+        self.grouped_reveal = meniscus_ui::theme::tab::GroupedTabReveal::default();
         self.layout_dirty = true;
         if was_active {
             let candidate = self
@@ -1170,6 +1163,7 @@ impl Workspace {
                 self.activate_pane(candidate);
             }
         }
+        restore_focus_after_render(window, &self.root_focus);
         self.focus_grid(window, cx);
         cx.notify();
     }
@@ -1183,7 +1177,7 @@ impl Workspace {
             self.show_toast("Pane limit reached. Press Ctrl+Shift+T for a new tab", cx);
             return;
         }
-        self.reveal = notebook::Reveal::default();
+        self.grouped_reveal = meniscus_ui::theme::tab::GroupedTabReveal::default();
         self.zoom.clear();
         let first = self.active;
         let spec = self.inherited_spec(cx);
@@ -1217,7 +1211,7 @@ impl Workspace {
             },
         );
         self.zoom.clear();
-        self.reveal = notebook::Reveal::default();
+        self.grouped_reveal = meniscus_ui::theme::tab::GroupedTabReveal::default();
         let active = self.active;
         self.activate_pane(active);
     }
@@ -1277,7 +1271,6 @@ impl Workspace {
                 last_notice: transfer_tab.last_notice,
                 armed: transfer_tab.armed,
                 sticky_failure: transfer_tab.sticky_failure,
-                tab_press: meniscus_ui::theme::tab::TabPress::default(),
             });
         }
         let focused = transfer.group.focused;
@@ -1319,7 +1312,7 @@ impl Workspace {
         {
             self.zoom.clear();
         }
-        self.reveal = notebook::Reveal::default();
+        self.grouped_reveal = meniscus_ui::theme::tab::GroupedTabReveal::default();
         if panes.contains(&self.active) {
             let candidate = self
                 .groups
@@ -1345,6 +1338,7 @@ impl Workspace {
             window.remove_window();
             return;
         }
+        restore_focus_after_render(window, &self.root_focus);
         self.focus_grid(window, cx);
         cx.notify();
     }
@@ -1440,14 +1434,14 @@ impl Workspace {
 
     fn move_group(&mut self, group: TabId, offset: isize) {
         if tree::move_group(&mut self.groups, group, offset) {
-            self.reveal = notebook::Reveal::default();
+            self.grouped_reveal = meniscus_ui::theme::tab::GroupedTabReveal::default();
             self.layout_dirty = true;
         }
     }
 
     fn reorder_group(&mut self, dragged: TabId, target: TabId) {
         if tree::reorder_group(&mut self.groups, dragged, target) {
-            self.reveal = notebook::Reveal::default();
+            self.grouped_reveal = meniscus_ui::theme::tab::GroupedTabReveal::default();
             self.layout_dirty = true;
         }
     }
@@ -1536,6 +1530,11 @@ impl Workspace {
         }
     }
 
+    /// Ends a divider drag wherever the pointer releases.
+    fn release(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
+        self.dragging = None;
+    }
+
     fn divider(&self, branch: tree::BranchLayout, cx: &mut Context<Self>) -> Stateful<Div> {
         let gap = divider_bounds(&branch);
         let columns = branch.axis == Axis::Columns;
@@ -1621,7 +1620,8 @@ impl Workspace {
         {
             window.prevent_default();
             cx.stop_propagation();
-            self.footer_motion.animate_to(0., self.motion.reduced);
+            self.footer_motion
+                .animate_to(0., self.settings.reduce_motion);
             self.focus_grid(window, cx);
             cx.notify();
             return;
@@ -1629,7 +1629,7 @@ impl Workspace {
         let closing = self.popup.is_some()
             && self
                 .panel_motion
-                .closing(Instant::now(), self.motion.reduced);
+                .closing(Instant::now(), self.settings.reduce_motion);
         if closing {
             // A stale panel is on its way out. It stops taking input at once:
             // finalize it: the panel stops taking input, the stale motion track resets,
@@ -1674,6 +1674,24 @@ impl Workspace {
         window.prevent_default();
         cx.stop_propagation();
     }
+}
+
+/// Restore the workspace root focus after a layout change removes the focused
+/// child. GPUI dispatches modifier changes along the focused path, so an
+/// unreported focus drop would stop Alt-hover reveal updates.
+fn restore_focus_after_render(window: &Window, focus: &FocusHandle) {
+    let focus = focus.clone();
+    window.on_next_frame(move |window, _| {
+        let focus = focus.clone();
+        window.on_next_frame(move |window, cx| {
+            if window
+                .focused(cx)
+                .is_some_and(|focused| !focused.is_rendered(window))
+            {
+                window.focus(&focus, cx);
+            }
+        });
+    });
 }
 
 static DEFAULT_BINDINGS: OnceLock<KeyBindings> = OnceLock::new();
@@ -1806,21 +1824,17 @@ impl Render for Workspace {
         }
         let accent = cx.global::<Theme>().accent;
         let blur = cx.global::<Theme>().blur && !self.high_contrast && !self.reduce_transparency;
-        if self.blurred != blur {
-            window.set_background_appearance(if blur {
-                WindowBackgroundAppearance::Blurred
-            } else {
-                WindowBackgroundAppearance::Opaque
-            });
-            self.blurred = blur;
-        }
+        let tokens = self.meniscus_tokens(cx);
+        meniscus_ui::compositor::configure_window(window, &tokens, false);
         self.persist_layout(window, cx);
         self.refresh_tree_layout(window);
         // The panel owns its own frame schedule while it animates: the
         // emerge/retract runs on the popup motion, and the frame that lands
         // on the final value tears the popup down when it is leaving.
         let panel_now = Instant::now();
-        let panel_progress = self.panel_motion.progress(panel_now, self.motion.reduced);
+        let panel_progress = self
+            .panel_motion
+            .progress(panel_now, self.settings.reduce_motion);
         if panel_progress != self.panel_motion.target() {
             window.request_animation_frame();
         } else if panel_progress == 0.0 && self.panel_motion.target() == 0.0 && self.popup.is_some()
@@ -1829,7 +1843,9 @@ impl Render for Workspace {
             self.focus_grid(window, cx);
         }
         let footer_now = Instant::now();
-        let footer_progress = self.footer_motion.progress(footer_now, self.motion.reduced);
+        let footer_progress = self
+            .footer_motion
+            .progress(footer_now, self.settings.reduce_motion);
         if footer_progress != self.footer_motion.target() {
             window.request_animation_frame();
         } else if footer_progress == 0.0 && self.footer_motion.target() == 0.0 {
@@ -1839,11 +1855,11 @@ impl Render for Workspace {
             && self.branch_panel.is_none()
             && self.footer_motion.target() != 0.0
         {
-            self.footer_motion.animate_to(0., self.motion.reduced);
+            self.footer_motion
+                .animate_to(0., self.settings.reduce_motion);
         }
         let width = f32::from(window.viewport_size().width);
         let footer = self.footer(width, cx);
-        self.motion.tick(window);
         // Error chrome follows the focused pane's own result. It derives
         // from failure only and fades over 160 ms, or at once when motion
         // is reduced. High contrast keeps the text cue and no wash.
@@ -1868,7 +1884,7 @@ impl Render for Workspace {
             self.error_since = Some(Instant::now());
         }
         if let Some(started) = self.error_since {
-            let step = if self.motion.reduced {
+            let step = if self.settings.reduce_motion {
                 1.
             } else {
                 (started.elapsed().as_secs_f32() / 0.16).min(1.)
@@ -1884,6 +1900,7 @@ impl Render for Workspace {
             .id("workspace")
             .aria_label("rterm")
             .role(Role::Window)
+            .track_focus(&self.root_focus)
             .relative()
             .size_full()
             .flex()
@@ -1928,13 +1945,12 @@ impl Render for Workspace {
             )
             .capture_key_down(cx.listener(Self::key))
             .on_modifiers_changed(cx.listener(|view, _, _, cx| {
-                if view.reveal.hovered.is_some() || view.split_hovered {
+                if view.grouped_reveal.hovered_group().is_some() || view.split_hovered {
                     cx.notify();
                 }
             }))
             .on_mouse_move(cx.listener(|view, event, window, cx| {
                 view.resize_split(event, window, cx);
-                view.motion.drag(event, cx);
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::release))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::release))
@@ -1950,15 +1966,9 @@ impl Render for Workspace {
                     .inset_0(),
                 )
             })
+            .child(NotebookSurface::Terminal.sheet_shadow(window.viewport_size(), &tokens))
             .child(self.strip(window, cx))
-            .child(if self.tabs.is_empty() {
-                self.sheet(window, cx).into_any_element()
-            } else {
-                let tokens = self.meniscus_tokens(cx);
-                let press = self.current_tab().tab_press.clone();
-                meniscus_ui::theme::tab::tab_panel(self.sheet(window, cx), &press, &tokens)
-                    .into_any_element()
-            })
+            .child(self.sheet(window, cx))
             .child(footer)
             .when_some(self.toast, |root, message| {
                 root.child(

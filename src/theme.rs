@@ -12,6 +12,36 @@ use std::{
 };
 
 const BLUE: u32 = 0x3584e4;
+
+/// Build the Meniscus token set for the current preferences. Shared by the
+/// terminal window and the preferences window.
+pub(crate) fn meniscus_tokens(
+    accent: u32,
+    reduce_motion: bool,
+    high_contrast: bool,
+    reduce_transparency: bool,
+    compositor_blur: bool,
+) -> meniscus_core::theme::Tokens {
+    let color = meniscus_core::theme::Color::from_rgb(
+        ((accent >> 16) & 0xff) as u8,
+        ((accent >> 8) & 0xff) as u8,
+        (accent & 0xff) as u8,
+    );
+    let prefs = meniscus_core::theme::Preferences {
+        accent: Some(color),
+        reduced_motion: reduce_motion,
+        high_contrast,
+        reduced_transparency: reduce_transparency,
+        compositor_blur: if compositor_blur {
+            meniscus_core::theme::BlurCapability::Supported
+        } else {
+            meniscus_core::theme::BlurCapability::Unsupported
+        },
+        ..Default::default()
+    };
+    meniscus_core::theme::Tokens::new(meniscus_core::theme::Meniscus::default(), prefs)
+}
+
 pub struct Theme {
     pub accent: u32,
     pub blur: bool,
@@ -144,9 +174,10 @@ pub fn install(cx: &mut App) {
         }
     })
     .detach();
-    // The bus consumer owns accent precedence: a valid Appearance1 snapshot
-    // wins while its owner is live, and the file watcher below stays live
-    // as the warm fallback whenever no valid snapshot is active.
+    // The shared appearance client owns accent precedence: an accepted
+    // org.meniscus.Appearance1 snapshot accent wins, and the file watcher
+    // below stays warm as the standalone fallback while no snapshot accent
+    // applies.
     let (fallback_tx, fallback_rx) = async_channel::bounded(1);
     let (tx, rx) = async_channel::bounded(1);
     appearance::start(fallback_rx, tx);

@@ -16,10 +16,7 @@ use crate::{
         SettingsHandle, SettingsUpdate, validate_keystroke,
     },
     theme, ui,
-    ui::controls::{
-        Icon, chrome_wash, frost_base, frost_fallback, frost_gradient, frost_light, frost_shadow,
-        frost_wash,
-    },
+    ui::controls::Icon,
 };
 
 thread_local! {
@@ -405,7 +402,6 @@ impl Preferences {
 
 const INK: u32 = 0x22303b;
 const SOFT: u32 = 0x55636f;
-const WASH: u32 = 0xffffff59;
 
 fn section(title: &str) -> Div {
     div()
@@ -415,26 +411,6 @@ fn section(title: &str) -> Div {
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(SOFT))
         .child(title.to_uppercase())
-}
-
-fn toggle(active: bool, accent: u32) -> Div {
-    div()
-        .w(px(34.))
-        .h(px(19.))
-        .rounded_full()
-        .flex()
-        .items_center()
-        .bg(if active { rgb(accent) } else { rgb(0xb9c4cd) })
-        .child(
-            div()
-                .size(px(15.))
-                .rounded_full()
-                .bg(rgb(0xffffff))
-                .ml(if active { px(17.) } else { px(2.) })
-                .shadow(vec![
-                    BoxShadow::new(px(0.), px(1.), rgba(0x0000002e).into()).blur_radius(px(2.)),
-                ]),
-        )
 }
 
 fn swatch(background: u32, foreground: u32) -> Div {
@@ -457,33 +433,31 @@ impl Render for Preferences {
         let accent = cx.global::<theme::Theme>().accent;
         let theme_blur = cx.global::<theme::Theme>().blur;
         let high_contrast = self.settings.high_contrast;
-        let frosted = !high_contrast && !self.settings.reduce_transparency;
-        let blur = theme_blur && frosted;
-        window.set_background_appearance(if blur {
-            WindowBackgroundAppearance::Blurred
-        } else {
-            WindowBackgroundAppearance::Opaque
-        });
+        let tokens = crate::theme::meniscus_tokens(
+            accent,
+            self.settings.reduce_motion,
+            high_contrast,
+            self.settings.reduce_transparency,
+            theme_blur,
+        );
+        meniscus_ui::compositor::configure_window(window, &tokens, false);
 
         // ---- Header ---------------------------------------------------------
+        // Block the header drag on the close button before the pebble handles
+        // the click.
         let close = div()
-            .id("close-preferences")
-            .role(Role::Button)
-            .aria_label("Close preferences")
-            .size(px(28.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(8.))
-            .hover(|d| d.bg(rgba(WASH)))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|_, _, _, cx| cx.stop_propagation()),
-            )
-            .on_click(cx.listener(|_, _, window, _| {
-                window.remove_window();
-            }))
-            .child(Icon::Close.draw(15., INK));
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(meniscus_ui::button::icon_button(
+                "close-preferences",
+                "Close preferences",
+                Icon::Close.draw(15., INK),
+                None,
+                true,
+                &tokens,
+                cx.listener(|_, _, window, _| {
+                    window.remove_window();
+                }),
+            ));
         let header = div()
             .flex()
             .flex_none()
@@ -503,31 +477,20 @@ impl Render for Preferences {
             .child(close);
 
         // ---- Text size ------------------------------------------------------
-        let selected_bg = rgba((accent << 8) | 0x59);
         let selected = self.selected;
         let zoom = |label: &'static str, id: &'static str, delta: i32, index: usize| {
-            div()
-                .id(id)
-                .role(Role::Button)
-                .aria_label(label)
-                .px(px(12.))
-                .h(px(30.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(8.))
-                .text_size(px(12.))
-                .bg(if selected == index {
-                    selected_bg
-                } else {
-                    rgba(0xffffff99)
-                })
-                .hover(|d| d.bg(rgb(0xffffff)))
-                .on_click(cx.listener(move |view, _, _, cx| {
+            meniscus_ui::button::button(
+                id,
+                label,
+                label,
+                None,
+                true,
+                &tokens,
+                cx.listener(move |view, _, _, cx| {
                     view.selected = index;
                     view.zoom(delta, cx);
-                }))
-                .child(label)
+                }),
+            )
         };
         let text_row = div()
             .flex()
@@ -552,28 +515,20 @@ impl Render for Preferences {
         for (offset, (choice, name, colors)) in palettes.into_iter().enumerate() {
             let index = 3 + offset;
             let active = self.settings.palette == choice;
-            palette_rows = palette_rows.child(
-                div()
-                    .id(("palette", choice as usize))
-                    .role(Role::Button)
-                    .aria_selected(active || selected == index)
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .w_full()
-                    .px(px(10.))
-                    .py(px(7.))
-                    .rounded(px(8.))
-                    .when(selected == index, |d| d.bg(selected_bg))
-                    .hover(|d| d.bg(rgba(WASH)))
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.selected = index;
-                        view.apply(SettingsUpdate::SetPalette(choice), cx);
-                    }))
-                    .child(swatch(colors.background, colors.foreground))
-                    .child(div().flex_1().child(name))
-                    .when(active, |d| d.child(Icon::Check.draw(16., accent))),
-            );
+            let mut item = meniscus_ui::row::Row::new(format!("palette-{}", choice as usize), name)
+                .role(Role::Button)
+                .aria_selected(active)
+                .selected(selected == index)
+                .focusable(false)
+                .leading(swatch(colors.background, colors.foreground))
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.selected = index;
+                    view.apply(SettingsUpdate::SetPalette(choice), cx);
+                }));
+            if active {
+                item = item.trailing_label("Current");
+            }
+            palette_rows = palette_rows.child(item.build(&tokens));
         }
 
         // ---- Toggles ----------------------------------------------------------
@@ -582,25 +537,11 @@ impl Render for Preferences {
                           index: usize,
                           update: fn(bool) -> SettingsUpdate| {
             let id = format!("toggle-{label}");
-            div()
-                .id(ElementId::Name(id.into()))
-                .role(Role::Button)
-                .aria_selected(active || selected == index)
-                .flex()
-                .w_full()
-                .items_center()
-                .justify_between()
-                .px(px(10.))
-                .py(px(7.))
-                .rounded(px(8.))
-                .when(selected == index, |d| d.bg(selected_bg))
-                .hover(|d| d.bg(rgba(WASH)))
+            meniscus_ui::toggle::row_highlighted(id, label, active, selected == index, &tokens)
                 .on_click(cx.listener(move |view, _, _, cx| {
                     view.selected = index;
                     view.apply(update(!active), cx);
                 }))
-                .child(div().child(label))
-                .child(toggle(active, accent))
         };
 
         // ---- Notifications ---------------------------------------------------
@@ -609,38 +550,22 @@ impl Render for Preferences {
             (NotifyPolicy::Unfocused, "When unfocused"),
             (NotifyPolicy::Always, "Always"),
         ];
-        let mut notify_row = div()
-            .flex()
-            .gap(px(2.))
-            .p(px(2.))
-            .rounded(px(10.))
-            .bg(rgba(0x1d324614));
+        let mut notify_row = meniscus_ui::controls::segmented("notify-policy", &tokens);
         for (offset, (policy, label)) in policies.into_iter().enumerate() {
             let index = 9 + offset;
             let active = self.settings.notify_policy == policy;
-            notify_row = notify_row.child(
-                div()
-                    .id(("notify", policy as usize))
-                    .role(Role::Button)
-                    .aria_selected(active || selected == index)
-                    .px(px(12.))
-                    .h(px(28.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(8.))
-                    .text_size(px(12.))
-                    .when(active, |d| {
-                        d.bg(rgb(0xffffff)).font_weight(FontWeight::SEMIBOLD)
-                    })
-                    .when(selected == index && !active, |d| d.bg(selected_bg))
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.selected = index;
-                        view.apply(SettingsUpdate::SetNotifyPolicy(policy), cx);
-                    }))
-                    .child(label),
+            notify_row = notify_row.with_highlighted_choice(
+                format!("notify-{}", policy as usize),
+                label,
+                active,
+                selected == index,
+                cx.listener(move |view, _, _, cx| {
+                    view.selected = index;
+                    view.apply(SettingsUpdate::SetNotifyPolicy(policy), cx);
+                }),
             );
         }
+        let notify_row = notify_row.finish();
 
         // ---- Status bar fields -----------------------------------------------
         let mut status_rows = div().flex().flex_col().gap(px(1.));
@@ -649,32 +574,24 @@ impl Render for Preferences {
             let row = 12 + index;
             let active = self.settings.status_fields.iter().any(|f| f == key);
             let key_owned = (*key).to_owned();
-            status_rows = status_rows.child(
-                div()
-                    .id(("field", index))
-                    .role(Role::Button)
-                    .aria_selected(active || selected == row)
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .px(px(10.))
-                    .py(px(6.))
-                    .rounded(px(8.))
-                    .when(selected == row, |d| d.bg(selected_bg))
-                    .hover(|d| d.bg(rgba(WASH)))
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.selected = row;
-                        let mut fields = view.settings.status_fields.clone();
-                        if let Some(pos) = fields.iter().position(|f| f == &key_owned) {
-                            fields.remove(pos);
-                        } else {
-                            fields.push(key_owned.clone());
-                        }
-                        view.apply(SettingsUpdate::SetStatusFields(fields), cx);
-                    }))
-                    .child(div().child(label))
-                    .child(toggle(active, accent)),
-            );
+            let control = meniscus_ui::toggle::row_highlighted(
+                format!("field-{index}"),
+                label,
+                active,
+                selected == row,
+                &tokens,
+            )
+            .on_click(cx.listener(move |view, _, _, cx| {
+                view.selected = row;
+                let mut fields = view.settings.status_fields.clone();
+                if let Some(pos) = fields.iter().position(|f| f == &key_owned) {
+                    fields.remove(pos);
+                } else {
+                    fields.push(key_owned.clone());
+                }
+                view.apply(SettingsUpdate::SetStatusFields(fields), cx);
+            }));
+            status_rows = status_rows.child(control);
         }
 
         // ---- Scrollback ----------------------------------------------------
@@ -683,26 +600,19 @@ impl Render for Preferences {
             let index = 18 + offset;
             let active = self.settings.history.max_lines == lines
                 && self.settings.history.max_bytes == bytes;
-            history_rows = history_rows.child(
-                div()
-                    .id(("history", offset))
-                    .role(Role::Button)
-                    .aria_selected(active || selected == index)
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .px(px(10.))
-                    .py(px(7.))
-                    .rounded(px(8.))
-                    .when(selected == index, |d| d.bg(selected_bg))
-                    .hover(|d| d.bg(rgba(WASH)))
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.selected = index;
-                        view.set_history(index, cx);
-                    }))
-                    .child(div().child(label))
-                    .when(active, |d| d.child(Icon::Check.draw(16., accent))),
-            );
+            let mut item = meniscus_ui::row::Row::new(format!("history-{offset}"), label)
+                .role(Role::Button)
+                .aria_selected(active)
+                .selected(selected == index)
+                .focusable(false)
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.selected = index;
+                    view.set_history(index, cx);
+                }));
+            if active {
+                item = item.trailing_label("Current");
+            }
+            history_rows = history_rows.child(item.build(&tokens));
         }
         let history_section = div()
             .flex()
@@ -727,47 +637,28 @@ impl Render for Preferences {
             let capturing_this = self.capturing == Some(*action);
             let action = *action;
             let current = shortcut_label(self.settings.keybindings.get(action));
-            binding_rows = binding_rows.child(
-                div()
-                    .id(("binding", index))
-                    .role(Role::Button)
-                    .aria_label(format!("{label}: {current}"))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(10.))
-                    .px(px(10.))
-                    .py(px(7.))
-                    .rounded(px(8.))
-                    .when(capturing_this, |d| {
-                        d.bg(rgb(0xffffff)).shadow(vec![
-                            BoxShadow::new(px(0.), px(0.), rgba(0x00000018).into())
-                                .blur_radius(px(4.)),
-                        ])
-                    })
-                    .when(selected == row && !capturing_this, |d| d.bg(selected_bg))
-                    .hover(|d| d.bg(rgba(WASH)))
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.selected = row;
-                        view.capturing = Some(action);
-                        view.capture_error = None;
-                        cx.notify();
-                    }))
-                    .child(div().flex_1().text_size(px(13.)).child(*label))
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .px(px(6.))
-                            .py(px(2.))
-                            .rounded(px(6.))
-                            .bg(rgba(0x1d32461a))
-                            .child(if capturing_this {
-                                "Press keys…".to_owned()
-                            } else {
-                                current
-                            }),
-                    ),
-            );
+            let shortcut = if capturing_this {
+                "Press keys…".to_owned()
+            } else {
+                current.clone()
+            };
+            let mut item = meniscus_ui::row::Row::new(format!("binding-{index}"), *label)
+                .role(Role::Button)
+                .aria_label(format!("{label}: {shortcut}"))
+                .focusable(false)
+                .trailing_hint(shortcut)
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.selected = row;
+                    view.capturing = Some(action);
+                    view.capture_error = None;
+                    cx.notify();
+                }));
+            item = if capturing_this {
+                item.state(meniscus_ui::theme::ControlState::Focused)
+            } else {
+                item.selected(selected == row)
+            };
+            binding_rows = binding_rows.child(item.build(&tokens));
         }
 
         let error = self
@@ -785,50 +676,39 @@ impl Render for Preferences {
                     .child(message)
             });
 
+        let (frost_bg, _, _) = meniscus_ui::materials::frost_palette(&tokens);
+        // Meniscus materials fall back to solid tints when blur is unavailable
+        // or an accessibility preference disables it.
+        let surface_bg: Background = if !tokens.uses_solid_fallbacks() {
+            frost_bg.into()
+        } else if high_contrast {
+            rgb(0xffffff).into()
+        } else {
+            meniscus_ui::materials::to_rgba(tokens.fallbacks.frost).into()
+        };
         let mut surface = div()
             .id("preferences")
             .relative()
             .size_full()
             .flex()
             .flex_col()
-            .shadow(frost_shadow(high_contrast))
-            .bg(if frosted {
-                transparent_black().into()
-            } else {
-                frost_fallback(high_contrast)
-            })
+            .bg(surface_bg)
             .text_color(rgb(INK))
             .font_family(crate::fonts::configured().ui.clone())
             .text_size(px(13.))
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::on_key));
-        if frosted {
-            for layer in [
-                frost_base(),
-                chrome_wash(accent),
-                frost_gradient(),
-                frost_wash(accent),
-            ] {
-                surface = surface.child(div().absolute().inset_0().bg(layer));
-            }
-            surface = surface.child(
-                canvas(
-                    |_, _, _| (),
-                    move |bounds, _, window, _| frost_light(window, bounds, 16.),
-                )
-                .absolute()
-                .inset_0(),
-            );
-        }
-        let scroll_tokens = meniscus_core::theme::Tokens::new(
-            meniscus_core::theme::Meniscus::default(),
-            meniscus_core::theme::Preferences {
-                reduced_motion: self.settings.reduce_motion,
-                high_contrast,
-                reduced_transparency: self.settings.reduce_transparency,
-                ..Default::default()
-            },
+        surface = surface.shadow(meniscus_ui::controls::frost_shadows(&tokens));
+        let (rim_dark, rim_light) = meniscus_ui::materials::panel_rim_lines(
+            tokens.meniscus().frost.rim,
+            tokens.fallbacks.edge,
+            &tokens,
         );
+        surface = surface.child(meniscus_ui::materials::surface_rim(
+            0.,
+            rim_light.unwrap_or_else(|| transparent_black().into()),
+            rim_dark,
+        ));
         surface
             .child(header)
             .when_some(error, |d, banner| d.child(banner))
@@ -840,7 +720,7 @@ impl Render for Preferences {
                         .min_h_0()
                         .overflow_y_scroll(),
                     &self.scroll,
-                    &scroll_tokens,
+                    &tokens,
                 )
                 .px(px(12.))
                 .pb(px(16.))
@@ -876,20 +756,15 @@ impl Render for Preferences {
                 .child(section("Keyboard shortcuts"))
                 .child(
                     div().px(px(4.)).pb(px(4.)).child(
-                        div()
-                            .id("reset-shortcuts")
+                        meniscus_ui::row::Row::new("reset-shortcuts", "Reset all shortcuts")
                             .role(Role::Button)
-                            .text_size(px(11.))
-                            .text_color(rgb(SOFT))
-                            .px(px(4.))
-                            .rounded(px(4.))
-                            .when(selected == 38, |d| d.bg(selected_bg))
-                            .hover(|d| d.text_color(rgb(INK)))
+                            .selected(selected == 38)
+                            .focusable(false)
                             .on_click(cx.listener(|view, _, _, cx| {
-                                view.selected = 34;
+                                view.selected = 38;
                                 view.reset_shortcuts(cx);
                             }))
-                            .child("Reset all shortcuts"),
+                            .build(&tokens),
                     ),
                 )
                 .child(binding_rows)

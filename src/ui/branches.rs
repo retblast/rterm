@@ -35,9 +35,11 @@ impl Workspace {
             && panel.pane == self.active
         {
             if self.footer_motion.target() > 0. {
-                self.footer_motion.animate_to(0., self.motion.reduced);
+                self.footer_motion
+                    .animate_to(0., self.settings.reduce_motion);
             } else {
-                self.footer_motion.animate_to(1., self.motion.reduced);
+                self.footer_motion
+                    .animate_to(1., self.settings.reduce_motion);
             }
             cx.notify();
             return;
@@ -58,7 +60,8 @@ impl Workspace {
             message: Some("Reading branches…".into()),
             busy: false,
         });
-        self.footer_motion.animate_to(1., self.motion.reduced);
+        self.footer_motion
+            .animate_to(1., self.settings.reduce_motion);
         cx.notify();
         let task = cx
             .background_executor()
@@ -102,13 +105,14 @@ impl Workspace {
         if panel.pane != self.active {
             return None;
         }
-        let content_opacity = if self.motion.reduced {
+        let content_opacity = if self.settings.reduce_motion {
             progress
         } else if progress >= 0.92 {
             1.
         } else {
             0.
         };
+        let tokens = self.panel_tokens(cx);
         let mut rows = meniscus_ui::controls::reveal_focus(
             div()
                 .id("branch-rows")
@@ -118,26 +122,16 @@ impl Workspace {
                 .max_h(px(172.))
                 .overflow_y_scroll(),
             &self.branch_scroll,
-            &self.meniscus_tokens(cx),
+            &tokens,
         );
         for (index, name) in panel.branches.iter().enumerate() {
             let row_name = name.clone();
+            let switch_label = format!("Switch to {row_name}");
             let worker_name = name.clone();
             let click_name = name.clone();
             let pane_id = panel.pane;
-            let row = div()
-                .id(("branch", index))
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(6.))
-                .px(px(8.))
-                .py(px(6.))
-                .rounded(px(8.))
-                .role(Role::Button)
-                .focusable()
-                .tab_stop(true)
-                .aria_label(format!("Switch to {row_name}"))
+            let row = meniscus_ui::row::Row::new(format!("branch-{index}"), row_name)
+                .aria_label(switch_label)
                 .on_click(cx.listener(move |view, _, _, cx| {
                     let Some(panel) = view.branch_panel.as_ref() else {
                         return;
@@ -188,7 +182,7 @@ impl Workspace {
                     })
                     .detach();
                 }))
-                .child(div().flex_1().truncate().child(row_name.clone()));
+                .build(&tokens);
             rows = rows.child(row);
         }
         let message = panel.message.clone();
