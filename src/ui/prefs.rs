@@ -698,9 +698,7 @@ impl Render for Preferences {
             .text_size(px(13.))
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::on_key));
-        if !high_contrast {
-            surface = surface.shadow(meniscus_ui::controls::frost_shadows(&tokens));
-        }
+        surface = surface.shadow(meniscus_ui::controls::frost_shadows(&tokens));
         let (rim_dark, rim_light) = meniscus_ui::materials::panel_rim_lines(
             tokens.meniscus().frost.rim,
             tokens.fallbacks.edge,

@@ -114,26 +114,30 @@ documented in [shared appearance](interop/appearance.md).
 ## Shared controls
 
 rterm depends on `meniscus-core`, `meniscus-client` and `meniscus-ui` at
-`c7239a664d6bca5895fd0e26b33e47e5c2367a0b` (`meniscus 0.2.0`). Buttons,
-rows, grouped tabs, fields, toggles, frost surfaces, press physics, focus
-rings, panel emerge math and design tokens come from that dependency.
-Both windows build their Meniscus tokens through `theme::meniscus_tokens`
-and report compositor blur capability through `BlurCapability`; Meniscus
-resolves solid fallbacks when blur is unknown or unavailable.
+`376630c2b912f0d6257725f784fbc62bc82cc89c` (`meniscus 0.3.0`). Buttons,
+rows, grouped tabs, fields, toggles, segmented controls, frost surfaces,
+shadow mapping, radial light painting, press physics, focus rings, panel
+emerge math and design tokens come from that dependency. Both windows build
+their Meniscus tokens through `theme::meniscus_tokens` and report compositor
+blur capability through `BlurCapability`; Meniscus resolves solid fallbacks
+when blur is unknown or unavailable.
 
 Shared components cover the window buttons (`button::icon_button`,
 `button::button`, `pebble::button` with `selected: Option<bool>`), branch
-and preferences rows (`row::Row`), toggle rows (`toggle::row`), popup
-menu rows, the popup reveal scroll (`PageScroll`), terminal grouped tabs
+and preferences rows (`row::Row`), toggle rows (`toggle::row_highlighted`),
+segmented controls (`controls::segmented` with `with_highlighted_choice`),
+shadow helpers (`controls::shadow_layer`, `controls::frost_shadows`),
+radial light painting (`materials::paint_soft_light`), popup menu rows, the
+popup reveal scroll (`PageScroll`), terminal grouped tabs
 (`tab::grouped_tabs` with `TabStyle`, `GroupedTabStrip`,
 `GroupedTabMetrics`, `GroupedTabReveal`) and `compositor::configure_window`
 with automatic component region hints. Projective controls are never used
 raw; any `materials::projective_control` must be finished with
 `finish_projective_control` or replaced by `projective_control_pressed`.
 `src/ui/controls.rs` keeps only what rterm paints itself: the window
-chrome washes, the pointer edge glow, the icon set, the shadow token
-mapping and a thin command button wrapper over `pebble::button` with a
-keyboard focus wrapper for shortcuts such as F6.
+chrome washes, the pointer edge glow wrapper over `paint_soft_light`, the
+icon set and a thin command button wrapper over `button::icon_button` and
+`pebble::button` with a keyboard focus wrapper for shortcuts such as F6.
 
 The following stay in rterm because they carry terminal-specific behavior
 or use private Meniscus helpers.

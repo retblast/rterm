@@ -1186,9 +1186,7 @@ impl Workspace {
                 .inset_0(),
             );
         } else {
-            if !tokens.preferences().high_contrast {
-                panel = panel.shadow(meniscus_ui::controls::frost_shadows(&tokens));
-            }
+            panel = panel.shadow(meniscus_ui::controls::frost_shadows(&tokens));
             if frosted {
                 // The blurred copy of the app's own pixels must sit under
                 // the frost tint. A parent background paints before its
