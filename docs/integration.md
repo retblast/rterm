@@ -114,7 +114,7 @@ documented in [shared appearance](interop/appearance.md).
 ## Shared controls
 
 rterm depends on `meniscus-core`, `meniscus-client` and `meniscus-ui` at
-`376630c2b912f0d6257725f784fbc62bc82cc89c` (`meniscus 0.3.0`). Buttons,
+`65ce23cd75d9fb21908dc9b75fa2a0bc8d797b89` (`meniscus 0.3.0`). Buttons,
 rows, grouped tabs, fields, toggles, segmented controls, frost surfaces,
 shadow mapping, radial light painting, press physics, focus rings, panel
 emerge math and design tokens come from that dependency. Both windows build
