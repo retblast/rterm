@@ -284,7 +284,19 @@ impl Workspace {
         content: impl IntoElement,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let button = self.button_with_focus(command, label, content, None, cx);
+        self.button_with_focus(command, label, content, false, None, cx)
+    }
+
+    /// A single-icon command button rendered as a 1:1 circular Meniscus
+    /// icon button.
+    pub(super) fn icon_button(
+        &self,
+        command: Command,
+        label: impl Into<SharedString>,
+        content: impl IntoElement,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let button = self.button_with_focus(command, label, content, true, None, cx);
         if matches!(command, Command::Show(super::Popup::Menu)) {
             return div()
                 .id("menu-tool")
@@ -302,21 +314,36 @@ impl Workspace {
         command: Command,
         label: impl Into<SharedString>,
         content: impl IntoElement,
+        circle: bool,
         focus: Option<&FocusHandle>,
         cx: &Context<Self>,
     ) -> AnyElement {
         let tokens = self.meniscus_tokens(cx);
         let selected = self.button_toggle(command);
         let label: SharedString = label.into();
-        let button = meniscus_ui::pebble::button(
-            format!("{command:?}"),
-            label.clone(),
-            content,
-            selected,
-            true,
-            &tokens,
-            cx.listener(move |view, _, window, cx| view.execute(command, window, cx)),
-        );
+        let on_click = cx.listener(move |view, _, window, cx| view.execute(command, window, cx));
+        let button = if circle {
+            meniscus_ui::button::icon_button(
+                format!("{command:?}"),
+                label.clone(),
+                content,
+                selected,
+                true,
+                &tokens,
+                on_click,
+            )
+            .into_any_element()
+        } else {
+            meniscus_ui::pebble::button(
+                format!("{command:?}"),
+                label.clone(),
+                content,
+                selected,
+                true,
+                &tokens,
+                on_click,
+            )
+        };
         let Some(focus) = focus else {
             return button;
         };
@@ -350,7 +377,7 @@ impl Workspace {
         icon: Icon,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        self.button(command, label, icon.draw(16., ICON_INK), cx)
+        self.icon_button(command, label, icon.draw(16., ICON_INK), cx)
     }
 
     /// A tool button bound to an explicit focus handle, so a shortcut such as
@@ -363,7 +390,14 @@ impl Workspace {
         focus: &FocusHandle,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        self.button_with_focus(command, label, icon.draw(16., ICON_INK), Some(focus), cx)
+        self.button_with_focus(
+            command,
+            label,
+            icon.draw(16., ICON_INK),
+            true,
+            Some(focus),
+            cx,
+        )
     }
 }
 

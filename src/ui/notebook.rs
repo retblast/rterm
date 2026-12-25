@@ -324,7 +324,7 @@ impl Workspace {
                             cx.notify();
                         }
                     }))
-                    .child(self.button(Command::SplitToggle, label, icon, cx)),
+                    .child(self.icon_button(Command::SplitToggle, label, icon, cx)),
             )
             .child(div().ml(px(5.)).mb(px(5.)).child(self.tool(
                 Command::Show(Popup::Menu),

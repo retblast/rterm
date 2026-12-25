@@ -538,13 +538,12 @@ impl Render for Preferences {
                           index: usize,
                           update: fn(bool) -> SettingsUpdate| {
             let id = format!("toggle-{label}");
-            let control = meniscus_ui::toggle::row(id, label, active, &tokens)
+            meniscus_ui::toggle::row(id, label, active, &tokens)
                 .when(selected == index, |d| d.bg(selected_bg))
                 .on_click(cx.listener(move |view, _, _, cx| {
                     view.selected = index;
                     view.apply(update(!active), cx);
-                }));
-            meniscus_ui::controls::projective_press(control, &tokens)
+                }))
         };
 
         // ---- Notifications ---------------------------------------------------
@@ -553,38 +552,21 @@ impl Render for Preferences {
             (NotifyPolicy::Unfocused, "When unfocused"),
             (NotifyPolicy::Always, "Always"),
         ];
-        let mut notify_row = div()
-            .flex()
-            .gap(px(2.))
-            .p(px(2.))
-            .rounded(px(10.))
-            .bg(rgba(0x1d324614));
+        let mut notify_row = meniscus_ui::controls::segmented("notify-policy", &tokens);
         for (offset, (policy, label)) in policies.into_iter().enumerate() {
             let index = 9 + offset;
             let active = self.settings.notify_policy == policy;
-            notify_row = notify_row.child(
-                div()
-                    .id(("notify", policy as usize))
-                    .role(Role::Button)
-                    .aria_selected(active || selected == index)
-                    .px(px(12.))
-                    .h(px(28.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(8.))
-                    .text_size(px(12.))
-                    .when(active, |d| {
-                        d.bg(rgb(0xffffff)).font_weight(FontWeight::SEMIBOLD)
-                    })
-                    .when(selected == index && !active, |d| d.bg(selected_bg))
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.selected = index;
-                        view.apply(SettingsUpdate::SetNotifyPolicy(policy), cx);
-                    }))
-                    .child(label),
+            notify_row = notify_row.with_choice(
+                format!("notify-{}", policy as usize),
+                label,
+                active,
+                cx.listener(move |view, _, _, cx| {
+                    view.selected = index;
+                    view.apply(SettingsUpdate::SetNotifyPolicy(policy), cx);
+                }),
             );
         }
+        let notify_row = notify_row.finish();
 
         // ---- Status bar fields -----------------------------------------------
         let mut status_rows = div().flex().flex_col().gap(px(1.));
@@ -606,8 +588,7 @@ impl Render for Preferences {
                         }
                         view.apply(SettingsUpdate::SetStatusFields(fields), cx);
                     }));
-            status_rows =
-                status_rows.child(meniscus_ui::controls::projective_press(control, &tokens));
+            status_rows = status_rows.child(control);
         }
 
         // ---- Scrollback ----------------------------------------------------

@@ -68,7 +68,7 @@
           lockFile = ./Cargo.lock;
           outputHashes = {
             "gpui-0.3.0" = "sha256-XtFrLGfNM8Ma+Bf18Id7/4ccDeaQrBk5g3krMs6fYKk=";
-            "meniscus-core-0.2.0" = "sha256-Q1BCxW24DnqnjjekcxHU1iZX0foF/S0dsdg3lwqIbMg=";
+            "meniscus-core-0.3.0" = "sha256-Ili780orknwEDe4dMguQ+1WBWkMSOmgYyJ2ZNw49u5c=";
             "zed-font-kit-0.14.1-zed" = "sha256-KXygi0olNQi5yM8eaJVykNDtbPMDjT+cWPBF8UrtXR4=";
             "wasm_thread-0.3.3" = "sha256-+lRLCIk0S6Y5ORYjDKsYYHia2FtoSoh+rWkQh7mnPBE=";
           };

@@ -16,18 +16,16 @@ use crate::{
     pane::Pane,
 };
 use gpui::{prelude::*, *};
-use meniscus_ui::panel::{emerge_progress, lerp, phase, smooth};
+use meniscus_ui::panel::{emerge_progress, lerp, page_opacity, phase, smooth};
 
 // --- Emerge motion for the in-window popup panel ---------------------------
 //
-// The panel grows out of its control from a 24 px seed and shrinks back on
-// close. Meniscus owns the easing math and progress clamping; the masked
-// card geometry and the in-window backdrop blur are rterm-specific.
+// The panel grows out of its control from the Meniscus popover seed and
+// shrinks back on close. Meniscus owns the popover timing, seed, and easing
+// math; the masked card geometry and the in-window backdrop blur are
+// rterm-specific.
 
-const OPEN: std::time::Duration = std::time::Duration::from_millis(370);
-const CLOSE: std::time::Duration = std::time::Duration::from_millis(360);
 const REDUCED: std::time::Duration = std::time::Duration::from_millis(120);
-const SEED: f32 = 24.;
 
 fn cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32, x: f32) -> f32 {
     let cx = 3. * x1;
@@ -66,12 +64,13 @@ impl PanelMotion {
         if distance == 0. {
             return self.target;
         }
+        let popover = meniscus_core::theme::motion::Motion::default().popover;
         let base = if reduced {
             REDUCED
         } else if self.target > self.from {
-            OPEN
+            popover.open
         } else {
-            CLOSE
+            popover.close
         };
         let duration = base
             .mul_f32(distance)
@@ -140,7 +139,10 @@ struct Card {
 fn emerging_card(size: Size<Pixels>, seed_x: f32, progress: f32, opens_up: bool) -> Card {
     let wide = f32::from(size.width);
     let tall = f32::from(size.height);
-    let seed = SEED.min(wide.max(tall));
+    let seed = meniscus_core::theme::motion::Motion::default()
+        .popover
+        .seed
+        .min(wide.max(tall));
     let growth = smooth(phase(progress, 0.12, 1.));
     let width = lerp(seed.min(wide), wide, growth);
     let seed_x = if opens_up {
@@ -1244,11 +1246,12 @@ impl Workspace {
         // The emerge: while the card is growing it is one solid frost shape,
         // and the content fades in. Once settled the card becomes the usual
         // frosted stack.
-        let content_opacity = if self.settings.reduce_motion {
-            progress
-        } else {
-            smooth(phase(progress, 0.3, 1.0))
-        };
+        let popover = meniscus_core::theme::motion::Motion::default().popover;
+        let content_opacity = page_opacity(
+            emerge_progress(progress, self.settings.reduce_motion),
+            popover.page_fade_end,
+            self.settings.reduce_motion,
+        );
         let base = div()
             .id("panel")
             .key_context("RtermPopup")
