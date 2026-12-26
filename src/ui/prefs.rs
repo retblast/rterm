@@ -436,7 +436,11 @@ impl Render for Preferences {
             self.settings.reduce_motion,
             high_contrast,
             self.settings.reduce_transparency,
-            theme_blur,
+            if theme_blur {
+                meniscus_core::theme::BlurCapability::Supported
+            } else {
+                meniscus_core::theme::BlurCapability::Unsupported
+            },
         );
         meniscus_ui::compositor::configure_window(window, &tokens, true);
         let (_, ink, muted) = materials::frost_palette(&tokens);
@@ -750,9 +754,11 @@ impl Render for Preferences {
                     ),
                 ),
             );
+        // Top-level window: window_shell owns the rounded clip, opaque
+        // fallback and root Glass hint. A frost_panel is a temporary overlay.
         meniscus_ui::compositor::overlay_layer(
             window,
-            meniscus_ui::panel::frost_panel("preferences-surface", 1., content, &tokens),
+            meniscus_ui::panel::window_shell("preferences-surface", content, &tokens),
         )
     }
 }

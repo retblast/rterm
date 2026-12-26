@@ -62,7 +62,11 @@ impl Workspace {
             self.settings.reduce_motion,
             self.high_contrast,
             self.reduce_transparency,
-            cx.global::<super::Theme>().blur,
+            if cx.global::<super::Theme>().blur {
+                meniscus_core::theme::BlurCapability::Supported
+            } else {
+                meniscus_core::theme::BlurCapability::Unsupported
+            },
         )
     }
 
@@ -74,7 +78,11 @@ impl Workspace {
             self.settings.reduce_motion,
             self.high_contrast,
             self.reduce_transparency,
-            cx.try_global::<crate::blur::Effects>() == Some(&crate::blur::Effects::Materials),
+            if cx.try_global::<crate::blur::Effects>() == Some(&crate::blur::Effects::Materials) {
+                meniscus_core::theme::BlurCapability::Supported
+            } else {
+                meniscus_core::theme::BlurCapability::Unsupported
+            },
         )
     }
 

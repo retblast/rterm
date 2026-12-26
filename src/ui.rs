@@ -701,7 +701,7 @@ impl Workspace {
             Axis::Columns => 0.,
             Axis::Rows => std::f32::consts::FRAC_PI_2,
         };
-        if (target - self.split_icon_to).abs() < f32::EPSILON && self.split_icon_nonce != 0 {
+        if target == self.split_icon_to {
             return;
         }
         self.split_icon_from = self.split_icon_to;

@@ -193,7 +193,7 @@ impl Workspace {
                             leading: None,
                             status: None,
                             accessory: None,
-                            middle_click_close: false,
+                            middle_click_close: true,
                             on_select: Box::new(move |_, window, cx| {
                                 let _ = select_weak.update(cx, |view, cx| {
                                     view.execute(Command::Select(pane_id), window, cx);
@@ -322,7 +322,7 @@ impl Workspace {
         let angle_to = self.split_icon_to;
         let (ink, _) = meniscus_ui::materials::bar_inks(tokens);
         let icon = Icon::Columns.draw(16., ink);
-        let icon = if self.settings.reduce_motion {
+        let icon = if self.settings.reduce_motion || angle_from == angle_to {
             icon.with_transformation(Transformation::rotate(radians(angle_to)))
                 .into_any_element()
         } else {
@@ -373,7 +373,13 @@ mod tests {
     fn terminal_sheet_follows_the_active_palette() {
         use meniscus_core::theme::Color;
 
-        let tokens = crate::theme::meniscus_tokens(0x3584e4, false, false, false, true);
+        let tokens = crate::theme::meniscus_tokens(
+            0x3584e4,
+            false,
+            false,
+            false,
+            meniscus_core::theme::BlurCapability::Supported,
+        );
         let initial = super::terminal_style(&tokens, None);
         assert_eq!(initial.selected_face, tokens.colors.terminal);
 
