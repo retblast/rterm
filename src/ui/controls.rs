@@ -4,6 +4,7 @@
 //! and the pointer edge glow.
 use super::{Command, Workspace};
 use gpui::{prelude::*, *};
+use meniscus_core::theme::Tokens;
 
 macro_rules! icons {
     ($($name:ident => $file:literal),*) => {
@@ -15,8 +16,8 @@ macro_rules! icons {
                     $(Self::$name => include_bytes!(concat!("../../assets/", $file, ".svg"))),*
                 }
             }
-            pub(super) fn draw(self, size: f32, color: u32) -> Svg {
-                svg().data(self.bytes()).size(px(size)).flex_none().text_color(rgb(color))
+            pub(super) fn draw(self, size: f32, color: Rgba) -> Svg {
+                svg().data(self.bytes()).size(px(size)).flex_none().text_color(color)
             }
         }
     }
@@ -31,9 +32,6 @@ icons! {
     Check => "check",
     Bell => "bell"
 }
-
-/// Ink of the chrome icons and labels on the glass frame.
-pub(super) const ICON_INK: u32 = 0x344351;
 
 #[cfg(test)]
 pub(super) fn mix(base: u32, accent: u32, weight: u32) -> u32 {
@@ -167,7 +165,7 @@ pub(super) fn edge_glow(window: &mut Window, bounds: Bounds<Pixels>) {
 }
 
 impl Workspace {
-    pub(super) fn meniscus_tokens(&self, cx: &App) -> meniscus_core::theme::Tokens {
+    pub(super) fn meniscus_tokens(&self, cx: &App) -> Tokens {
         crate::theme::meniscus_tokens(
             cx.global::<super::Theme>().accent,
             self.settings.reduce_motion,
@@ -181,97 +179,89 @@ impl Workspace {
     /// the terminal backdrop, so its frost and controls may use translucent
     /// materials when the compositor does not blur the window. Reduced
     /// transparency and high contrast still resolve solid fallbacks.
-    pub(super) fn panel_tokens(&self, cx: &App) -> meniscus_core::theme::Tokens {
-        let mut tokens = self.meniscus_tokens(cx);
-        if !self.high_contrast && !self.reduce_transparency {
-            tokens.set_compositor_blur(meniscus_core::theme::BlurCapability::Supported);
-        }
-        tokens
+    pub(super) fn panel_tokens(&self, cx: &App) -> Tokens {
+        crate::theme::meniscus_tokens(
+            cx.global::<super::Theme>().accent,
+            self.settings.reduce_motion,
+            self.high_contrast,
+            self.reduce_transparency,
+            true,
+        )
     }
 
     /// The Meniscus toggle state for a command, or `None` for a momentary
     /// action. Passing `None` keeps `aria_toggled` off ordinary buttons.
     fn button_toggle(&self, command: Command) -> Option<bool> {
         match command {
-            Command::Show(super::Popup::Menu) => Some(self.popup.is_some()),
+            Command::Show(super::Popup::Menu) => Some(self.panel_motion.target() > 0.),
             Command::ToggleSearchCase => Some(self.search_case),
             Command::ToggleSearchRegex => Some(self.search_regex),
             _ => None,
         }
     }
 
-    /// A command button: a Meniscus pebble button with the command wired as
-    /// its activation. `content` is the icon or label inside the face.
     pub(super) fn button(
         &self,
         command: Command,
-        label: impl Into<SharedString>,
-        content: impl IntoElement,
+        label: &'static str,
+        content: &'static str,
+        tokens: &Tokens,
         cx: &Context<Self>,
     ) -> AnyElement {
-        self.button_with_focus(command, label, content, false, None, cx)
+        meniscus_ui::button::button(
+            format!("{command:?}"),
+            label,
+            content,
+            self.button_toggle(command),
+            true,
+            tokens,
+            cx.listener(move |view, _, window, cx| view.execute(command, window, cx)),
+        )
+        .into_any_element()
     }
 
-    /// A single-icon command button rendered as a 1:1 circular Meniscus
-    /// icon button.
     pub(super) fn icon_button(
         &self,
         command: Command,
-        label: impl Into<SharedString>,
+        label: &'static str,
         content: impl IntoElement,
+        tokens: &Tokens,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let button = self.button_with_focus(command, label, content, true, None, cx);
+        let button = meniscus_ui::button::icon_button(
+            format!("{command:?}"),
+            label,
+            content,
+            self.button_toggle(command),
+            true,
+            tokens,
+            cx.listener(move |view, _, window, cx| view.execute(command, window, cx)),
+        );
         if matches!(command, Command::Show(super::Popup::Menu)) {
             return div()
                 .id("menu-tool")
                 .flex()
                 .flex_none()
-                .aria_expanded(self.popup.is_some())
+                .aria_expanded(self.panel_motion.target() > 0.)
                 .child(button)
                 .into_any_element();
         }
-        button
+        button.into_any_element()
     }
 
-    fn button_with_focus(
+    /// Give F6 an explicit target until icon buttons accept a focus handle.
+    pub(super) fn tool_focus(
         &self,
         command: Command,
-        label: impl Into<SharedString>,
-        content: impl IntoElement,
-        circle: bool,
-        focus: Option<&FocusHandle>,
+        label: &'static str,
+        icon: Icon,
+        focus: &FocusHandle,
+        tokens: &Tokens,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let tokens = self.meniscus_tokens(cx);
+        let ink = meniscus_ui::materials::bar_inks(tokens).0;
+        let button = self.icon_button(command, label, icon.draw(16., ink), tokens, cx);
         let selected = self.button_toggle(command);
-        let label: SharedString = label.into();
-        let on_click = cx.listener(move |view, _, window, cx| view.execute(command, window, cx));
-        let button = if circle {
-            meniscus_ui::button::icon_button(
-                format!("{command:?}"),
-                label.clone(),
-                content,
-                selected,
-                true,
-                &tokens,
-                on_click,
-            )
-            .into_any_element()
-        } else {
-            meniscus_ui::pebble::button(
-                format!("{command:?}"),
-                label.clone(),
-                content,
-                selected,
-                true,
-                &tokens,
-                on_click,
-            )
-        };
-        let Some(focus) = focus else {
-            return button;
-        };
         let radius = tokens.controls.target / 2.;
         // The wrapper owns the caller's focus handle. Give it the same role
         // and label so assistive technology announces the focused button
@@ -290,39 +280,9 @@ impl Workspace {
                     view.execute(command, window, cx);
                 }
             }));
-        meniscus_ui::controls::focus_ring(wrapper, radius, &tokens)
+        meniscus_ui::controls::focus_ring(wrapper, radius, tokens)
             .child(button)
             .into_any_element()
-    }
-
-    pub(super) fn tool(
-        &self,
-        command: Command,
-        label: &'static str,
-        icon: Icon,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        self.icon_button(command, label, icon.draw(16., ICON_INK), cx)
-    }
-
-    /// A tool button bound to an explicit focus handle, so a shortcut such as
-    /// F6 can move keyboard focus onto it.
-    pub(super) fn tool_focus(
-        &self,
-        command: Command,
-        label: &'static str,
-        icon: Icon,
-        focus: &FocusHandle,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        self.button_with_focus(
-            command,
-            label,
-            icon.draw(16., ICON_INK),
-            true,
-            Some(focus),
-            cx,
-        )
     }
 }
 

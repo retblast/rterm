@@ -151,6 +151,7 @@ pub(super) fn cycle(groups: &[Group], active: PaneId, reverse: bool) -> PaneId {
 
 impl Workspace {
     pub(super) fn strip(&mut self, window: &Window, cx: &Context<Self>) -> Div {
+        let tokens = self.meniscus_tokens(cx);
         if self.groups.is_empty() {
             return div()
                 .flex()
@@ -163,6 +164,7 @@ impl Workspace {
                     "New terminal",
                     Icon::Plus,
                     &self.toolbar,
+                    &tokens,
                     cx,
                 )));
         }
@@ -176,7 +178,6 @@ impl Workspace {
             .iter()
             .position(|pane| *pane == self.active)
             .unwrap_or(0);
-        let tokens = self.meniscus_tokens(cx);
         let style = terminal_style(&tokens);
         let weak = cx.weak_entity();
         let reveal = self.grouped_reveal.clone();
@@ -275,6 +276,7 @@ impl Workspace {
                 "New terminal",
                 Icon::Plus,
                 &self.toolbar,
+                &tokens,
                 cx,
             )));
         let effective = self.split_effective_axis(window.modifiers().alt);
@@ -286,11 +288,8 @@ impl Workspace {
         };
         let angle_from = self.split_icon_from;
         let angle_to = self.split_icon_to;
-        let icon = svg()
-            .data(Icon::Columns.bytes())
-            .size(px(16.))
-            .flex_none()
-            .text_color(rgb(0x344351));
+        let (ink, _) = meniscus_ui::materials::bar_inks(&tokens);
+        let icon = Icon::Columns.draw(16., ink);
         let icon = if self.settings.reduce_motion {
             icon.with_transformation(Transformation::rotate(radians(angle_to)))
                 .into_any_element()
@@ -324,12 +323,13 @@ impl Workspace {
                             cx.notify();
                         }
                     }))
-                    .child(self.icon_button(Command::SplitToggle, label, icon, cx)),
+                    .child(self.icon_button(Command::SplitToggle, label, icon, &tokens, cx)),
             )
-            .child(div().ml(px(5.)).mb(px(5.)).child(self.tool(
+            .child(div().ml(px(5.)).mb(px(5.)).child(self.icon_button(
                 Command::Show(Popup::Menu),
                 "Menu",
-                Icon::Menu,
+                Icon::Menu.draw(16., ink),
+                &tokens,
                 cx,
             )))
     }

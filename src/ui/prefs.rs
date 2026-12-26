@@ -450,7 +450,7 @@ impl Render for Preferences {
             .child(meniscus_ui::button::icon_button(
                 "close-preferences",
                 "Close preferences",
-                Icon::Close.draw(15., INK),
+                Icon::Close.draw(15., rgb(INK)),
                 None,
                 true,
                 &tokens,
@@ -607,7 +607,7 @@ impl Render for Preferences {
                 .focusable(false)
                 .on_click(cx.listener(move |view, _, _, cx| {
                     view.selected = index;
-                    view.set_history(index, cx);
+                    view.set_history(offset, cx);
                 }));
             if active {
                 item = item.trailing_label("Current");
@@ -676,40 +676,17 @@ impl Render for Preferences {
                     .child(message)
             });
 
-        let (frost_bg, _, _) = meniscus_ui::materials::frost_palette(&tokens);
-        // Meniscus materials fall back to solid tints when blur is unavailable
-        // or an accessibility preference disables it.
-        let surface_bg: Background = if !tokens.uses_solid_fallbacks() {
-            frost_bg.into()
-        } else if high_contrast {
-            rgb(0xffffff).into()
-        } else {
-            meniscus_ui::materials::to_rgba(tokens.fallbacks.frost).into()
-        };
-        let mut surface = div()
+        let content = div()
             .id("preferences")
             .relative()
             .size_full()
             .flex()
             .flex_col()
-            .bg(surface_bg)
             .text_color(rgb(INK))
             .font_family(crate::fonts::configured().ui.clone())
             .text_size(px(13.))
             .track_focus(&self.focus)
-            .capture_key_down(cx.listener(Self::on_key));
-        surface = surface.shadow(meniscus_ui::controls::frost_shadows(&tokens));
-        let (rim_dark, rim_light) = meniscus_ui::materials::panel_rim_lines(
-            tokens.meniscus().frost.rim,
-            tokens.fallbacks.edge,
-            &tokens,
-        );
-        surface = surface.child(meniscus_ui::materials::surface_rim(
-            0.,
-            rim_light.unwrap_or_else(|| transparent_black().into()),
-            rim_dark,
-        ));
-        surface
+            .capture_key_down(cx.listener(Self::on_key))
             .child(header)
             .when_some(error, |d, banner| d.child(banner))
             .child(
@@ -754,6 +731,7 @@ impl Render for Preferences {
                 .child(section("Scrollback"))
                 .child(history_section)
                 .child(section("Keyboard shortcuts"))
+                .child(binding_rows)
                 .child(
                     div().px(px(4.)).pb(px(4.)).child(
                         meniscus_ui::row::Row::new("reset-shortcuts", "Reset all shortcuts")
@@ -766,9 +744,20 @@ impl Render for Preferences {
                             }))
                             .build(&tokens),
                     ),
-                )
-                .child(binding_rows)
-                .when(high_contrast, |d| d.bg(rgb(0xffffff))),
-            )
+                ),
+            );
+        // Opaque windows need a square backing behind the card corners.
+        let (background, _, _) = meniscus_ui::materials::frost_palette(&tokens);
+        div()
+            .size_full()
+            .when(tokens.uses_solid_fallbacks(), |window| {
+                window.bg(background)
+            })
+            .child(meniscus_ui::panel::frost_panel(
+                "preferences-surface",
+                1.,
+                content.when(high_contrast, |body| body.bg(rgb(0xffffff))),
+                &tokens,
+            ))
     }
 }

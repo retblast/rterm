@@ -538,7 +538,7 @@ def workspace_session(home, _pid, pointer):
 
 
 def split_button_session(home, _pid, pointer):
-    """Check the split button toggle, Alt arm and git branch footer."""
+    """Check tab pressure, the split button, Alt arm and git branch footer."""
 
     def pixels(region):
         return run("grim", "-g", region, "-t", "ppm", "-").split(b"\n", 3)[3]
@@ -588,7 +588,9 @@ def split_button_session(home, _pid, pointer):
                 blank = 0
             elif start is not None:
                 blank += 1
-                if blank >= 8:
+                # Keep the raised icon and its label in one Widget. Only
+                # the 14 px minimum gap between controls starts a new span.
+                if blank >= 14:
                     spans.append((x0 + start, x0 + x - blank + 1))
                     start = None
                     blank = 0
@@ -600,6 +602,20 @@ def split_button_session(home, _pid, pointer):
         spans = clusters()
         return spans[0][1] - spans[0][0] if spans else 0
 
+    def tab_face():
+        # Sample the straight part of the first tab's left edge at two
+        # heights. A tilt moves the pressed end farther inward.
+        red = pixels("0,16 72x20")[::3]
+
+        def edge(rows):
+            return sum(red[y * 72 + x] < 120 for y in rows for x in range(12))
+
+        slope = edge(range(6)) - edge(range(14, 20))
+        label = bytes(
+            red[y * 72 + x] > 128 for y in range(20) for x in range(16, 70)
+        )
+        return slope, label
+
     time.sleep(0.8)
     pointer.move(130, 160)
     pointer.button(True)
@@ -610,6 +626,20 @@ def split_button_session(home, _pid, pointer):
     # Outside a repository the context chip is the first text group.
     assert 0 < first_width() < 70, plain
     assert len(plain) >= 2, plain
+
+    for side, y, direction in (("top", 12, -1), ("bottom", 34, 1)):
+        pointer.move(40, y)
+        capture(f"tab-{side}-hover")
+        rest, label = tab_face()
+        pointer.button(True)
+        try:
+            capture(f"tab-{side}-held")
+            tilt, pressed = tab_face()
+            assert (tilt - rest) * direction > 0, (side, rest, tilt)
+            assert pressed != label, "Tab label stayed fixed during pressure"
+        finally:
+            pointer.button(False)
+        wait_for(lambda: tab_face() == (rest, label), "tab pressure release")
 
     repo = home / "work" / "repo"
     (repo / ".git").mkdir(parents=True)
@@ -688,6 +718,9 @@ def split_button_session(home, _pid, pointer):
             lambda: max(pixels("350,850 1x1")) < 90,
             "branch popover closed",
         )
+        # The directory button takes the branch button's place. Compare
+        # its resting ink with the original footer, outside the hover light.
+        pointer.move(130, 160)
         enter('cd "$HOME/work"')
         wait_for(lambda: clusters() == plain, "native git branch cleared")
 
@@ -3281,7 +3314,7 @@ if __name__ == "__main__":
     modes.add_argument(
         "--split-button",
         action="store_true",
-        help="check the split button toggle, Alt arm and git footer",
+        help="check tab pressure, the split button toggle, Alt arm and git footer",
     )
     modes.add_argument(
         "--transfer", action="store_true", help="check live group transfer between windows"

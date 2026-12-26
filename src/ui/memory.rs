@@ -101,7 +101,7 @@ fn read_gpu_vram_kib() -> Option<u64> {
 
 /// One label/value row inside the panel. The label is muted, the value
 /// is ink. Both use tabular figures.
-fn memory_row(label: &str, value: &str) -> Div {
+fn memory_row(label: &str, value: &str, muted: Rgba) -> Div {
     div()
         .flex()
         .flex_row()
@@ -109,14 +109,8 @@ fn memory_row(label: &str, value: &str) -> Div {
         .gap(px(8.))
         .text_size(px(12.))
         .font_features(meniscus_ui::materials::tabular_numbers())
-        .text_color(rgb(0x4d5054))
-        .child(div().flex_1().child(label.to_owned()))
-        .child(
-            div()
-                .flex_none()
-                .text_color(rgb(0x2e3436))
-                .child(value.to_owned()),
-        )
+        .child(div().flex_1().text_color(muted).child(label.to_owned()))
+        .child(div().flex_none().child(value.to_owned()))
 }
 
 impl Workspace {
@@ -219,30 +213,18 @@ impl Workspace {
             .right(px(GUTTER))
             .w(px(280.))
             .max_h(px(220.))
-            .rounded(px(16.))
-            .p(px(12.))
-            .occlude()
-            .flex()
-            .flex_col()
-            .gap(px(4.))
-            .text_size(px(12.))
-            .text_color(rgb(0x2e3436));
-        let content_opacity = if self.settings.reduce_motion {
-            progress
-        } else if progress >= 0.92 {
-            1.
-        } else {
-            0.
-        };
+            .occlude();
+        let tokens = self.panel_tokens(cx);
+        let (_, _, muted) = meniscus_ui::materials::frost_palette(&tokens);
         let rows = div()
+            .p(px(12.))
             .flex()
             .flex_col()
             .gap(px(4.))
-            .opacity(content_opacity)
-            .child(memory_row("Foreground", &foreground))
-            .child(memory_row("rterm", &self_rss))
-            .child(memory_row("GPU", &gpu_vram));
-        Some(self.panel_surface(base, progress, true, cx).child(rows))
+            .child(memory_row("Foreground", &foreground, muted))
+            .child(memory_row("rterm", &self_rss, muted))
+            .child(memory_row("GPU", &gpu_vram, muted));
+        Some(self.panel_surface(base, rows, progress, &tokens))
     }
 }
 

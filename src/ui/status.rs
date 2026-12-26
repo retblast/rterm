@@ -133,6 +133,7 @@ fn middle_ellipsis(text: &str, max_chars: usize) -> String {
 impl Workspace {
     pub(super) fn footer(&self, width: f32, cx: &Context<Self>) -> Div {
         let tokens = self.meniscus_tokens(cx);
+        let (ink, _) = meniscus_ui::materials::bar_inks(&tokens);
         if self.tabs.is_empty() {
             return div()
                 .flex()
@@ -141,11 +142,7 @@ impl Workspace {
                 .h(px(STATUS))
                 .px(px(6.))
                 .text_size(px(12.))
-                .text_color(rgb(if self.high_contrast {
-                    0x101820
-                } else {
-                    0x344351
-                }))
+                .text_color(ink)
                 .child("No terminal");
         }
         let pane = self.current().read(cx);
@@ -158,11 +155,6 @@ impl Workspace {
             pane.cwd().display().to_string()
         } else {
             String::new()
-        };
-        let ink = if self.high_contrast {
-            0x101820
-        } else {
-            0x344351
         };
         let local = pane.target_is_local();
         let home = std::env::var("HOME").ok();
@@ -180,23 +172,21 @@ impl Workspace {
             .gap(px(19.))
             .text_size(px(12.))
             .font_features(meniscus_ui::materials::tabular_numbers())
-            .text_color(rgb(ink))
+            .text_color(ink)
             .child(
-                div()
-                    .id("target-context")
-                    .aria_label(format!("Terminal context: {context}"))
-                    .flex()
-                    .flex_row()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(5.))
-                    .max_w(px(200.))
-                    .child(if local {
-                        Icon::Home.draw(13., ink)
-                    } else {
-                        Icon::Server.draw(13., ink)
-                    })
-                    .child(div().truncate().min_w_0().child(context.clone())),
+                meniscus_ui::widget::status(
+                    "target-context",
+                    format!("Terminal context: {context}"),
+                )
+                .compact(true)
+                .icon_content(if local {
+                    Icon::Home.draw(13., ink)
+                } else {
+                    Icon::Server.draw(13., ink)
+                })
+                .metadata(context)
+                .build(&tokens)
+                .max_w(px(200.)),
             )
             .when_some(git, |child, branch| {
                 let detached = branch.detached;
@@ -205,7 +195,7 @@ impl Workspace {
                 } else {
                     format!("Git branch {}", branch.name)
                 };
-                let colour = if detached { 0x9a5b00 } else { ink };
+                let colour = if detached { rgb(0x9a5b00) } else { ink };
                 let branch_content = div()
                     .flex()
                     .flex_row()
@@ -213,14 +203,14 @@ impl Workspace {
                     .items_center()
                     .gap(px(5.))
                     .max_w(px(160.))
-                    .text_color(rgb(colour))
+                    .text_color(colour)
                     .child(Icon::Branch.draw(13., colour))
                     .child(div().truncate().min_w_0().child(branch.name));
                 child.child(meniscus_ui::pebble::button(
                     "git-branch",
                     label,
                     branch_content,
-                    Some(self.branch_panel.is_some()),
+                    Some(self.branch_panel.is_some() && self.footer_motion.target() > 0.),
                     true,
                     &tokens,
                     cx.listener(|view, _, window, cx| {
@@ -323,7 +313,7 @@ impl Workspace {
                         "foreground-memory",
                         format!("Foreground process resident memory, {text}"),
                         memory_content,
-                        Some(self.memory_panel.is_some()),
+                        Some(self.memory_panel.is_some() && self.footer_motion.target() > 0.),
                         true,
                         &tokens,
                         cx.listener(|view, _, window, cx| {
