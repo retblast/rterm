@@ -3,17 +3,13 @@ use std::time::Instant;
 use super::{
     Axis, FocusDirection, Workspace,
     controls::Icon,
-    notebook::{GUTTER, HEADER, SHEET_RADIUS, STATUS},
+    notebook::{GUTTER, STATUS},
     shortcut_label,
-    tree::{
-        BranchLayout, ClosePlan, PaneId, TabId, TreeLayout, WindowId, divider_bounds,
-        group_close_plan, pane_close_plan,
-    },
+    tree::{ClosePlan, PaneId, TabId, WindowId, group_close_plan, pane_close_plan},
 };
 use crate::{
     core::{Direction, SearchDirection, SearchOptions},
     launch::LaunchTarget,
-    pane::Pane,
 };
 use gpui::{prelude::*, *};
 use meniscus_core::theme::Tokens;
@@ -172,6 +168,20 @@ pub(super) enum Command {
     Toolbar,
 }
 
+// Visual hints separate modifiers with spaces. ARIA uses spaces between
+// alternate shortcuts and plus signs inside a single chord.
+fn aria_shortcut(hint: &str) -> String {
+    match hint {
+        "Esc" => "Escape".into(),
+        "Ctrl+Shift+Left" => "Control+Shift+ArrowLeft".into(),
+        "Ctrl+Shift+Right" => "Control+Shift+ArrowRight".into(),
+        _ => hint
+            .replace(' ', "+")
+            .replace("Ctrl+", "Control+")
+            .replace("Super+", "Meta+"),
+    }
+}
+
 struct Row {
     action: Command,
     label: String,
@@ -194,157 +204,6 @@ impl Row {
         self.separator = true;
         self
     }
-}
-
-/// Blur radius of the frosted panel. The HTML mock uses `blur(18px)` with
-/// `saturate(120%)` on the compositor. Only the blur is reproduced here.
-const BLUR: f32 = 18.;
-
-/// Bounds of the sheet in window coordinates, matching the workspace layout:
-/// the tab strip above and the status footer below set its vertical extent.
-fn sheet_bounds(viewport: Size<Pixels>) -> Bounds<Pixels> {
-    Bounds::new(
-        point(px(GUTTER), px(HEADER)),
-        size(
-            viewport.width - px(2. * GUTTER),
-            viewport.height - px(HEADER + STATUS),
-        ),
-    )
-}
-
-/// Returns the one pixel divider line for one split branch.
-///
-/// The line uses window coordinates so the popup backdrop can copy every
-/// nested divider without depending on the order of visible panes.
-fn branch_divider_line(branch: &BranchLayout) -> Bounds<Pixels> {
-    let gap = divider_bounds(branch);
-    match branch.axis {
-        Axis::Columns => Bounds::new(
-            point(
-                px(GUTTER + gap.x + gap.width / 2. - 0.5),
-                px(HEADER + gap.y),
-            ),
-            size(px(1.), px(gap.height)),
-        ),
-        Axis::Rows => Bounds::new(
-            point(
-                px(GUTTER + gap.x),
-                px(HEADER + gap.y + gap.height / 2. - 0.5),
-            ),
-            size(px(gap.width), px(1.)),
-        ),
-    }
-}
-
-/// Meniscus resolves a readable frost opacity, then its sea-glass texture
-/// transmits part of that fill. Lift only the terminal copy by the missing
-/// amount. The combined opacity is glass + (1 - glass) * lift.
-fn backdrop_lift(tokens: &Tokens) -> f32 {
-    let (frost, _, _) = meniscus_ui::materials::frost_palette(tokens);
-    let glass = meniscus_ui::optics::sea_glass_alpha(frost.a, 0., &tokens.sea_glass);
-    if glass >= frost.a {
-        return 0.;
-    }
-    (frost.a - glass) / (1. - glass)
-}
-
-/// Blur the app's own pixels behind the panel. The copy comes from the
-/// terminal panes that sit under the panel, so the panel never shows sharp
-/// glyphs. No desktop, other application, or screen capture is sampled.
-fn backdrop_blur(
-    window: &mut Window,
-    cx: &mut App,
-    bounds: Bounds<Pixels>,
-    radius: f32,
-    lift: f32,
-    panes: &[Entity<Pane>],
-    layout: &TreeLayout,
-) {
-    // The source reaches past the panel, so the blur has real pixels to
-    // average instead of the edge of the surface. Keep it inside the window
-    // so the texture edge contains an opaque app pixel.
-    let viewport = Bounds::new(point(px(0.), px(0.)), window.viewport_size());
-    let source = bounds.inset(px(-BLUR)).intersect(&viewport);
-    if source.is_empty() {
-        return;
-    }
-    let transform = ProjectiveTransform {
-        perspective: px(180.),
-        recession: px(0.),
-        rotate_x: Radians(0.),
-        rotate_y: Radians(0.),
-    };
-    window.paint_blurred_projective_layer(
-        source,
-        source.center(),
-        transform,
-        px(BLUR),
-        Some((bounds, px(radius))),
-        |window| {
-            // Read bounds without updating panes. Only panes that intersect
-            // the padded panel region are painted into the copy.
-            let mut visible: Vec<(Entity<Pane>, Bounds<Pixels>)> = Vec::new();
-            for pane in panes {
-                if let Some(area) = pane.read(cx).grid_bounds()
-                    && !area.intersect(&source).is_empty()
-                {
-                    visible.push((pane.clone(), area));
-                }
-            }
-            // The chrome sits under the sheet. Paint an opaque copy, so the
-            // blur never mixes in empty pixels.
-            window.paint_quad(quad(
-                viewport,
-                Corners::all(px(0.)),
-                rgb(0xeaf1f6),
-                px(0.),
-                transparent_black(),
-                BorderStyle::Solid,
-            ));
-            // The sheet carries the terminal paper behind both panes.
-            let sheet = sheet_bounds(window.viewport_size());
-            if !sheet.intersect(&source).is_empty() {
-                window.paint_quad(quad(
-                    sheet,
-                    Corners {
-                        top_left: px(0.),
-                        top_right: px(SHEET_RADIUS),
-                        bottom_right: px(SHEET_RADIUS),
-                        bottom_left: px(SHEET_RADIUS),
-                    },
-                    rgb(0x242424),
-                    px(0.),
-                    transparent_black(),
-                    BorderStyle::Solid,
-                ));
-            }
-            for (pane, _) in &visible {
-                pane.update(cx, |pane, cx| {
-                    pane.paint_backdrop(window, cx, source);
-                });
-            }
-            for branch in &layout.branches {
-                let line = branch_divider_line(branch);
-                if !line.intersect(&source).is_empty() {
-                    window.paint_quad(quad(
-                        line,
-                        Corners::all(px(0.)),
-                        rgb(0x666666),
-                        px(0.),
-                        transparent_black(),
-                        BorderStyle::Solid,
-                    ));
-                }
-            }
-            window.paint_quad(fill(
-                source,
-                Rgba {
-                    a: lift,
-                    ..rgb(0xffffff)
-                },
-            ));
-        },
-    );
 }
 
 impl Workspace {
@@ -660,7 +519,10 @@ impl Workspace {
             Notify => self.notify_now(window, cx),
             Zoom(delta) => self.current().update(cx, |pane, cx| pane.zoom(delta, cx)),
             Toolbar => {
-                self.toolbar.focus(window, cx);
+                if !self.toolbar.contains_focused(window, cx) {
+                    self.toolbar.focus(window, cx);
+                    window.focus_next(cx);
+                }
                 return;
             }
             Cancel => self.settings_error = None,
@@ -1075,42 +937,16 @@ impl Workspace {
         }
     }
 
-    /// The host paints the terminal copy before Meniscus draws the card.
-    /// Keep the anchor outside the pressure transform so its hit area stays fixed.
+    /// Keep the anchor outside the shared pressure transform so its hit area stays fixed.
     pub(super) fn panel_surface(
         &self,
-        mut base: Stateful<Div>,
+        base: Stateful<Div>,
         content: Div,
         progress: f32,
         tokens: &Tokens,
     ) -> Stateful<Div> {
         let reduced = tokens.preferences().reduced_motion;
-        let radius = tokens.radii.container;
         let progress = panel::emerge_progress(progress, reduced);
-        if !tokens.uses_solid_fallbacks() {
-            let lift = backdrop_lift(tokens) * panel::emerge_depth_opacity(progress, reduced);
-            let panes = self.visible_panes();
-            let layout = if self.zoom.is_zoomed() {
-                TreeLayout::default()
-            } else {
-                self.tree_layout.clone()
-            };
-            base = base.child(
-                canvas(
-                    |_, _, _| (),
-                    move |bounds, _, window, cx| {
-                        backdrop_blur(window, cx, bounds, radius, lift, &panes, &layout);
-                    },
-                )
-                .absolute()
-                .inset_0(),
-            );
-        }
-        // The emerging card owns the fade. Enable background pressure only
-        // once the card settles. Opaque faces keep their border during motion.
-        if progress < 1. && !tokens.uses_solid_fallbacks() {
-            return base.child(panel::emerging_card("frost", progress, content, tokens));
-        }
         let opacity = panel::page_opacity(progress, tokens.motion.popover.page_fade_end, reduced);
         base.child(panel::pressable_frost_panel(
             "frost",
@@ -1129,7 +965,7 @@ impl Workspace {
     ) -> Div {
         let size = window.viewport_size();
         let width = (size.width - px(2. * GUTTER)).min(px(280.));
-        let tokens = self.panel_tokens(cx);
+        let tokens = self.overlay_tokens(cx);
         let (_, ink, muted) = meniscus_ui::materials::frost_palette(&tokens);
         let base = div()
             .id("panel")
@@ -1204,7 +1040,7 @@ impl Workspace {
                     .px(px(8.))
                     .py(px(5.))
                     .text_size(px(11.))
-                    .text_color(rgb(0x8b1e2d))
+                    .text_color(meniscus_ui::materials::to_rgba(tokens.colors.danger))
                     .child(error.clone()),
             );
         }
@@ -1243,7 +1079,7 @@ impl Workspace {
                             .px(px(10.))
                             .pt(px(5.))
                             .text_size(px(11.))
-                            .text_color(rgb(0x8b1e2d))
+                            .text_color(meniscus_ui::materials::to_rgba(tokens.colors.danger))
                             .child(error),
                     );
                 }
@@ -1316,27 +1152,23 @@ impl Workspace {
             );
             for (index, row) in self.rows(popup, cx).into_iter().enumerate() {
                 let selected = self.choice == index;
-                let state = row.shortcut.clone();
-                let label = row.label.clone();
-                let mut item =
-                    meniscus_ui::row::Row::new(format!("menu-item-{index}"), label.clone())
-                        .role(Role::MenuItem)
-                        .aria_selected(selected)
-                        .selected(selected)
-                        .focusable(false)
-                        .leading(div().size(px(16.)).child(row.icon.draw(16., ink)))
-                        .on_click(cx.listener(move |view, _, window, cx| {
-                            view.execute(Command::MenuItem(index), window, cx);
-                        }));
-                if width >= px(255.) {
-                    item = item.trailing_hint(state.clone());
+                let mut item = meniscus_ui::row::Row::new(format!("menu-item-{index}"), row.label)
+                    .role(Role::MenuItem)
+                    .selected(selected)
+                    .focusable(false)
+                    .leading(div().size(px(16.)).child(row.icon.draw(16., ink)))
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        view.execute(Command::MenuItem(index), window, cx);
+                    }));
+                if selected {
+                    item = item.aria_active_descendant();
                 }
-                let aria_label = if state.is_empty() {
-                    label
-                } else {
-                    format!("{label} {state}")
-                };
-                item = item.aria_label(aria_label);
+                if !row.shortcut.is_empty() {
+                    item = item.aria_keyshortcuts(aria_shortcut(&row.shortcut));
+                }
+                if width >= px(255.) {
+                    item = item.trailing_hint(row.shortcut);
+                }
                 let button = div()
                     .id(format!("menu-item-hover-{index}"))
                     .w_full()
@@ -1350,7 +1182,13 @@ impl Workspace {
                 list = list.child(
                     div()
                         .when(row.separator, |d| {
-                            d.child(div().mx(px(9.)).my(px(4.)).h(px(1.)).bg(rgba(0x1d32461b)))
+                            d.child(
+                                div()
+                                    .mx(px(9.))
+                                    .my(px(4.))
+                                    .h(px(1.))
+                                    .bg(meniscus_ui::materials::to_rgba(tokens.hairline)),
+                            )
                         })
                         .child(button),
                 );
@@ -1374,10 +1212,16 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        Bounds, GUTTER, HEADER, STATUS, branch_divider_line, point, px, sheet_bounds, size,
-    };
-    use crate::ui::tree::{Axis, PaneId, Rect, SplitTree, divider_bounds, layout_tree};
+    #[test]
+    fn menu_shortcuts_describe_one_chord_per_command() {
+        assert_eq!(super::aria_shortcut("Ctrl Shift t"), "Control+Shift+t");
+        assert_eq!(super::aria_shortcut("Super Alt x"), "Meta+Alt+x");
+        assert_eq!(
+            super::aria_shortcut("Ctrl+Shift+Left"),
+            "Control+Shift+ArrowLeft"
+        );
+        assert_eq!(super::aria_shortcut("Esc"), "Escape");
+    }
 
     #[test]
     fn test_popup_motion_reduced_open_and_close_are_immediate() {
@@ -1387,83 +1231,5 @@ mod tests {
         motion.retract(true);
         assert_eq!(motion.progress(super::Instant::now(), true), 0.);
         assert!(!motion.closing(super::Instant::now(), true));
-    }
-
-    #[test]
-    fn test_popup_backdrop_lift_preserves_frost_contrast() {
-        use meniscus_core::theme::Color;
-        use meniscus_ui::{materials, optics};
-
-        for accent in [0, 0x3584e4, 0xff0000, 0xffffff] {
-            let tokens = crate::theme::meniscus_tokens(accent, false, false, false, true);
-            let (frost, ink, muted) = materials::frost_palette(&tokens);
-            let lift = super::backdrop_lift(&tokens);
-            let copy = Color::from_rgba(lift, lift, lift, 1.);
-            let glass = optics::sea_glass_fill(frost, 0., &tokens.sea_glass);
-            let surface = materials::to_color(glass).over(copy);
-            for text in [ink, muted] {
-                assert!(materials::to_color(text).contrast_ratio(surface) >= 4.5);
-            }
-        }
-    }
-
-    #[test]
-    fn sheet_spans_between_gutters_below_the_strip() {
-        let sheet = sheet_bounds(size(px(800.), px(600.)));
-        assert_eq!(sheet.origin, point(px(GUTTER), px(HEADER)));
-        assert_eq!(sheet.size.width, px(800. - 2. * GUTTER));
-        assert_eq!(sheet.size.height, px(600. - HEADER - STATUS));
-    }
-
-    #[test]
-    fn nested_divider_lines_follow_each_branch() {
-        let first = PaneId::next();
-        let top = PaneId::next();
-        let middle = PaneId::next();
-        let bottom = PaneId::next();
-        let tree = SplitTree::branch(
-            Axis::Columns,
-            SplitTree::Leaf(first),
-            SplitTree::branch(
-                Axis::Rows,
-                SplitTree::Leaf(top),
-                SplitTree::branch(
-                    Axis::Columns,
-                    SplitTree::Leaf(middle),
-                    SplitTree::Leaf(bottom),
-                ),
-            ),
-        );
-        let layout = layout_tree(
-            &tree,
-            Rect {
-                x: 0.,
-                y: 0.,
-                width: 800.,
-                height: 600.,
-            },
-        );
-        assert_eq!(layout.branches.len(), 3);
-
-        let panel = Bounds::new(point(px(350.), px(250.)), size(px(300.), px(200.)));
-        for branch in &layout.branches {
-            let gap = divider_bounds(branch);
-            let line = branch_divider_line(branch);
-            match branch.axis {
-                Axis::Columns => {
-                    assert_eq!(line.origin.x, px(GUTTER + gap.x + gap.width / 2. - 0.5));
-                    assert_eq!(line.size.width, px(1.));
-                    assert_eq!(line.size.height, px(gap.height));
-                    assert_eq!(line.origin.y, px(HEADER + gap.y));
-                }
-                Axis::Rows => {
-                    assert_eq!(line.origin.y, px(HEADER + gap.y + gap.height / 2. - 0.5));
-                    assert_eq!(line.size.height, px(1.));
-                    assert_eq!(line.size.width, px(gap.width));
-                    assert_eq!(line.origin.x, px(GUTTER + gap.x));
-                }
-            }
-            assert!(!line.intersect(&panel).is_empty());
-        }
     }
 }

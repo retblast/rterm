@@ -32,8 +32,9 @@ use crate::{
     },
     theme::Theme,
 };
-use controls::{chrome_base, chrome_wash, context_wash, error_wash, frost_gradient, frost_wash};
-use notebook::{GUTTER, HEADER, NotebookSurface, STATUS};
+use controls::{context_wash, error_wash};
+use meniscus_ui::{compositor, panel, toast};
+use notebook::{GUTTER, HEADER, STATUS};
 use popup::{Command, Popup};
 use tree::{
     Axis, FocusDirection, PaneGroup, PaneId, PaneZoom, Rect, SplitId, SplitTree, TabId, TreeLayout,
@@ -119,6 +120,7 @@ pub struct Workspace {
     groups: Vec<PaneGroup>,
     active: PaneId,
     dragging: Option<SplitId>,
+    pressed_group: Option<TabId>,
     tree_layout: TreeLayout,
     zoom: PaneZoom,
     grouped_reveal: meniscus_ui::theme::tab::GroupedTabReveal,
@@ -129,7 +131,7 @@ pub struct Workspace {
     footer_motion: popup::PanelMotion,
     memory_panel: Option<memory::MemoryPanel>,
     branch_panel: Option<branches::BranchPanel>,
-    toast: Option<&'static str>,
+    toast: Option<toast::ToastData>,
     toast_at: Option<Instant>,
     toolbar: FocusHandle,
     choice: usize,
@@ -325,6 +327,7 @@ fn workspace_with_settings_and_start(
         // The first open tab replaces this provisional identity.
         active: PaneId::next(),
         dragging: None,
+        pressed_group: None,
         tree_layout: TreeLayout::default(),
         zoom: PaneZoom::default(),
         grouped_reveal: meniscus_ui::theme::tab::GroupedTabReveal::default(),
@@ -646,20 +649,6 @@ impl Workspace {
                     .map(|index| index + 1)
                     .unwrap_or(1)
             })
-    }
-
-    fn visible_panes(&self) -> Vec<Entity<Pane>> {
-        let panes = self
-            .zoom
-            .pane()
-            .map(|pane| vec![pane])
-            .or_else(|| self.current_group().map(|group| group.tree.leaves()))
-            .unwrap_or_default();
-        panes
-            .into_iter()
-            .filter_map(|pane| self.tabs.iter().find(|tab| tab.pane_id == pane))
-            .map(|tab| tab.pane.clone())
-            .collect()
     }
 
     fn cycle_group(&self, reverse: bool) -> PaneId {
@@ -1174,7 +1163,7 @@ impl Workspace {
         };
         let limit = max_panes();
         if limit > 0 && self.groups[group_index].leaves().len() >= limit {
-            self.show_toast("Pane limit reached. Press Ctrl+Shift+T for a new tab", cx);
+            self.show_toast("Pane limit reached", "Press Ctrl+Shift+T for a new tab", cx);
             return;
         }
         self.grouped_reveal = meniscus_ui::theme::tab::GroupedTabReveal::default();
@@ -1577,8 +1566,18 @@ impl Workspace {
             )
     }
 
-    fn sheet(&self, _window: &Window, cx: &mut Context<Self>) -> Div {
-        let sheet = NotebookSurface::Terminal.sheet();
+    fn sheet(&self, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        // Only presses on a tab may tilt the folder. Grid selection and
+        // divider drags keep their window coordinates for the whole gesture.
+        let height = (window.viewport_size().height - px(HEADER + STATUS)).max(px(0.));
+        let sheet = meniscus_ui::controls::block_panel_press(
+            div()
+                .id("terminal-sheet")
+                .relative()
+                .w_full()
+                .h(height)
+                .overflow_hidden(),
+        );
         if let Some(zoomed) = self.zoom.pane()
             && let Some(tab) = self.tabs.iter().find(|tab| tab.pane_id == zoomed)
         {
@@ -1822,10 +1821,8 @@ impl Render for Workspace {
                 self.close_pane(pane_id, window, cx);
             }
         }
-        let accent = cx.global::<Theme>().accent;
-        let blur = cx.global::<Theme>().blur && !self.high_contrast && !self.reduce_transparency;
         let tokens = self.meniscus_tokens(cx);
-        meniscus_ui::compositor::configure_window(window, &tokens, false);
+        compositor::configure_window(window, &tokens, true);
         self.persist_layout(window, cx);
         self.refresh_tree_layout(window);
         // The panel owns its own frame schedule while it animates: the
@@ -1896,39 +1893,36 @@ impl Render for Workspace {
                 self.error_since = None;
             }
         }
-        div()
-            .id("workspace")
+        // The compositor layer prepaints its child at the layer origin.
+        // Keep that origin at (0, 0) and position each card inside it.
+        let overlays = div()
+            .absolute()
+            .inset_0()
+            .when_some(self.toast.as_ref(), |layer, data| {
+                layer.child(self.toast_card(data, cx))
+            })
+            .children(self.memory_panel_element(footer_progress, cx))
+            .children(self.branch_panel_element(footer_progress, cx))
+            .when_some(self.popup, |layer, popup| {
+                layer.child(self.panel(popup, panel_progress, window, cx))
+            });
+        let content = div()
+            .id("workspace-content")
             .aria_label("rterm")
             .role(Role::Window)
             .track_focus(&self.root_focus)
             .relative()
-            .size_full()
+            // Keep pane coordinates relative to the viewport when the
+            // opaque window shell adds its one-pixel border.
+            .w(window.viewport_size().width)
+            .h(window.viewport_size().height)
+            .when(tokens.uses_solid_fallbacks(), |body| body.m(px(-1.)))
             .flex()
             .flex_col()
             .px(px(GUTTER))
             .overflow_hidden()
             .font_family(crate::fonts::configured().ui.clone())
             .text_size(px(13.))
-            .text_color(rgb(0x22303b))
-            .bg(chrome_base(self.high_contrast, blur))
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .when(!self.high_contrast, |layer| layer.bg(chrome_wash(accent))),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .when(blur, |layer| layer.bg(frost_gradient())),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .when(blur, |layer| layer.bg(frost_wash(accent))),
-            )
             .child(
                 div()
                     .absolute()
@@ -1954,73 +1948,56 @@ impl Render for Workspace {
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::release))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::release))
-            .when(blur, |layer| {
-                layer.child(
-                    canvas(
-                        |_, _, _| (),
-                        move |bounds, _, window, _| {
-                            controls::edge_glow(window, bounds);
-                        },
-                    )
-                    .absolute()
-                    .inset_0(),
-                )
-            })
-            .child(NotebookSurface::Terminal.sheet_shadow(window.viewport_size(), &tokens))
-            .child(self.strip(window, cx))
-            .child(self.sheet(window, cx))
+            .child(self.notebook(window, &tokens, cx))
             .child(footer)
-            .when_some(self.toast, |root, message| {
-                root.child(
-                    div()
-                        .id("toast")
-                        .aria_label(message)
-                        .role(Role::Status)
-                        .absolute()
-                        .left_0()
-                        .right_0()
-                        .bottom(px(notebook::STATUS + 8.))
-                        .flex()
-                        .justify_center()
-                        .child(
-                            div()
-                                .rounded(px(16.))
-                                .px(px(12.))
-                                .py(px(6.))
-                                .bg(rgb(if self.high_contrast {
-                                    0x101820
-                                } else {
-                                    0x344351
-                                }))
-                                .text_color(rgb(if self.high_contrast {
-                                    0xffffff
-                                } else {
-                                    0xe4e4e0
-                                }))
-                                .child(message),
-                        ),
-                )
-            })
-            .when_some(
-                self.memory_panel_element(footer_progress, cx),
-                |root, panel| root.child(panel),
-            )
-            .when_some(
-                self.branch_panel_element(footer_progress, cx),
-                |root, panel| root.child(panel),
-            )
-            .when_some(self.popup, |root, popup| {
-                root.child(self.panel(popup, panel_progress, window, cx))
-            })
+            .child(compositor::overlay_layer(window, overlays));
+        panel::window_shell("workspace", content, &tokens).into_any_element()
     }
 }
 
 impl Workspace {
+    fn toast_card(&self, data: &toast::ToastData, cx: &Context<Self>) -> Div {
+        let tokens = self.overlay_tokens(cx);
+        let workspace = cx.weak_entity();
+        let dismiss = move |_: &mut Window, cx: &mut App| {
+            let _ = workspace.update(cx, |view, cx| {
+                view.toast = None;
+                view.toast_at = None;
+                cx.notify();
+            });
+        };
+        let card = toast::toast_card(data, &tokens, cx, dismiss.clone(), |_, _, _| {}, dismiss);
+        div()
+            .absolute()
+            .left(px(GUTTER))
+            .right(px(GUTTER))
+            .bottom(px(STATUS + tokens.spacing.scale[2]))
+            .flex()
+            .justify_center()
+            .child(
+                div()
+                    .w(px(toast::TOAST_WIDTH))
+                    .max_w_full()
+                    .occlude()
+                    .child(panel::frost_panel(
+                        "toast",
+                        1.,
+                        div().h(px(toast::toast_height(data, &tokens))).child(card),
+                        &tokens,
+                    )),
+            )
+    }
+
     /// Show a short message above the footer. A later toast replaces an
     /// earlier one, and only the newest timer clears the message.
-    pub(super) fn show_toast(&mut self, message: &'static str, cx: &mut Context<Self>) {
+    pub(super) fn show_toast(&mut self, summary: &str, body: &str, cx: &mut Context<Self>) {
         let at = Instant::now();
-        self.toast = Some(message);
+        self.toast = Some(toast::ToastData {
+            app: "rterm".into(),
+            summary: summary.into(),
+            body: body.into(),
+            ..Default::default()
+        });
         self.toast_at = Some(at);
         cx.notify();
         cx.spawn(async move |this, cx| {

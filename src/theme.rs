@@ -157,6 +157,7 @@ fn watch(dir: PathBuf, tx: async_channel::Sender<u32>) {
 }
 
 pub fn install(cx: &mut App) {
+    cx.set_global(crate::blur::Effects::None);
     cx.set_global(Theme {
         accent: BLUE,
         blur: false,
@@ -164,10 +165,11 @@ pub fn install(cx: &mut App) {
     let (changes, effects) = async_channel::bounded(1);
     thread::spawn(move || crate::blur::monitor(changes));
     cx.spawn(async move |cx| {
-        while let Ok(blur) = effects.recv().await {
+        while let Ok(effect) = effects.recv().await {
             cx.update(|cx| {
-                if cx.global::<Theme>().blur != blur {
-                    cx.global_mut::<Theme>().blur = blur;
+                if *cx.global::<crate::blur::Effects>() != effect {
+                    cx.set_global(effect);
+                    cx.global_mut::<Theme>().blur = effect != crate::blur::Effects::None;
                     cx.refresh_windows();
                 }
             });
@@ -200,6 +202,21 @@ pub fn install(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn chrome_requires_blur_and_respects_accessibility_preferences() {
+        for supported in [false, true] {
+            for high_contrast in [false, true] {
+                for reduced in [false, true] {
+                    let tokens = meniscus_tokens(BLUE, false, high_contrast, reduced, supported);
+                    assert_eq!(
+                        tokens.uses_solid_fallbacks(),
+                        !supported || high_contrast || reduced
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn watch_replacements_and_reset() {
         let root = env::temp_dir().join(format!(

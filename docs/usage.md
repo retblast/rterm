@@ -29,8 +29,10 @@ Restart rterm to pick up a change to font aliases. The package respects
 `FONTCONFIG_FILE` and the desktop configuration. It provides fallback
 fonts for machines without a system configuration.
 
-The frame requests Wayland background blur when available. Other
-compositors use opaque chrome. The terminal grid stays opaque.
+The rounded frame requests Wayland blur when available. Popups use
+solid frost unless the compositor can blur the terminal behind them.
+High contrast and reduced transparency make both surfaces opaque.
+The terminal grid stays opaque.
 
 ## Saved workspace layout
 
@@ -462,9 +464,11 @@ inspect screenshots. The `--workspace` mode also uses text markers. It checks
 nested split focus, directional movement, reversible pane zoom, tab focus
 restoration and busy close confirmation without taking screenshots. The
 `--split-button` mode presses the top and bottom of the first tab. It checks
-that the tab tilts in opposite directions and the label returns to rest.
-It also checks the Git branch label and popover, then reads PTY sizes to
-verify split direction and the Alt override. The `--nu` mode checks that
+that the sheet tilts in opposite directions and the label returns to rest.
+A press on the grid must leave the sheet still. This mode also checks the
+Git branch label and popover, then reads PTY sizes to verify split direction
+and the Alt override. The `--frost` mode checks the solid menu and
+Preferences backgrounds under Sway. The `--nu` mode checks that
 Nushell runs as the interactive shell and keeps Tab completion and cursor
 editing. The `--exit` mode starts a
 short shell command and checks that its exit closes the pane and the window.

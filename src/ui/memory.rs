@@ -214,7 +214,7 @@ impl Workspace {
             .w(px(280.))
             .max_h(px(220.))
             .occlude();
-        let tokens = self.panel_tokens(cx);
+        let tokens = self.overlay_tokens(cx);
         let (_, _, muted) = meniscus_ui::materials::frost_palette(&tokens);
         let rows = div()
             .p(px(12.))

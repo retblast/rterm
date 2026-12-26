@@ -9,6 +9,7 @@ use std::cell::RefCell;
 use std::sync::Arc;
 
 use gpui::{prelude::*, *};
+use meniscus_ui::materials;
 
 use crate::{
     settings::{
@@ -400,16 +401,13 @@ impl Preferences {
     }
 }
 
-const INK: u32 = 0x22303b;
-const SOFT: u32 = 0x55636f;
-
-fn section(title: &str) -> Div {
+fn section(title: &str, muted: Rgba) -> Div {
     div()
         .pt(px(16.))
         .pb(px(5.))
         .text_size(px(11.))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(SOFT))
+        .text_color(muted)
         .child(title.to_uppercase())
 }
 
@@ -440,7 +438,8 @@ impl Render for Preferences {
             self.settings.reduce_transparency,
             theme_blur,
         );
-        meniscus_ui::compositor::configure_window(window, &tokens, false);
+        meniscus_ui::compositor::configure_window(window, &tokens, true);
+        let (_, ink, muted) = materials::frost_palette(&tokens);
 
         // ---- Header ---------------------------------------------------------
         // Block the header drag on the close button before the pebble handles
@@ -450,7 +449,7 @@ impl Render for Preferences {
             .child(meniscus_ui::button::icon_button(
                 "close-preferences",
                 "Close preferences",
-                Icon::Close.draw(15., rgb(INK)),
+                Icon::Close.draw(15., ink),
                 None,
                 true,
                 &tokens,
@@ -624,7 +623,7 @@ impl Render for Preferences {
                     .px(px(10.))
                     .py(px(2.))
                     .text_size(px(11.))
-                    .text_color(rgb(SOFT))
+                    .text_color(muted)
                     .child(
                         "Applies to new sessions. Running terminals keep their current history.",
                     ),
@@ -636,11 +635,10 @@ impl Render for Preferences {
             let row = 22 + index;
             let capturing_this = self.capturing == Some(*action);
             let action = *action;
-            let current = shortcut_label(self.settings.keybindings.get(action));
             let shortcut = if capturing_this {
                 "Press keys…".to_owned()
             } else {
-                current.clone()
+                shortcut_label(self.settings.keybindings.get(action))
             };
             let mut item = meniscus_ui::row::Row::new(format!("binding-{index}"), *label)
                 .role(Role::Button)
@@ -654,7 +652,12 @@ impl Render for Preferences {
                     cx.notify();
                 }));
             item = if capturing_this {
-                item.state(meniscus_ui::theme::ControlState::Focused)
+                item.aria_active_descendant()
+                    .state(meniscus_ui::theme::ControlState::Focused)
+            } else if selected == row && self.capturing.is_none() {
+                item.aria_active_descendant()
+                    .aria_keyshortcuts("Enter Space")
+                    .selected(true)
             } else {
                 item.selected(selected == row)
             };
@@ -671,18 +674,19 @@ impl Render for Preferences {
                     .px(px(14.))
                     .py(px(7.))
                     .text_size(px(11.))
-                    .text_color(rgb(0x8b1e2d))
-                    .bg(rgba(0xc23b221f))
+                    .text_color(materials::to_rgba(tokens.colors.danger))
+                    .bg(materials::to_rgba(tokens.colors.danger_wash))
                     .child(message)
             });
 
+        let viewport = window.viewport_size();
         let content = div()
             .id("preferences")
             .relative()
-            .size_full()
+            .w(viewport.width)
+            .h(viewport.height)
             .flex()
             .flex_col()
-            .text_color(rgb(INK))
             .font_family(crate::fonts::configured().ui.clone())
             .text_size(px(13.))
             .track_focus(&self.focus)
@@ -701,11 +705,11 @@ impl Render for Preferences {
                 )
                 .px(px(12.))
                 .pb(px(16.))
-                .child(section("Text"))
+                .child(section("Text", muted))
                 .child(text_row)
-                .child(section("Palette"))
+                .child(section("Palette", muted))
                 .child(palette_rows)
-                .child(section("Reduce"))
+                .child(section("Reduce", muted))
                 .child(toggle_row(
                     "High contrast",
                     high_contrast,
@@ -724,13 +728,13 @@ impl Render for Preferences {
                     8,
                     SettingsUpdate::SetReduceMotion,
                 ))
-                .child(section("Notifications"))
+                .child(section("Notifications", muted))
                 .child(notify_row)
-                .child(section("Status bar"))
+                .child(section("Status bar", muted))
                 .child(status_rows)
-                .child(section("Scrollback"))
+                .child(section("Scrollback", muted))
                 .child(history_section)
-                .child(section("Keyboard shortcuts"))
+                .child(section("Keyboard shortcuts", muted))
                 .child(binding_rows)
                 .child(
                     div().px(px(4.)).pb(px(4.)).child(
@@ -746,18 +750,9 @@ impl Render for Preferences {
                     ),
                 ),
             );
-        // Opaque windows need a square backing behind the card corners.
-        let (background, _, _) = meniscus_ui::materials::frost_palette(&tokens);
-        div()
-            .size_full()
-            .when(tokens.uses_solid_fallbacks(), |window| {
-                window.bg(background)
-            })
-            .child(meniscus_ui::panel::frost_panel(
-                "preferences-surface",
-                1.,
-                content.when(high_contrast, |body| body.bg(rgb(0xffffff))),
-                &tokens,
-            ))
+        meniscus_ui::compositor::overlay_layer(
+            window,
+            meniscus_ui::panel::frost_panel("preferences-surface", 1., content, &tokens),
+        )
     }
 }

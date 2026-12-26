@@ -105,7 +105,7 @@ impl Workspace {
         if panel.pane != self.active {
             return None;
         }
-        let tokens = self.panel_tokens(cx);
+        let tokens = self.overlay_tokens(cx);
         let (_, _, muted) = meniscus_ui::materials::frost_palette(&tokens);
         let mut rows = meniscus_ui::controls::reveal_focus(
             div()

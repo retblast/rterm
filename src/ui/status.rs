@@ -195,7 +195,11 @@ impl Workspace {
                 } else {
                     format!("Git branch {}", branch.name)
                 };
-                let colour = if detached { rgb(0x9a5b00) } else { ink };
+                let colour = if detached && !self.high_contrast {
+                    meniscus_ui::materials::to_rgba(tokens.colors.warning)
+                } else {
+                    ink
+                };
                 let branch_content = div()
                     .flex()
                     .flex_row()
@@ -332,7 +336,7 @@ impl Workspace {
                             &tokens,
                             cx.listener(move |view, _, window, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(pid.to_string()));
-                                view.show_toast("PID copied", cx);
+                                view.show_toast("PID copied", "", cx);
                                 view.focus_grid(window, cx);
                             }),
                         ))

@@ -603,23 +603,28 @@ def split_button_session(home, _pid, pointer):
         return spans[0][1] - spans[0][0] if spans else 0
 
     def tab_face():
-        # Sample the straight part of the first tab's left edge at two
-        # heights. A tilt moves the pressed end farther inward.
-        red = pixels("0,16 72x20")[::3]
+        # A deliberate tab press tilts the whole folder. Measure its left
+        # edge far from the rounded ends and the terminal prompt.
+        red = pixels("0,16 72x840")[::3]
 
-        def edge(rows):
-            return sum(red[y * 72 + x] < 120 for y in rows for x in range(12))
+        def edge(y):
+            start = (y - 16) * 72
+            return next(x for x in range(32) if red[start + x] < 120)
 
-        slope = edge(range(6)) - edge(range(14, 20))
         label = bytes(
             red[y * 72 + x] > 128 for y in range(20) for x in range(16, 70)
         )
-        return slope, label
+        return (edge(90), edge(850)), label
 
     time.sleep(0.8)
     pointer.move(130, 160)
+    stationary, _ = tab_face()
     pointer.button(True)
-    pointer.button(False)
+    try:
+        capture("grid-held")
+        assert tab_face()[0] == stationary, "Grid press moved the folder"
+    finally:
+        pointer.button(False)
     wait_for(lambda: first_width() > 0, "footer text")
     time.sleep(0.3)
     plain = clusters()
@@ -635,7 +640,8 @@ def split_button_session(home, _pid, pointer):
         try:
             capture(f"tab-{side}-held")
             tilt, pressed = tab_face()
-            assert (tilt - rest) * direction > 0, (side, rest, tilt)
+            delta = (tilt[1] - rest[1]) - (tilt[0] - rest[0])
+            assert delta * direction > 0, (side, rest, tilt)
             assert pressed != label, "Tab label stayed fixed during pressure"
         finally:
             pointer.button(False)
@@ -753,9 +759,16 @@ def split_button_session(home, _pid, pointer):
 
     click_split()
     if os.environ.get("RTERM_MAX_PANES", "4") == "4":
-        time.sleep(0.6)
-        shells(4)
-        print("Split button toggle, Alt arm and git footer passed")
+        # The pane-limit toast sits above the footer. Probe the empty
+        # lower padding so text, icons and split dividers cannot mask it.
+        def toast_visible():
+            return pixels("650,863 60x1") == bytes.fromhex("f6f8fb") * 60
+
+        wait_for(toast_visible, "pane-limit toast")
+        capture("pane-limit", 0)
+        wait_for(lambda: not toast_visible(), "pane-limit toast expiry")
+        assert len(shells(4)) == 4, "Pane limit did not prevent a split"
+        print("Split button toggle, Alt arm, pane limit and git footer passed")
         return
     shells(5)
     toggled = size("size-toggled")
@@ -2078,7 +2091,7 @@ def command_state_session(home, _pid, pointer):
 
 
 def frost_session(home, _pid, pointer):
-    """Check that the menu softens a sharp colour boundary in the grid."""
+    """Check the solid frost fallback on Sway without a material manager."""
     def dialog_nodes():
         def visit(node):
             yield node
@@ -2135,23 +2148,14 @@ def frost_session(home, _pid, pointer):
         return [green[y - 215] for y in (219, 233, 241, 253)]
 
     assert green_samples() == [0, 0, 255, 255], "Missing sharp grid boundary"
-    def settled_blur():
-        levels = green_samples()
-        # Meniscus frost is translucent; blur must still lighten the red
-        # side and spread the red/cyan edge across the samples.
-        return min(levels) > 140 and all(
-            b - a >= 2 for a, b in zip(levels, levels[1:])
-        )
 
+    # Sway cannot sample the base layer under an in-window overlay. The
+    # shared solid frost face must hide both sides of the grid boundary.
+    frost = bytes.fromhex("f6f8fb")
     key("-k", "F10")
-    # Intermediate frame: capture the card mid-emerge.
     capture("glass-emerging", 0.15)
-    wait_for(settled_blur, "settled blurred panel")
+    wait_for(lambda: green_samples() == [frost[1]] * 4, "solid menu over grid")
     capture("glass", 0)
-    levels = green_samples()
-    print("Menu green samples", levels, flush=True)
-    # The two intermediate steps distinguish blur from a translucent tint.
-    assert settled_blur(), f"Missing frosted transition: {levels}"
 
     for n in (4, 5, 6, 3):
         scale = n / 3
@@ -2167,12 +2171,12 @@ def frost_session(home, _pid, pointer):
     # panel to repaint before sampling it.
     key("-k", "Home", *(["-k", "Down"] * 7), "-k", "Return")
     wait_for(
-        lambda: solid(bytes.fromhex("f6f8fb")), "opaque panel after reduced transparency"
+        lambda: solid(frost), "opaque panel after reduced transparency"
     )
     capture("reduced-transparency")
     key("-k", "Return", "-k", "Up", "-k", "Return")
     wait_for(
-        lambda: solid(bytes.fromhex("ffffff")), "opaque panel in high contrast"
+        lambda: solid(frost), "opaque panel in high contrast"
     )
     capture("high-contrast")
     key("-k", "Return", "-k", "Escape")
@@ -3343,7 +3347,7 @@ if __name__ == "__main__":
         "--drops", action="store_true", help="check a real file drop into the pane"
     )
     modes.add_argument(
-        "--frost", action="store_true", help="check native popup blur and capture fallbacks"
+        "--frost", action="store_true", help="check opaque popup and preferences fallbacks on Sway"
     )
     modes.add_argument(
         "--keys", action="store_true", help="test terminal and chrome keyboard routing"

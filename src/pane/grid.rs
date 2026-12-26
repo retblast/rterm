@@ -222,20 +222,6 @@ impl Pane {
         self.bounds = Some(b);
     }
 
-    /// Bounds of the grid as it was last painted, in window coordinates.
-    pub(crate) fn grid_bounds(&self) -> Option<Bounds<Pixels>> {
-        self.bounds
-    }
-
-    /// Paint the grid again with the measured geometry. A backdrop pass uses
-    /// this to copy the terminal into an offscreen surface, so the copy
-    /// matches the pixels already on screen. Only the intersection of the
-    /// pane with `visible` is painted; rows, columns and runs outside it
-    /// are skipped before any text shaping.
-    pub(crate) fn paint_backdrop(&self, w: &mut Window, cx: &mut App, visible: Bounds<Pixels>) {
-        self.paint_cells(w, cx, visible);
-    }
-
     fn paint_cells(&self, w: &mut Window, cx: &mut App, visible: Bounds<Pixels>) {
         let Some(b) = self.bounds else { return };
         let clip = b.intersect(&visible);

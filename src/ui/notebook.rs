@@ -1,9 +1,7 @@
 //! Notebook geometry and Meniscus-backed terminal tabs.
 //!
-//! Meniscus owns the grouped tab layout, overflow window, drag reorder hook,
-//! Alt-hover reveal, title marquee and tab styling. This module keeps only
-//! rterm's terminal-specific data mapping and the sheet surface below the
-//! strip.
+//! The shared folder owns the strip, sheet outline, shadow and scrolling.
+//! The workspace supplies pane content and preserves group identity on drag.
 use super::{
     Axis, Command, Popup, Workspace,
     controls::Icon,
@@ -12,7 +10,7 @@ use super::{
 use gpui::{prelude::*, *};
 use meniscus_core::theme::Tokens;
 use meniscus_ui::theme::tab::{
-    GroupedTabEntry, GroupedTabPane, GroupedTabStrip, TabStyle, grouped_tabs,
+    GroupedTabEntry, GroupedTabPane, GroupedTabStrip, TabStyle, grouped_tabs_folder,
 };
 use std::time::Duration;
 
@@ -41,6 +39,7 @@ pub(super) fn terminal_style(tokens: &Tokens) -> TabStyle {
         inactive
     };
     TabStyle::from_tokens(tokens)
+        .with_height(HEADER - GUTTER)
         .with_selected_face(terminal)
         .with_selected_ink(terminal_text)
         .with_inactive_face(inactive)
@@ -150,24 +149,7 @@ pub(super) fn cycle(groups: &[Group], active: PaneId, reverse: bool) -> PaneId {
 }
 
 impl Workspace {
-    pub(super) fn strip(&mut self, window: &Window, cx: &Context<Self>) -> Div {
-        let tokens = self.meniscus_tokens(cx);
-        if self.groups.is_empty() {
-            return div()
-                .flex()
-                .flex_none()
-                .items_end()
-                .relative()
-                .h(px(HEADER))
-                .child(div().ml(px(10.)).mb(px(1.)).child(self.tool_focus(
-                    Command::New,
-                    "New terminal",
-                    Icon::Plus,
-                    &self.toolbar,
-                    &tokens,
-                    cx,
-                )));
-        }
+    fn grouped_strip(&self, tokens: &Tokens, cx: &Context<Self>) -> GroupedTabStrip {
         let groups = groups(self);
         let active = groups
             .iter()
@@ -178,7 +160,7 @@ impl Workspace {
             .iter()
             .position(|pane| *pane == self.active)
             .unwrap_or(0);
-        let style = terminal_style(&tokens);
+        let style = terminal_style(tokens);
         let weak = cx.weak_entity();
         let reveal = self.grouped_reveal.clone();
         let entries: Vec<GroupedTabEntry> = groups
@@ -227,58 +209,95 @@ impl Workspace {
                 }
             })
             .collect();
-        let lookup: Vec<(SharedString, TabId)> = groups
-            .iter()
-            .map(|group| (group.id.value().to_string().into(), group.id))
-            .collect();
-        let reorder_weak = weak.clone();
-        let cycle_weak = weak.clone();
         let reveal_weak = weak;
-        let strip = GroupedTabStrip::new("tabs", "Sessions", entries, style)
+        GroupedTabStrip::new("tabs", "Sessions", entries, style)
             .active(active, active_pane)
             .with_reveal(reveal)
-            .with_reorder(move |dragged, target, _window, cx| {
-                let dragged = lookup
-                    .iter()
-                    .find(|(id, _)| id.as_ref() == dragged.as_ref())
-                    .map(|(_, id)| *id);
-                let target = lookup
-                    .iter()
-                    .find(|(id, _)| id.as_ref() == target.as_ref())
-                    .map(|(_, id)| *id);
-                if let (Some(dragged), Some(target)) = (dragged, target) {
-                    let _ = reorder_weak.update(cx, |view, cx| {
-                        view.reorder_group(dragged, target);
-                        cx.notify();
-                    });
-                }
-            })
-            .with_cycle(move |backward, window, cx| {
-                let _ = cycle_weak.update(cx, |view, cx| {
-                    view.execute(Command::Cycle(backward), window, cx);
-                });
-            })
             .with_reveal_change(move |_window, cx| {
                 let _ = reveal_weak.update(cx, |_, cx| cx.notify());
-            });
-        let tabs = div()
-            .flex_none()
-            .child(grouped_tabs(strip, &tokens, window, cx));
-        let strip = div()
-            .flex()
-            .flex_none()
-            .items_end()
-            .relative()
-            .h(px(HEADER))
-            .child(tabs)
-            .child(div().ml(px(10.)).mb(px(1.)).child(self.tool_focus(
+            })
+    }
+
+    fn new_terminal_button(&self, tokens: &Tokens, cx: &Context<Self>) -> Div {
+        let ink = meniscus_ui::materials::bar_inks(tokens).0;
+        // F6 enters this group. The Pebble is its only tab stop.
+        div()
+            .ml(px(10.))
+            .mb(px(1.))
+            .track_focus(&self.toolbar)
+            .tab_group()
+            .child(self.icon_button(
                 Command::New,
                 "New terminal",
-                Icon::Plus,
-                &self.toolbar,
-                &tokens,
+                Icon::Plus.draw(16., ink),
+                tokens,
                 cx,
-            )));
+            ))
+    }
+
+    fn hovered_tab(&self) -> Option<TabId> {
+        let hovered = self.grouped_reveal.hovered_group()?;
+        let id = hovered.parse::<u64>().ok()?;
+        self.groups
+            .iter()
+            .map(|group| group.id)
+            .find(|group| group.value() == id)
+    }
+
+    pub(super) fn notebook(
+        &mut self,
+        window: &Window,
+        tokens: &Tokens,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let host = div().w_full().flex_none().pt(px(GUTTER));
+        if self.groups.is_empty() {
+            return host.child(self.new_terminal_button(tokens, cx));
+        }
+        self.grouped_reveal
+            .update(window, tokens.preferences().reduced_motion, true);
+        let tools = self.folder_tools(window, tokens, cx);
+        let strip = self.grouped_strip(tokens, cx).with_trailing(tools);
+        let folder = grouped_tabs_folder(
+            strip,
+            self.sheet(window, cx),
+            |_, window, _| window.start_window_move(),
+            tokens,
+            window,
+            cx,
+        );
+        // The folder API reports hovered group IDs, but does not forward
+        // GroupedTabStrip::on_reorder. Keep drag handling independent of
+        // pane widths, scroll offsets and the shared close buttons.
+        host.on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|view, event: &MouseDownEvent, _, _| {
+                if event.position.y < px(HEADER) {
+                    view.pressed_group = view.hovered_tab();
+                }
+            }),
+        )
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(|view, event: &MouseUpEvent, _, cx| {
+                if let Some(from) = view.pressed_group.take()
+                    && event.position.y < px(HEADER)
+                    && let Some(to) = view.hovered_tab()
+                    && from != to
+                {
+                    view.reorder_group(from, to);
+                    cx.notify();
+                }
+            }),
+        )
+        .on_mouse_up_out(
+            MouseButton::Left,
+            cx.listener(|view, _, _, _| view.pressed_group = None),
+        )
+        .child(folder)
+    }
+
+    fn folder_tools(&mut self, window: &Window, tokens: &Tokens, cx: &Context<Self>) -> Div {
         let effective = self.split_effective_axis(window.modifiers().alt);
         self.note_split_axis(effective);
         let label = if effective == Axis::Columns {
@@ -288,7 +307,7 @@ impl Workspace {
         };
         let angle_from = self.split_icon_from;
         let angle_to = self.split_icon_to;
-        let (ink, _) = meniscus_ui::materials::bar_inks(&tokens);
+        let (ink, _) = meniscus_ui::materials::bar_inks(tokens);
         let icon = Icon::Columns.draw(16., ink);
         let icon = if self.settings.reduce_motion {
             icon.with_transformation(Transformation::rotate(radians(angle_to)))
@@ -304,18 +323,16 @@ impl Workspace {
             )
             .into_any_element()
         };
-        strip
-            .child(div().flex_1().min_w_0().h_full().on_mouse_down(
-                MouseButton::Left,
-                |_, window, _| {
-                    window.start_window_move();
-                },
-            ))
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(5.))
+            .child(self.new_terminal_button(tokens, cx))
             .child(
                 div()
                     .id("split-tool")
                     .flex_none()
-                    .mb(px(5.))
                     .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
                     .on_hover(cx.listener(|view, hover, _, cx| {
                         if view.split_hovered != *hover {
@@ -323,15 +340,15 @@ impl Workspace {
                             cx.notify();
                         }
                     }))
-                    .child(self.icon_button(Command::SplitToggle, label, icon, &tokens, cx)),
+                    .child(self.icon_button(Command::SplitToggle, label, icon, tokens, cx)),
             )
-            .child(div().ml(px(5.)).mb(px(5.)).child(self.icon_button(
+            .child(self.icon_button(
                 Command::Show(Popup::Menu),
                 "Menu",
                 Icon::Menu.draw(16., ink),
-                &tokens,
+                tokens,
                 cx,
-            )))
+            ))
     }
 }
 
