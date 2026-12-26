@@ -111,7 +111,7 @@ documented in [shared appearance](interop/appearance.md).
 ## Shared controls
 
 rterm pins `meniscus-core`, `meniscus-client` and `meniscus-ui` 0.3.0 to
-`959de8d17dd43ca66ccda74e91f052078980d002`. Both `gpui` and `gpui_platform`
+`d8dd436b7818612275b9716334f33b5434d3875a`. Both `gpui` and `gpui_platform`
 use the same revision as the Meniscus lockfile,
 `32e777506226813e1a20199347e121230894e21e`.
 
@@ -122,7 +122,10 @@ own surface hint. Meniscus selects the solid fallback when blur is
 unavailable, transparency is reduced or high contrast is on.
 
 - `tab::grouped_tabs_folder` owns the shared outline, shadow, edge fades,
-  scrolling and tab pressure. The grid and dividers use
+  scrolling and tab pressure. The selected tab and sheet share the active
+  pane's background. The sheet uses the tab panel radius and hides overflow.
+  GPUI clips child paint to rectangular bounds, so the grid keeps its
+  existing inset from the rounded corners. The grid and dividers use
   `controls::block_panel_press` so only a tab press can tilt the sheet.
 - `button::icon_button`, `button::button` and `pebble::button` share the
   Pebble face and spring. Momentary actions pass `None`. Toggles pass

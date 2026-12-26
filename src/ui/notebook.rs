@@ -20,12 +20,15 @@ pub(super) const STATUS: f32 = 40.;
 /// Corner radius of the sheet.
 pub(super) const SHEET_RADIUS: f32 = 10.;
 
-/// Tab style for a terminal notebook. The dark terminal surface uses
-/// `TabStyle` directly instead of cloning Meniscus tokens or hiding the
-/// paper face.
-pub(super) fn terminal_style(tokens: &Tokens) -> TabStyle {
-    let terminal = tokens.colors.terminal;
-    let terminal_text = tokens.colors.terminal_text;
+/// Use the active frame's palette once the terminal has published a snapshot.
+fn terminal_style(tokens: &Tokens, palette: Option<(u32, u32)>) -> TabStyle {
+    let color = |rgb: u32| {
+        let [_, red, green, blue] = rgb.to_be_bytes();
+        meniscus_core::theme::Color::from_rgb(red, green, blue)
+    };
+    let (terminal, terminal_text) = palette
+        .map(|(background, foreground)| (color(background), color(foreground)))
+        .unwrap_or((tokens.colors.terminal, tokens.colors.terminal_text));
     let inactive = meniscus_core::theme::Color::from_rgb(0x1e, 0x1e, 0x1e);
     let high_contrast = tokens.preferences().high_contrast;
     let edge = if high_contrast {
@@ -72,7 +75,7 @@ impl NotebookSurface {
     /// not darken the tab faces.
     pub fn sheet_shadow(self, viewport: Size<Pixels>, tokens: &Tokens) -> Div {
         let style = match self {
-            Self::Terminal => terminal_style(tokens),
+            Self::Terminal => terminal_style(tokens, None),
             Self::Editor => TabStyle::from_tokens(tokens),
         };
         let shadows: Vec<BoxShadow> = style
@@ -160,7 +163,12 @@ impl Workspace {
             .iter()
             .position(|pane| *pane == self.active)
             .unwrap_or(0);
-        let style = terminal_style(tokens);
+        let palette = self
+            .current()
+            .read(cx)
+            .frame()
+            .map(|frame| (frame.theme_background, frame.theme_foreground));
+        let style = terminal_style(tokens, palette);
         let weak = cx.weak_entity();
         let reveal = self.grouped_reveal.clone();
         let entries: Vec<GroupedTabEntry> = groups
@@ -182,6 +190,10 @@ impl Workspace {
                             id: pane_id.value().to_string().into(),
                             label: title.clone().into(),
                             icon: None,
+                            leading: None,
+                            status: None,
+                            accessory: None,
+                            middle_click_close: false,
                             on_select: Box::new(move |_, window, cx| {
                                 let _ = select_weak.update(cx, |view, cx| {
                                     view.execute(Command::Select(pane_id), window, cx);
@@ -258,9 +270,10 @@ impl Workspace {
             .update(window, tokens.preferences().reduced_motion, true);
         let tools = self.folder_tools(window, tokens, cx);
         let strip = self.grouped_strip(tokens, cx).with_trailing(tools);
+        let sheet = self.sheet(window, &strip.style, cx);
         let folder = grouped_tabs_folder(
             strip,
-            self.sheet(window, cx),
+            sheet,
             |_, window, _| window.start_window_move(),
             tokens,
             window,
@@ -355,6 +368,22 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use crate::ui::tree::{PaneId, TabId};
+
+    #[test]
+    fn terminal_sheet_follows_the_active_palette() {
+        use meniscus_core::theme::Color;
+
+        let tokens = crate::theme::meniscus_tokens(0x3584e4, false, false, false, true);
+        let initial = super::terminal_style(&tokens, None);
+        assert_eq!(initial.selected_face, tokens.colors.terminal);
+
+        let style = super::terminal_style(&tokens, Some((0xfaf3e1, 0x123456)));
+        assert_eq!(style.selected_face, Color::from_rgb(0xfa, 0xf3, 0xe1));
+        assert_eq!(style.selected_ink, Color::from_rgb(0x12, 0x34, 0x56));
+        assert_eq!(style.panel_edge, style.selected_face);
+        assert_eq!(style.selected_edge, style.selected_face);
+        assert_eq!(style.panel_radius, super::SHEET_RADIUS);
+    }
 
     #[test]
     fn grouped_tabs_remain_whole_and_restore_focus() {

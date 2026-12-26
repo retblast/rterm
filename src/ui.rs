@@ -915,6 +915,8 @@ impl Workspace {
                 pane.exited(),
                 pane.frame().and_then(|f| f.foreground.clone()),
                 pane.frame()
+                    .map(|f| (f.theme_background, f.theme_foreground)),
+                pane.frame()
                     .map(|f| (f.command.status, f.command.exit_code, f.command.seq)),
                 pane.cwd(),
                 pane.search_error(),
@@ -1566,7 +1568,12 @@ impl Workspace {
             )
     }
 
-    fn sheet(&self, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn sheet(
+        &self,
+        window: &Window,
+        style: &meniscus_ui::theme::tab::TabStyle,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         // Only presses on a tab may tilt the folder. Grid selection and
         // divider drags keep their window coordinates for the whole gesture.
         let height = (window.viewport_size().height - px(HEADER + STATUS)).max(px(0.));
@@ -1576,6 +1583,8 @@ impl Workspace {
                 .relative()
                 .w_full()
                 .h(height)
+                .bg(meniscus_ui::materials::to_rgba(style.selected_face))
+                .rounded(px(style.panel_radius))
                 .overflow_hidden(),
         );
         if let Some(zoomed) = self.zoom.pane()

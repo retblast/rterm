@@ -2901,7 +2901,7 @@ dependencies = [
 [[package]]
 name = "meniscus-client"
 version = "0.3.0"
-source = "git+https://github.com/retblast/meniscus.git?rev=959de8d17dd43ca66ccda74e91f052078980d002#959de8d17dd43ca66ccda74e91f052078980d002"
+source = "git+https://github.com/retblast/meniscus.git?rev=d8dd436b7818612275b9716334f33b5434d3875a#d8dd436b7818612275b9716334f33b5434d3875a"
 dependencies = [
  "async-channel",
  "async-io",
@@ -2915,7 +2915,7 @@ dependencies = [
 [[package]]
 name = "meniscus-core"
 version = "0.3.0"
-source = "git+https://github.com/retblast/meniscus.git?rev=959de8d17dd43ca66ccda74e91f052078980d002#959de8d17dd43ca66ccda74e91f052078980d002"
+source = "git+https://github.com/retblast/meniscus.git?rev=d8dd436b7818612275b9716334f33b5434d3875a#d8dd436b7818612275b9716334f33b5434d3875a"
 dependencies = [
  "derive_more",
  "serde",
@@ -2926,7 +2926,7 @@ dependencies = [
 [[package]]
 name = "meniscus-ui"
 version = "0.3.0"
-source = "git+https://github.com/retblast/meniscus.git?rev=959de8d17dd43ca66ccda74e91f052078980d002#959de8d17dd43ca66ccda74e91f052078980d002"
+source = "git+https://github.com/retblast/meniscus.git?rev=d8dd436b7818612275b9716334f33b5434d3875a#d8dd436b7818612275b9716334f33b5434d3875a"
 dependencies = [
  "accesskit 0.24.1",
  "chrono",
