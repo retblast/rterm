@@ -38,6 +38,15 @@ pub(crate) fn meniscus_tokens(
     meniscus_core::theme::Tokens::new(meniscus_core::theme::Meniscus::default(), prefs)
 }
 
+/// Map a boolean blur report to the Meniscus capability enum.
+pub(crate) fn blur_capability(supported: bool) -> meniscus_core::theme::BlurCapability {
+    if supported {
+        meniscus_core::theme::BlurCapability::Supported
+    } else {
+        meniscus_core::theme::BlurCapability::Unsupported
+    }
+}
+
 pub struct Theme {
     pub accent: u32,
     pub blur: bool,
