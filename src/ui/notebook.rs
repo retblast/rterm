@@ -270,7 +270,7 @@ impl Workspace {
             .update(window, tokens.preferences().reduced_motion, true);
         let tools = self.folder_tools(window, tokens, cx);
         let strip = self.grouped_strip(tokens, cx).with_trailing(tools);
-        let sheet = self.sheet(window, &strip.style, cx);
+        let sheet = self.sheet(&strip.style, cx);
         let folder = grouped_tabs_folder(
             strip,
             sheet,

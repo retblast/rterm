@@ -117,6 +117,8 @@ pub struct Pane {
     images: RefCell<HashMap<u32, ImageTexture>>,
     /// Cached git branch of the session directory.
     git: crate::git::Watcher,
+    /// Whether pane bound transitions snap at once instead of easing.
+    reduce_motion: bool,
 }
 
 impl Pane {
@@ -313,6 +315,7 @@ impl Pane {
             geometry: Geometry::default(),
             bounds: None,
             selection: None,
+            reduce_motion: false,
             retain_selection_on_resize: false,
             dragging: false,
             reported: None,
@@ -628,6 +631,13 @@ impl Pane {
         self.font_size =
             (base + offset).clamp(FONT_SIZE_MIN.round() as i32, FONT_SIZE_MAX.round() as i32);
         cx.notify()
+    }
+
+    /// Sets whether pane bound transitions snap at once instead of easing.
+    ///
+    /// Applied live from the reduced motion preference.
+    pub(crate) fn set_reduce_motion(&mut self, value: bool) {
+        self.reduce_motion = value;
     }
 
     /// Returns the launch specification for a new tab or split next to

@@ -111,7 +111,7 @@ documented in [shared appearance](interop/appearance.md).
 ## Shared controls
 
 rterm pins `meniscus-core`, `meniscus-client` and `meniscus-ui` 0.3.0 to
-`d8dd436b7818612275b9716334f33b5434d3875a`. Both `gpui` and `gpui_platform`
+`21a947909165bad746d14db4bc6a6b82ca87fb03`. Both `gpui` and `gpui_platform`
 use the same revision as the Meniscus lockfile,
 `32e777506226813e1a20199347e121230894e21e`.
 

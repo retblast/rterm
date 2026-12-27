@@ -756,8 +756,10 @@ impl Workspace {
         self.status = status::Status::from_fields(&self.settings.status_fields);
         self.notifications = notify::Settings::from_preferences(&self.settings);
         for tab in &self.tabs {
-            tab.pane
-                .update(cx, |pane, cx| pane.set_font_size(font_size, cx));
+            tab.pane.update(cx, |pane, cx| {
+                pane.set_reduce_motion(self.settings.reduce_motion);
+                pane.set_font_size(font_size, cx);
+            });
         }
         cx.notify();
     }
@@ -1025,7 +1027,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let preferences = self.preferences_for(&spec, directory_fallback, launch_fallback);
-        let pane = cx.new(|cx| Pane::new_with_preferences(spec, preferences, window, cx));
+        let reduce_motion = self.settings.reduce_motion;
+        let pane = cx.new(|cx| {
+            let mut pane = Pane::new_with_preferences(spec, preferences, window, cx);
+            pane.set_reduce_motion(reduce_motion);
+            pane
+        });
         // The textures of the images live in the windows of the app.
         // They are released when the pane goes away.
         cx.observe_release(&pane, |_, pane, cx| {
@@ -1570,20 +1577,20 @@ impl Workspace {
 
     fn sheet(
         &self,
-        window: &Window,
         style: &meniscus_ui::theme::tab::TabStyle,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         // Only presses on a tab may tilt the folder. Grid selection and
         // divider drags keep their window coordinates for the whole gesture.
-        let height = (window.viewport_size().height - px(HEADER + STATUS)).max(px(0.));
+        // The folder element paints the unified sheet fill across ear + sheet,
+        // so no redundant opaque background is set here.
         let sheet = meniscus_ui::controls::block_panel_press(
             div()
                 .id("terminal-sheet")
                 .relative()
                 .w_full()
-                .h(height)
-                .bg(meniscus_ui::materials::to_rgba(style.selected_face))
+                .flex_1()
+                .min_h_0()
                 .rounded(px(style.panel_radius))
                 .overflow_hidden(),
         );
