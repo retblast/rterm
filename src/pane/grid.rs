@@ -1,6 +1,8 @@
 use super::*;
 use crate::core::{Cell, graphics};
 use ::image::{Frame, RgbaImage};
+use meniscus_ui::smooth_resize::SmoothResize;
+use std::time::Instant;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Position {
@@ -104,6 +106,13 @@ pub(super) struct Geometry {
     pub rows: u16,
     physical: (u16, u16),
     pub anchor: Position,
+    /// Tracks the eased transition toward the latest target bounds.
+    smooth_resize: SmoothResize,
+    /// The last settled size returned by `update_resize`, so a settled size is
+    /// only reported once.
+    last_settled_size: Option<Size<Pixels>>,
+    /// The last grid dimensions committed to the PTY.
+    last_committed: Option<(u16, u16, (u16, u16))>,
 }
 
 impl Geometry {
@@ -111,6 +120,39 @@ impl Geometry {
         if self.rows > 0 {
             session.resize_pixels(self.cols, self.rows, self.physical.0, self.physical.1)
         }
+    }
+
+    /// Retarget the smooth resize toward `bounds` and return the size to
+    /// commit to the PTY once the transition settles, or `None` while
+    /// animating. Under reduced motion the transition snaps immediately.
+    ///
+    /// The returned size differs from the last committed size, so a
+    /// settled size is committed exactly once.
+    fn update_resize(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        now: Instant,
+        reduced_motion: bool,
+    ) -> Option<Size<Pixels>> {
+        self.smooth_resize.resize_to(bounds, now, reduced_motion);
+        self.smooth_resize.tick(now);
+        let settled = self.smooth_resize.settled_size();
+        if settled.is_some() && settled != self.last_settled_size {
+            self.last_settled_size = settled;
+            return settled;
+        }
+        None
+    }
+
+    /// The current eased bounds of the in-flight transition, or the
+    /// target bounds once settled.
+    fn current_bounds(&self) -> Bounds<Pixels> {
+        self.smooth_resize.current()
+    }
+
+    /// The smooth-resize tracker for this pane.
+    fn smooth_resize(&self) -> &SmoothResize {
+        &self.smooth_resize
     }
     pub fn position(&self, p: Point<Pixels>) -> Position {
         Position {
@@ -179,13 +221,46 @@ impl Layer {
 
 impl Pane {
     pub(super) fn paint(&mut self, b: Bounds<Pixels>, w: &mut Window, cx: &mut App) {
-        self.measure(b, w);
+        let now = Instant::now();
+        // Never ease the grid while a selection is held: snap to the target
+        // so the cells stay put for the duration of the gesture.
+        let reduced = self.reduce_motion || self.selection.is_some();
+        let settled = self.geometry.update_resize(b, now, reduced);
+        let _ = self.measure(self.geometry.current_bounds(), w);
+        if settled.is_some() {
+            // Commit the PTY resize only once the transition settles, even if
+            // intermediate animation frames already stepped cols/rows.
+            let grid = (
+                self.geometry.cols,
+                self.geometry.rows,
+                self.geometry.physical,
+            );
+            if Some(grid) != self.geometry.last_committed {
+                if let Some(session) = &self.session {
+                    self.geometry.resize(session);
+                }
+                self.geometry.last_committed = Some(grid);
+                if !self.retain_selection_on_resize {
+                    self.selection = None;
+                }
+            }
+        }
+        self.retain_selection_on_resize = false;
+        self.bounds = Some(b);
+        if self.geometry.smooth_resize().is_animating() {
+            w.request_animation_frame();
+        }
         self.paint_cells(w, cx, b);
     }
 
     /// Measure the grid for the given bounds. The measured size drives the
-    /// terminal resize and the cell geometry.
-    fn measure(&mut self, b: Bounds<Pixels>, w: &mut Window) {
+    /// cell geometry.
+    ///
+    /// Returns true when the cell grid (columns, rows, physical cell size)
+    /// changed. The PTY resize is deliberately not committed here: the
+    /// caller commits it only once a smooth resize transition has settled,
+    /// and never while a selection is held.
+    fn measure(&mut self, b: Bounds<Pixels>, w: &mut Window) -> bool {
         let scale = w.scale_factor();
         let font_size = px(self.font_size as f32);
         let system = w.text_system();
@@ -211,29 +286,11 @@ impl Pane {
             rows,
             physical,
             anchor: g.anchor,
+            smooth_resize: g.smooth_resize,
+            last_settled_size: g.last_settled_size,
+            last_committed: g.last_committed,
         };
-        if changed && let Some(session) = &self.session {
-            self.geometry.resize(session);
-            if !self.retain_selection_on_resize {
-                self.selection = None;
-            }
-            self.retain_selection_on_resize = false;
-        }
-        self.bounds = Some(b);
-    }
-
-    /// Bounds of the grid as it was last painted, in window coordinates.
-    pub(crate) fn grid_bounds(&self) -> Option<Bounds<Pixels>> {
-        self.bounds
-    }
-
-    /// Paint the grid again with the measured geometry. A backdrop pass uses
-    /// this to copy the terminal into an offscreen surface, so the copy
-    /// matches the pixels already on screen. Only the intersection of the
-    /// pane with `visible` is painted; rows, columns and runs outside it
-    /// are skipped before any text shaping.
-    pub(crate) fn paint_backdrop(&self, w: &mut Window, cx: &mut App, visible: Bounds<Pixels>) {
-        self.paint_cells(w, cx, visible);
+        changed
     }
 
     fn paint_cells(&self, w: &mut Window, cx: &mut App, visible: Bounds<Pixels>) {
@@ -759,5 +816,42 @@ mod tests {
                 assert_eq!((pos.col, pos.row), (x, y))
             }
         }
+    }
+
+    #[test]
+    fn update_resize_defers_until_settled_and_respects_reduced_motion() {
+        use gpui::{Bounds, size};
+        use std::time::{Duration, Instant};
+
+        let start = Bounds::new(point(px(0.), px(0.)), size(px(400.), px(300.)));
+        let end = Bounds::new(point(px(0.), px(0.)), size(px(640.), px(480.)));
+        let t0 = Instant::now();
+
+        let mut g = Geometry::default();
+        assert_eq!(g.update_resize(start, t0, false), Some(start.size));
+        assert!(!g.smooth_resize().is_animating());
+
+        // Retargeting starts an animation and suppresses PTY commit.
+        let t1 = t0 + Duration::from_millis(10);
+        assert_eq!(g.update_resize(end, t1, false), None);
+        assert!(g.smooth_resize().is_animating());
+
+        // Once settled, commit size is returned exactly once.
+        let t_settled = t1 + Duration::from_secs(1);
+        assert_eq!(g.update_resize(end, t_settled, false), Some(end.size));
+        assert!(!g.smooth_resize().is_animating());
+        assert_eq!(
+            g.update_resize(end, t_settled + Duration::from_millis(16), false),
+            None
+        );
+
+        // Under reduced motion, retargeting snaps and reports immediately.
+        let reduced_end = Bounds::new(point(px(0.), px(0.)), size(px(800.), px(600.)));
+        let t_reduced = t_settled + Duration::from_millis(32);
+        assert_eq!(
+            g.update_resize(reduced_end, t_reduced, true),
+            Some(reduced_end.size)
+        );
+        assert!(!g.smooth_resize().is_animating());
     }
 }

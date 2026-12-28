@@ -105,14 +105,8 @@ impl Workspace {
         if panel.pane != self.active {
             return None;
         }
-        let content_opacity = if self.settings.reduce_motion {
-            progress
-        } else if progress >= 0.92 {
-            1.
-        } else {
-            0.
-        };
-        let tokens = self.panel_tokens(cx);
+        let tokens = self.overlay_tokens(cx);
+        let (_, _, muted) = meniscus_ui::materials::frost_palette(&tokens);
         let mut rows = meniscus_ui::controls::reveal_focus(
             div()
                 .id("branch-rows")
@@ -132,6 +126,7 @@ impl Workspace {
             let pane_id = panel.pane;
             let row = meniscus_ui::row::Row::new(format!("branch-{index}"), row_name)
                 .aria_label(switch_label)
+                .disabled(panel.busy)
                 .on_click(cx.listener(move |view, _, _, cx| {
                     let Some(panel) = view.branch_panel.as_ref() else {
                         return;
@@ -195,23 +190,17 @@ impl Workspace {
             .left(px(70.))
             .w(px(320.))
             .max_h(px(220.))
-            .rounded(px(16.))
+            .occlude();
+        let mut content = div()
             .p(px(12.))
-            .occlude()
             .flex()
             .flex_col()
             .gap(px(6.))
             .text_size(px(12.))
-            .text_color(rgb(0x2e3436));
-        let mut content = div()
-            .flex()
-            .flex_col()
-            .gap(px(6.))
-            .opacity(content_opacity)
             .child(
                 div()
                     .text_size(px(11.))
-                    .text_color(rgb(0x4d5054))
+                    .text_color(muted)
                     .child("Branches".to_owned()),
             )
             .child(rows);
@@ -221,10 +210,10 @@ impl Workspace {
                     .id("branch-panel-message")
                     .aria_label(format!("Status: {message}"))
                     .text_size(px(11.))
-                    .text_color(rgb(0x4d5054))
+                    .text_color(muted)
                     .child(message),
             );
         }
-        Some(self.panel_surface(base, progress, true, cx).child(content))
+        Some(self.panel_surface(base, content, progress, &tokens))
     }
 }

@@ -110,7 +110,8 @@ fn main() -> ExitCode {
         store.map(|store| Arc::new(LayoutService::start_with_windows(store, initial_windows)))
     };
 
-    gpui_platform::application().run(move |cx| {
+    let app = gpui_platform::application().with_assets(meniscus_ui::icons::Assets);
+    app.run(move |cx| {
         theme::install(cx);
 
         let root = resolved.to_spec();

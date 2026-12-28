@@ -20,7 +20,7 @@ pub(crate) fn meniscus_tokens(
     reduce_motion: bool,
     high_contrast: bool,
     reduce_transparency: bool,
-    compositor_blur: bool,
+    compositor_blur: meniscus_core::theme::BlurCapability,
 ) -> meniscus_core::theme::Tokens {
     let color = meniscus_core::theme::Color::from_rgb(
         ((accent >> 16) & 0xff) as u8,
@@ -32,14 +32,19 @@ pub(crate) fn meniscus_tokens(
         reduced_motion: reduce_motion,
         high_contrast,
         reduced_transparency: reduce_transparency,
-        compositor_blur: if compositor_blur {
-            meniscus_core::theme::BlurCapability::Supported
-        } else {
-            meniscus_core::theme::BlurCapability::Unsupported
-        },
+        compositor_blur,
         ..Default::default()
     };
     meniscus_core::theme::Tokens::new(meniscus_core::theme::Meniscus::default(), prefs)
+}
+
+/// Map a boolean blur report to the Meniscus capability enum.
+pub(crate) fn blur_capability(supported: bool) -> meniscus_core::theme::BlurCapability {
+    if supported {
+        meniscus_core::theme::BlurCapability::Supported
+    } else {
+        meniscus_core::theme::BlurCapability::Unsupported
+    }
 }
 
 pub struct Theme {
@@ -157,6 +162,7 @@ fn watch(dir: PathBuf, tx: async_channel::Sender<u32>) {
 }
 
 pub fn install(cx: &mut App) {
+    cx.set_global(crate::blur::Effects::None);
     cx.set_global(Theme {
         accent: BLUE,
         blur: false,
@@ -164,10 +170,11 @@ pub fn install(cx: &mut App) {
     let (changes, effects) = async_channel::bounded(1);
     thread::spawn(move || crate::blur::monitor(changes));
     cx.spawn(async move |cx| {
-        while let Ok(blur) = effects.recv().await {
+        while let Ok(effect) = effects.recv().await {
             cx.update(|cx| {
-                if cx.global::<Theme>().blur != blur {
-                    cx.global_mut::<Theme>().blur = blur;
+                if *cx.global::<crate::blur::Effects>() != effect {
+                    cx.set_global(effect);
+                    cx.global_mut::<Theme>().blur = effect != crate::blur::Effects::None;
                     cx.refresh_windows();
                 }
             });
@@ -200,6 +207,24 @@ pub fn install(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn chrome_requires_blur_and_respects_accessibility_preferences() {
+        for supported in [
+            meniscus_core::theme::BlurCapability::Supported,
+            meniscus_core::theme::BlurCapability::Unsupported,
+        ] {
+            for high_contrast in [false, true] {
+                for reduced in [false, true] {
+                    let tokens = meniscus_tokens(BLUE, false, high_contrast, reduced, supported);
+                    assert_eq!(
+                        tokens.uses_solid_fallbacks(),
+                        !supported.is_supported() || high_contrast || reduced
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn watch_replacements_and_reset() {
         let root = env::temp_dir().join(format!(

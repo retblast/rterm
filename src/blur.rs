@@ -9,8 +9,19 @@ use wayland_protocols::ext::background_effect::v1::client::ext_background_effect
     Capability, Event, ExtBackgroundEffectManagerV1,
 };
 
+/// Desktop blur alone cannot sample terminal cells below an in-window panel.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Effects {
+    #[default]
+    None,
+    Desktop,
+    Materials,
+}
+
+impl gpui::Global for Effects {}
+
 struct Monitor {
-    tx: async_channel::Sender<bool>,
+    tx: async_channel::Sender<Effects>,
     name: u32,
     removed: bool,
 }
@@ -43,12 +54,16 @@ impl Dispatch<ExtBackgroundEffectManagerV1, ()> for Monitor {
     ) {
         if let Event::Capabilities { flags } = event {
             let supported = matches!(flags, WEnum::Value(bits) if bits.contains(Capability::Blur));
-            let _ = state.tx.force_send(supported);
+            let _ = state.tx.force_send(if supported {
+                Effects::Desktop
+            } else {
+                Effects::None
+            });
         }
     }
 }
 
-pub(crate) fn monitor(tx: async_channel::Sender<bool>) {
+pub(crate) fn monitor(tx: async_channel::Sender<Effects>) {
     // A pre-opened WAYLAND_SOCKET belongs to the host's GPUI connection.
     if std::env::var_os("WAYLAND_SOCKET").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_none()
     {
@@ -62,7 +77,11 @@ pub(crate) fn monitor(tx: async_channel::Sender<bool>) {
     };
     let global = globals.contents().with_list(|list| {
         list.iter()
-            .find(|g| g.interface == "ext_background_effect_manager_v1")
+            .find(|g| g.interface == "meniscus_material_manager_v1")
+            .or_else(|| {
+                list.iter()
+                    .find(|g| g.interface == "ext_background_effect_manager_v1")
+            })
             .or_else(|| {
                 list.iter()
                     .find(|g| g.interface == "org_kde_kwin_blur_manager")
@@ -83,9 +102,14 @@ pub(crate) fn monitor(tx: async_channel::Sender<bool>) {
         };
         Some(manager)
     } else {
-        let _ = state.tx.force_send(true);
+        let effects = if global.interface == "meniscus_material_manager_v1" {
+            Effects::Materials
+        } else {
+            Effects::Desktop
+        };
+        let _ = state.tx.force_send(effects);
         None
     };
     while !state.removed && !state.tx.is_closed() && queue.blocking_dispatch(&mut state).is_ok() {}
-    let _ = state.tx.force_send(false);
+    let _ = state.tx.force_send(Effects::None);
 }

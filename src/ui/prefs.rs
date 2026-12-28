@@ -9,6 +9,7 @@ use std::cell::RefCell;
 use std::sync::Arc;
 
 use gpui::{prelude::*, *};
+use meniscus_ui::materials;
 
 use crate::{
     settings::{
@@ -400,16 +401,13 @@ impl Preferences {
     }
 }
 
-const INK: u32 = 0x22303b;
-const SOFT: u32 = 0x55636f;
-
-fn section(title: &str) -> Div {
+fn section(title: &str, muted: Rgba) -> Div {
     div()
         .pt(px(16.))
         .pb(px(5.))
         .text_size(px(11.))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(SOFT))
+        .text_color(muted)
         .child(title.to_uppercase())
 }
 
@@ -438,9 +436,10 @@ impl Render for Preferences {
             self.settings.reduce_motion,
             high_contrast,
             self.settings.reduce_transparency,
-            theme_blur,
+            crate::theme::blur_capability(theme_blur),
         );
-        meniscus_ui::compositor::configure_window(window, &tokens, false);
+        meniscus_ui::compositor::configure_window(window, &tokens, true);
+        let (_, ink, muted) = materials::frost_palette(&tokens);
 
         // ---- Header ---------------------------------------------------------
         // Block the header drag on the close button before the pebble handles
@@ -450,7 +449,7 @@ impl Render for Preferences {
             .child(meniscus_ui::button::icon_button(
                 "close-preferences",
                 "Close preferences",
-                Icon::Close.draw(15., INK),
+                Icon::Close.draw(15., ink),
                 None,
                 true,
                 &tokens,
@@ -607,7 +606,7 @@ impl Render for Preferences {
                 .focusable(false)
                 .on_click(cx.listener(move |view, _, _, cx| {
                     view.selected = index;
-                    view.set_history(index, cx);
+                    view.set_history(offset, cx);
                 }));
             if active {
                 item = item.trailing_label("Current");
@@ -624,7 +623,7 @@ impl Render for Preferences {
                     .px(px(10.))
                     .py(px(2.))
                     .text_size(px(11.))
-                    .text_color(rgb(SOFT))
+                    .text_color(muted)
                     .child(
                         "Applies to new sessions. Running terminals keep their current history.",
                     ),
@@ -636,11 +635,10 @@ impl Render for Preferences {
             let row = 22 + index;
             let capturing_this = self.capturing == Some(*action);
             let action = *action;
-            let current = shortcut_label(self.settings.keybindings.get(action));
             let shortcut = if capturing_this {
                 "Press keys…".to_owned()
             } else {
-                current.clone()
+                shortcut_label(self.settings.keybindings.get(action))
             };
             let mut item = meniscus_ui::row::Row::new(format!("binding-{index}"), *label)
                 .role(Role::Button)
@@ -654,7 +652,12 @@ impl Render for Preferences {
                     cx.notify();
                 }));
             item = if capturing_this {
-                item.state(meniscus_ui::theme::ControlState::Focused)
+                item.aria_active_descendant()
+                    .state(meniscus_ui::theme::ControlState::Focused)
+            } else if selected == row && self.capturing.is_none() {
+                item.aria_active_descendant()
+                    .aria_keyshortcuts("Enter Space")
+                    .selected(true)
             } else {
                 item.selected(selected == row)
             };
@@ -671,45 +674,23 @@ impl Render for Preferences {
                     .px(px(14.))
                     .py(px(7.))
                     .text_size(px(11.))
-                    .text_color(rgb(0x8b1e2d))
-                    .bg(rgba(0xc23b221f))
+                    .text_color(materials::to_rgba(tokens.colors.danger))
+                    .bg(materials::to_rgba(tokens.colors.danger_wash))
                     .child(message)
             });
 
-        let (frost_bg, _, _) = meniscus_ui::materials::frost_palette(&tokens);
-        // Meniscus materials fall back to solid tints when blur is unavailable
-        // or an accessibility preference disables it.
-        let surface_bg: Background = if !tokens.uses_solid_fallbacks() {
-            frost_bg.into()
-        } else if high_contrast {
-            rgb(0xffffff).into()
-        } else {
-            meniscus_ui::materials::to_rgba(tokens.fallbacks.frost).into()
-        };
-        let mut surface = div()
+        let viewport = window.viewport_size();
+        let content = div()
             .id("preferences")
             .relative()
-            .size_full()
+            .w(viewport.width)
+            .h(viewport.height)
             .flex()
             .flex_col()
-            .bg(surface_bg)
-            .text_color(rgb(INK))
             .font_family(crate::fonts::configured().ui.clone())
             .text_size(px(13.))
             .track_focus(&self.focus)
-            .capture_key_down(cx.listener(Self::on_key));
-        surface = surface.shadow(meniscus_ui::controls::frost_shadows(&tokens));
-        let (rim_dark, rim_light) = meniscus_ui::materials::panel_rim_lines(
-            tokens.meniscus().frost.rim,
-            tokens.fallbacks.edge,
-            &tokens,
-        );
-        surface = surface.child(meniscus_ui::materials::surface_rim(
-            0.,
-            rim_light.unwrap_or_else(|| transparent_black().into()),
-            rim_dark,
-        ));
-        surface
+            .capture_key_down(cx.listener(Self::on_key))
             .child(header)
             .when_some(error, |d, banner| d.child(banner))
             .child(
@@ -724,11 +705,11 @@ impl Render for Preferences {
                 )
                 .px(px(12.))
                 .pb(px(16.))
-                .child(section("Text"))
+                .child(section("Text", muted))
                 .child(text_row)
-                .child(section("Palette"))
+                .child(section("Palette", muted))
                 .child(palette_rows)
-                .child(section("Reduce"))
+                .child(section("Reduce", muted))
                 .child(toggle_row(
                     "High contrast",
                     high_contrast,
@@ -747,13 +728,14 @@ impl Render for Preferences {
                     8,
                     SettingsUpdate::SetReduceMotion,
                 ))
-                .child(section("Notifications"))
+                .child(section("Notifications", muted))
                 .child(notify_row)
-                .child(section("Status bar"))
+                .child(section("Status bar", muted))
                 .child(status_rows)
-                .child(section("Scrollback"))
+                .child(section("Scrollback", muted))
                 .child(history_section)
-                .child(section("Keyboard shortcuts"))
+                .child(section("Keyboard shortcuts", muted))
+                .child(binding_rows)
                 .child(
                     div().px(px(4.)).pb(px(4.)).child(
                         meniscus_ui::row::Row::new("reset-shortcuts", "Reset all shortcuts")
@@ -766,9 +748,11 @@ impl Render for Preferences {
                             }))
                             .build(&tokens),
                     ),
-                )
-                .child(binding_rows)
-                .when(high_contrast, |d| d.bg(rgb(0xffffff))),
-            )
+                ),
+            );
+        // Top-level window: window_shell owns the rounded clip, opaque
+        // fallback and root Glass hint, painted on the base layer.
+        // overlay_layer is for temporary overlays only.
+        meniscus_ui::panel::window_shell("preferences-surface", content, &tokens).into_any_element()
     }
 }

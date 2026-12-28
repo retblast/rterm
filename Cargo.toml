@@ -1,14 +1,14 @@
 [package]
 name = "rterm"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 
 [dependencies]
 gpui = { git = "https://github.com/retblast/gpui.git", rev = "32e777506226813e1a20199347e121230894e21e" }
 gpui_platform = { git = "https://github.com/retblast/gpui.git", rev = "32e777506226813e1a20199347e121230894e21e", features = ["wayland"] }
-meniscus-core = { git = "https://github.com/retblast/meniscus.git", rev = "376630c2b912f0d6257725f784fbc62bc82cc89c" }
-meniscus-client = { git = "https://github.com/retblast/meniscus.git", rev = "376630c2b912f0d6257725f784fbc62bc82cc89c" }
-meniscus-ui = { git = "https://github.com/retblast/meniscus.git", rev = "376630c2b912f0d6257725f784fbc62bc82cc89c" }
+meniscus-core = { git = "https://github.com/retblast/meniscus.git", rev = "21a947909165bad746d14db4bc6a6b82ca87fb03" }
+meniscus-client = { git = "https://github.com/retblast/meniscus.git", rev = "21a947909165bad746d14db4bc6a6b82ca87fb03" }
+meniscus-ui = { git = "https://github.com/retblast/meniscus.git", rev = "21a947909165bad746d14db4bc6a6b82ca87fb03" }
 image = { version = "0.25", default-features = false, features = ["png"] }
 libc = "0.2"
 async-channel = "2"

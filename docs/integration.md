@@ -5,7 +5,7 @@ in that view. Reuse it in each render. Each call to `Pane::new` starts a
 separate shell. The host owns the surrounding sheet and shortcut policy.
 
 ```rust
-use gpui_kit::{App, AppContext, Entity, Window};
+use gpui::{App, AppContext, Entity, Window};
 use rterm::{launch::LaunchSpec, pane::Pane};
 use std::path::PathBuf;
 
@@ -36,14 +36,11 @@ Inspect `Pane::busy` before dropping the last handle. The host should ask
 before it destroys a busy session. Pane creation needs no standalone
 window and no global theme registration.
 
-Meniscus owns notebook tabs. Build terminal or editor tabs with
-`meniscus_ui::theme::tab::TabStyle` and `grouped_tabs` or
-`tab_folder_styled`; do not copy the strip layout into a host. Use
-`ui::notebook::NotebookSurface::Editor` for an editor sheet and
-`Terminal` for a charcoal sheet, and place `sheet()` below the host's
-Meniscus strip. An embedded pane does not change the owning variant.
-`sheet_shadow()` takes the resolved tokens and maps the `TabStyle`
-shadow to GPUI.
+Use `tab::grouped_tabs_folder` for split groups and `tab::tab_folder_styled`
+for single tabs. Each takes the sheet content and paints one folder.
+The host chooses the `TabStyle`. Embedding a terminal in an editor leaves
+the editor style in effect. The standalone workspace uses a charcoal
+terminal style. Do not add a second sheet or shadow to either folder.
 
 ## Ownership and events
 
@@ -113,31 +110,37 @@ documented in [shared appearance](interop/appearance.md).
 
 ## Shared controls
 
-rterm depends on `meniscus-core`, `meniscus-client` and `meniscus-ui` at
-`376630c2b912f0d6257725f784fbc62bc82cc89c` (`meniscus 0.3.0`). Buttons,
-rows, grouped tabs, fields, toggles, segmented controls, frost surfaces,
-shadow mapping, radial light painting, press physics, focus rings, panel
-emerge math and design tokens come from that dependency. Both windows build
-their Meniscus tokens through `theme::meniscus_tokens` and report compositor
-blur capability through `BlurCapability`; Meniscus resolves solid fallbacks
-when blur is unknown or unavailable.
+rterm pins `meniscus-core`, `meniscus-client` and `meniscus-ui` 0.3.0 to
+`21a947909165bad746d14db4bc6a6b82ca87fb03`. Both `gpui` and `gpui_platform`
+use the same revision as the Meniscus lockfile,
+`32e777506226813e1a20199347e121230894e21e`.
 
-Shared components cover the window buttons (`button::icon_button`,
-`button::button`, `pebble::button` with `selected: Option<bool>`), branch
-and preferences rows (`row::Row`), toggle rows (`toggle::row_highlighted`),
-segmented controls (`controls::segmented` with `with_highlighted_choice`),
-shadow helpers (`controls::shadow_layer`, `controls::frost_shadows`),
-radial light painting (`materials::paint_soft_light`), popup menu rows, the
-popup reveal scroll (`PageScroll`), terminal grouped tabs
-(`tab::grouped_tabs` with `TabStyle`, `GroupedTabStrip`,
-`GroupedTabMetrics`, `GroupedTabReveal`) and `compositor::configure_window`
-with automatic component region hints. Projective controls are never used
-raw; any `materials::projective_control` must be finished with
-`finish_projective_control` or replaced by `projective_control_pressed`.
-`src/ui/controls.rs` keeps only what rterm paints itself: the window
-chrome washes, the pointer edge glow wrapper over `paint_soft_light`, the
-icon set and a thin command button wrapper over `button::icon_button` and
-`pebble::button` with a keyboard focus wrapper for shortcuts such as F6.
+Both windows call `compositor::configure_window(window, &tokens, true)`.
+The workspace uses `panel::window_shell` for rounded glass. Preferences
+uses a rounded `panel::frost_panel` as its root. Each component emits its
+own surface hint. Meniscus selects the solid fallback when blur is
+unavailable, transparency is reduced or high contrast is on.
+
+- `tab::grouped_tabs_folder` owns the shared outline, shadow, edge fades,
+  scrolling and tab pressure. The selected tab and sheet share the active
+  pane's background. The sheet uses the tab panel radius and hides overflow.
+  GPUI clips child paint to rectangular bounds, so the grid keeps its
+  existing inset from the rounded corners. The grid and dividers use
+  `controls::block_panel_press` so only a tab press can tilt the sheet.
+- `button::icon_button`, `button::button` and `pebble::button` share the
+  Pebble face and spring. Momentary actions pass `None`. Toggles pass
+  `Some(open)`. F6 enters the toolbar group at its New terminal button.
+  The button owns its focus ring and activation.
+- The footer uses a compact `widget::status` with a raised circular icon
+  for the terminal context. The branch and memory toggles keep the whole
+  label clickable. A Widget action would activate only its icon.
+- Menus and lists use `row::Row` and `PageScroll`. Menu items expose
+  shortcuts even when the hint is hidden. Menu and binding rows mark
+  the active descendant for keyboard navigation.
+- The shared `toast::toast_card` displays short notices above the footer.
+- Preferences uses `panel::frost_panel`, highlighted toggle rows and
+  `controls::segmented`. Text size has three discrete commands. No setting
+  in this view uses a continuous slider or needs a `level::Well`.
 
 The following stay in rterm because they carry terminal-specific behavior
 or use private Meniscus helpers.
@@ -145,19 +148,13 @@ or use private Meniscus helpers.
 - The 18 local SVG icons in `assets/` use Lucide's 1.6 px stroke and feed
   custom chrome controls and icon drawing. Meniscus `icons::IconName` uses
   a 2 px stroke and does not cover these custom assets.
-- The terminal sheet in `src/ui/notebook.rs` and its `NotebookSurface`
-  variant fills. Meniscus owns the grouped strip, overflow window, drag
-  reorder, Alt-hover reveal, title marquee, close controls and tab style;
-  rterm maps its pane/group data into `GroupedTabStrip`, keeps the pane
-  layout domain and paints the sheet below the strip.
-- The popup emerge card geometry, opening seed placement, translate and
-  clip behavior, and the in-window backdrop blur that samples the app's
-  own terminal pixels. rterm uses the shared `emerge_progress`, `phase`,
-  `smooth` and `lerp` helpers, but the resolved card mask and blur path
-  are local. Popup panels report their self-rendered blurred backdrop to
-  Meniscus so its frost and controls stay translucent over that copy,
-  while the terminal window itself remains opaque when the compositor
-  cannot blur it.
+- The pane tree and group order. rterm maps each group to a
+  `GroupedTabEntry` and uses the shared hover IDs to reorder groups on
+  drag. The folder API does not forward the strip's reorder callback.
+- Popup placement and dismissal. The menu, branch list and memory panel
+  keep one `panel::pressable_frost_panel` throughout entry, rest and exit.
+  The compositor samples the base layer under the overlay. When only
+  desktop blur is available, in-window panels use solid frost.
 - The popup query field key routing and editing model in
   `Workspace::key` and `popup_key`. It serves search, target input and
   title-prefix modes with command-specific limits and does not use
@@ -165,14 +162,15 @@ or use private Meniscus helpers.
 - The font resolver in `src/fonts.rs`. It resolves `RTERM_FC_MATCH`, grid
   font features, ligatures and fallback families for terminal cells and
   does not use the Meniscus typography role resolver.
-- The preferences keyboard cursor and key-capture model. The notification
-  policy switcher remains a local row because the shared segmented group
-  has no separate keyboard-cursor state. Binding capture keeps its
-  pending, conflict and retry flow.
-- The compositor capability monitor in `src/blur.rs`. It reads Wayland
-  capability events and reports them to Meniscus; the components own the
-  surface hints and opaque fallbacks through `compositor::configure_window`.
-- The independent VT/ANSI palette and the pure-Rust ghostty adapter.
+- The preferences keyboard cursor and binding capture. The shared
+  notification policy control uses `with_highlighted_choice` to show the
+  cursor separately from the active policy.
+- Context and failure tints. These report terminal state independently
+  of the VT palette.
+- The capability monitor in `src/blur.rs`. It prefers
+  `meniscus_material_manager_v1` for in-window effects and recognizes
+  the standard and KDE protocols for desktop blur. GPUI owns the surfaces.
+- The independent VT/ANSI palette and the Ghostty C adapter.
 
 Keep shared control changes in meniscus and limit rterm to
 terminal-specific needs.
