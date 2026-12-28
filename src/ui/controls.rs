@@ -84,7 +84,7 @@ impl Workspace {
     /// action. Passing `None` keeps `aria_toggled` off ordinary buttons.
     fn button_toggle(&self, command: Command) -> Option<bool> {
         match command {
-            Command::Show(super::Popup::Menu) => Some(self.panel_motion.target() > 0.),
+            Command::Show(super::Popup::Menu) => Some(self.popup.is_some()),
             Command::ToggleSearchCase => Some(self.search_case),
             Command::ToggleSearchRegex => Some(self.search_regex),
             _ => None,
@@ -133,7 +133,7 @@ impl Workspace {
                 .id("menu-tool")
                 .flex()
                 .flex_none()
-                .aria_expanded(self.panel_motion.target() > 0.)
+                .aria_expanded(self.popup.is_some())
                 .child(button)
                 .into_any_element();
         }
