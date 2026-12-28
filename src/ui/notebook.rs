@@ -232,19 +232,17 @@ impl Workspace {
 
     fn new_terminal_button(&self, tokens: &Tokens, cx: &Context<Self>) -> Div {
         let ink = meniscus_ui::materials::bar_inks(tokens).0;
-        // F6 enters this group. The Pebble is its only tab stop.
-        // TODO: Adopt meniscus_ui::button::icon_button_with_focus once pinned so
-        // the toolbar focus handle attaches directly to the button instead of this wrapper.
+        // F6 enters this group. The button carries the toolbar focus handle.
         div()
             .ml(px(10.))
             .mb(px(1.))
-            .track_focus(&self.toolbar)
             .tab_group()
-            .child(self.icon_button(
+            .child(self.icon_button_with_focus(
                 Command::New,
                 "New terminal",
                 Icon::Plus.draw(16., ink),
                 tokens,
+                &self.toolbar,
                 cx,
             ))
     }
