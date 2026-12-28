@@ -1631,7 +1631,7 @@ dependencies = [
 [[package]]
 name = "gpui"
 version = "0.3.0"
-source = "git+https://github.com/retblast/gpui.git?branch=meniscus#c89ddafbca5c99267dc50ffa3d7498d8527dc6f5"
+source = "git+https://github.com/retblast/gpui.git?branch=meniscus#ed223647873116093c81b9056f086898b65e681f"
 dependencies = [
  "accesskit 0.25.2",
  "anyhow",
@@ -1695,7 +1695,7 @@ dependencies = [
 [[package]]
 name = "gpui-macros"
 version = "0.3.0"
-source = "git+https://github.com/retblast/gpui.git?branch=meniscus#c89ddafbca5c99267dc50ffa3d7498d8527dc6f5"
+source = "git+https://github.com/retblast/gpui.git?branch=meniscus#ed223647873116093c81b9056f086898b65e681f"
 dependencies = [
  "heck",
  "proc-macro2",
@@ -1706,7 +1706,7 @@ dependencies = [
 [[package]]
 name = "gpui_derive_refineable"
 version = "0.3.0"
-source = "git+https://github.com/retblast/gpui.git?branch=meniscus#c89ddafbca5c99267dc50ffa3d7498d8527dc6f5"
+source = "git+https://github.com/retblast/gpui.git?branch=meniscus#ed223647873116093c81b9056f086898b65e681f"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1716,7 +1716,7 @@ dependencies = [
 [[package]]
 name = "gpui_http_client"
 version = "0.3.0"
-source = "git+https://github.com/retblast/gpui.git?branch=meniscus#c89ddafbca5c99267dc50ffa3d7498d8527dc6f5"
+source = "git+https://github.com/retblast/gpui.git?branch=meniscus#ed223647873116093c81b9056f086898b65e681f"
 dependencies = [
  "anyhow",
  "bytes",
@@ -1732,7 +1732,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform"
 version = "0.3.0"
-source = "git+https://github.com/retblast/gpui.git?branch=meniscus#c89ddafbca5c99267dc50ffa3d7498d8527dc6f5"
+source = "git+https://github.com/retblast/gpui.git?branch=meniscus#ed223647873116093c81b9056f086898b65e681f"
 dependencies = [
  "anyhow",
  "console_error_panic_hook",
@@ -1747,7 +1747,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_apple"
 version = "0.3.0"
-source = "git+https://github.com/retblast/gpui.git?branch=meniscus#c89ddafbca5c99267dc50ffa3d7498d8527dc6f5"
+source = "git+https://github.com/retblast/gpui.git?branch=meniscus#ed223647873116093c81b9056f086898b65e681f"
 dependencies = [
  "anyhow",
  "async-task",
@@ -1779,7 +1779,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_ios"
 version = "0.3.0"
-source = "git+https://github.com/retblast/gpui.git?branch=meniscus#c89ddafbca5c99267dc50ffa3d7498d8527dc6f5"
+source = "git+https://github.com/retblast/gpui.git?branch=meniscus#ed223647873116093c81b9056f086898b65e681f"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
@@ -1801,7 +1801,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_linux"
 version = "0.3.0"
-source = "git+https://github.com/retblast/gpui.git?branch=meniscus#c89ddafbca5c99267dc50ffa3d7498d8527dc6f5"
+source = "git+https://github.com/retblast/gpui.git?branch=meniscus#ed223647873116093c81b9056f086898b65e681f"
 dependencies = [
  "accesskit 0.25.2",
  "accesskit_unix",
@@ -1842,7 +1842,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_macos"
 version = "0.3.0"
-source = "git+https://github.com/retblast/gpui.git?branch=meniscus#c89ddafbca5c99267dc50ffa3d7498d8527dc6f5"
+source = "git+https://github.com/retblast/gpui.git?branch=meniscus#ed223647873116093c81b9056f086898b65e681f"
 dependencies = [
  "accesskit 0.25.2",
  "accesskit_macos",
@@ -1882,7 +1882,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_web"
 version = "0.3.0"
-source = "git+https://github.com/retblast/gpui.git?branch=meniscus#c89ddafbca5c99267dc50ffa3d7498d8527dc6f5"
+source = "git+https://github.com/retblast/gpui.git?branch=meniscus#ed223647873116093c81b9056f086898b65e681f"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -1912,7 +1912,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_windows"
 version = "0.3.0"
-source = "git+https://github.com/retblast/gpui.git?branch=meniscus#c89ddafbca5c99267dc50ffa3d7498d8527dc6f5"
+source = "git+https://github.com/retblast/gpui.git?branch=meniscus#ed223647873116093c81b9056f086898b65e681f"
 dependencies = [
  "accesskit 0.25.2",
  "accesskit_windows",
@@ -1942,7 +1942,7 @@ dependencies = [
 [[package]]
 name = "gpui_refineable"
 version = "0.3.0"
-source = "git+https://github.com/retblast/gpui.git?branch=meniscus#c89ddafbca5c99267dc50ffa3d7498d8527dc6f5"
+source = "git+https://github.com/retblast/gpui.git?branch=meniscus#ed223647873116093c81b9056f086898b65e681f"
 dependencies = [
  "gpui_derive_refineable",
 ]
@@ -1950,7 +1950,7 @@ dependencies = [
 [[package]]
 name = "gpui_renderer_d3d11"
 version = "0.3.0"
-source = "git+https://github.com/retblast/gpui.git?branch=meniscus#c89ddafbca5c99267dc50ffa3d7498d8527dc6f5"
+source = "git+https://github.com/retblast/gpui.git?branch=meniscus#ed223647873116093c81b9056f086898b65e681f"
 dependencies = [
  "anyhow",
  "etagere",
@@ -1965,7 +1965,7 @@ dependencies = [
 [[package]]
 name = "gpui_renderer_metal"
 version = "0.3.0"
-source = "git+https://github.com/retblast/gpui.git?branch=meniscus#c89ddafbca5c99267dc50ffa3d7498d8527dc6f5"
+source = "git+https://github.com/retblast/gpui.git?branch=meniscus#ed223647873116093c81b9056f086898b65e681f"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
@@ -1987,7 +1987,7 @@ dependencies = [
 [[package]]
 name = "gpui_renderer_wgpu"
 version = "0.3.0"
-source = "git+https://github.com/retblast/gpui.git?branch=meniscus#c89ddafbca5c99267dc50ffa3d7498d8527dc6f5"
+source = "git+https://github.com/retblast/gpui.git?branch=meniscus#ed223647873116093c81b9056f086898b65e681f"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -2016,7 +2016,7 @@ dependencies = [
 [[package]]
 name = "gpui_scheduler"
 version = "0.3.0"
-source = "git+https://github.com/retblast/gpui.git?branch=meniscus#c89ddafbca5c99267dc50ffa3d7498d8527dc6f5"
+source = "git+https://github.com/retblast/gpui.git?branch=meniscus#ed223647873116093c81b9056f086898b65e681f"
 dependencies = [
  "async-task",
  "backtrace",
@@ -2031,7 +2031,7 @@ dependencies = [
 [[package]]
 name = "gpui_shared_string"
 version = "0.3.0"
-source = "git+https://github.com/retblast/gpui.git?branch=meniscus#c89ddafbca5c99267dc50ffa3d7498d8527dc6f5"
+source = "git+https://github.com/retblast/gpui.git?branch=meniscus#ed223647873116093c81b9056f086898b65e681f"
 dependencies = [
  "schemars",
  "serde",
@@ -2041,7 +2041,7 @@ dependencies = [
 [[package]]
 name = "gpui_sum_tree"
 version = "0.3.0"
-source = "git+https://github.com/retblast/gpui.git?branch=meniscus#c89ddafbca5c99267dc50ffa3d7498d8527dc6f5"
+source = "git+https://github.com/retblast/gpui.git?branch=meniscus#ed223647873116093c81b9056f086898b65e681f"
 dependencies = [
  "heapless",
  "rayon",
@@ -2050,7 +2050,7 @@ dependencies = [
 [[package]]
 name = "gpui_util"
 version = "0.3.0"
-source = "git+https://github.com/retblast/gpui.git?branch=meniscus#c89ddafbca5c99267dc50ffa3d7498d8527dc6f5"
+source = "git+https://github.com/retblast/gpui.git?branch=meniscus#ed223647873116093c81b9056f086898b65e681f"
 dependencies = [
  "anyhow",
  "log",
@@ -3008,7 +3008,7 @@ dependencies = [
 [[package]]
 name = "naga"
 version = "31.0.1"
-source = "git+https://github.com/retblast/wgpu.git?branch=meniscus#26672989a148cff3e9db7e24f0fd6fdb532a1fb1"
+source = "git+https://github.com/retblast/wgpu.git?branch=meniscus#8e065252b280d2726c96c483b886503a1148e1bb"
 dependencies = [
  "arrayvec",
  "bit-set",
@@ -3033,7 +3033,7 @@ dependencies = [
 [[package]]
 name = "naga-types"
 version = "31.0.1"
-source = "git+https://github.com/retblast/wgpu.git?branch=meniscus#26672989a148cff3e9db7e24f0fd6fdb532a1fb1"
+source = "git+https://github.com/retblast/wgpu.git?branch=meniscus#8e065252b280d2726c96c483b886503a1148e1bb"
 dependencies = [
  "bytemuck",
  "hashbrown 0.17.2",
@@ -5463,7 +5463,7 @@ checksum = "a28ac98ddc8b9274cb41bb4d9d4d5c425b6020c50c46f25559911905610b4a88"
 [[package]]
 name = "wgpu"
 version = "31.0.1"
-source = "git+https://github.com/retblast/wgpu.git?branch=meniscus#26672989a148cff3e9db7e24f0fd6fdb532a1fb1"
+source = "git+https://github.com/retblast/wgpu.git?branch=meniscus#8e065252b280d2726c96c483b886503a1148e1bb"
 dependencies = [
  "arrayvec",
  "bitflags",
@@ -5492,7 +5492,7 @@ dependencies = [
 [[package]]
 name = "wgpu-core"
 version = "31.0.1"
-source = "git+https://github.com/retblast/wgpu.git?branch=meniscus#26672989a148cff3e9db7e24f0fd6fdb532a1fb1"
+source = "git+https://github.com/retblast/wgpu.git?branch=meniscus#8e065252b280d2726c96c483b886503a1148e1bb"
 dependencies = [
  "arrayvec",
  "bit-set",
@@ -5527,7 +5527,7 @@ dependencies = [
 [[package]]
 name = "wgpu-core-deps-apple"
 version = "31.0.1"
-source = "git+https://github.com/retblast/wgpu.git?branch=meniscus#26672989a148cff3e9db7e24f0fd6fdb532a1fb1"
+source = "git+https://github.com/retblast/wgpu.git?branch=meniscus#8e065252b280d2726c96c483b886503a1148e1bb"
 dependencies = [
  "wgpu-hal",
 ]
@@ -5535,7 +5535,7 @@ dependencies = [
 [[package]]
 name = "wgpu-core-deps-emscripten"
 version = "31.0.1"
-source = "git+https://github.com/retblast/wgpu.git?branch=meniscus#26672989a148cff3e9db7e24f0fd6fdb532a1fb1"
+source = "git+https://github.com/retblast/wgpu.git?branch=meniscus#8e065252b280d2726c96c483b886503a1148e1bb"
 dependencies = [
  "wgpu-hal",
 ]
@@ -5543,7 +5543,7 @@ dependencies = [
 [[package]]
 name = "wgpu-core-deps-linux-android-bsd"
 version = "31.0.1"
-source = "git+https://github.com/retblast/wgpu.git?branch=meniscus#26672989a148cff3e9db7e24f0fd6fdb532a1fb1"
+source = "git+https://github.com/retblast/wgpu.git?branch=meniscus#8e065252b280d2726c96c483b886503a1148e1bb"
 dependencies = [
  "wgpu-hal",
 ]
@@ -5551,7 +5551,7 @@ dependencies = [
 [[package]]
 name = "wgpu-core-deps-wasm"
 version = "31.0.1"
-source = "git+https://github.com/retblast/wgpu.git?branch=meniscus#26672989a148cff3e9db7e24f0fd6fdb532a1fb1"
+source = "git+https://github.com/retblast/wgpu.git?branch=meniscus#8e065252b280d2726c96c483b886503a1148e1bb"
 dependencies = [
  "wgpu-hal",
 ]
@@ -5559,7 +5559,7 @@ dependencies = [
 [[package]]
 name = "wgpu-core-deps-windows"
 version = "31.0.1"
-source = "git+https://github.com/retblast/wgpu.git?branch=meniscus#26672989a148cff3e9db7e24f0fd6fdb532a1fb1"
+source = "git+https://github.com/retblast/wgpu.git?branch=meniscus#8e065252b280d2726c96c483b886503a1148e1bb"
 dependencies = [
  "wgpu-hal",
 ]
@@ -5567,7 +5567,7 @@ dependencies = [
 [[package]]
 name = "wgpu-hal"
 version = "31.0.1"
-source = "git+https://github.com/retblast/wgpu.git?branch=meniscus#26672989a148cff3e9db7e24f0fd6fdb532a1fb1"
+source = "git+https://github.com/retblast/wgpu.git?branch=meniscus#8e065252b280d2726c96c483b886503a1148e1bb"
 dependencies = [
  "android_system_properties",
  "arrayvec",
@@ -5620,7 +5620,7 @@ dependencies = [
 [[package]]
 name = "wgpu-naga-bridge"
 version = "31.0.1"
-source = "git+https://github.com/retblast/wgpu.git?branch=meniscus#26672989a148cff3e9db7e24f0fd6fdb532a1fb1"
+source = "git+https://github.com/retblast/wgpu.git?branch=meniscus#8e065252b280d2726c96c483b886503a1148e1bb"
 dependencies = [
  "naga",
  "wgpu-types",
@@ -5629,7 +5629,7 @@ dependencies = [
 [[package]]
 name = "wgpu-sync"
 version = "31.0.1"
-source = "git+https://github.com/retblast/wgpu.git?branch=meniscus#26672989a148cff3e9db7e24f0fd6fdb532a1fb1"
+source = "git+https://github.com/retblast/wgpu.git?branch=meniscus#8e065252b280d2726c96c483b886503a1148e1bb"
 dependencies = [
  "cfg-if",
  "lock_api 0.4.14",
@@ -5642,7 +5642,7 @@ dependencies = [
 [[package]]
 name = "wgpu-types"
 version = "31.0.1"
-source = "git+https://github.com/retblast/wgpu.git?branch=meniscus#26672989a148cff3e9db7e24f0fd6fdb532a1fb1"
+source = "git+https://github.com/retblast/wgpu.git?branch=meniscus#8e065252b280d2726c96c483b886503a1148e1bb"
 dependencies = [
  "bitflags",
  "bytemuck",
