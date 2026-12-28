@@ -149,7 +149,7 @@ impl Workspace {
         focus: &FocusHandle,
         cx: &Context<Self>,
     ) -> AnyElement {
-        meniscus_ui::theme::button::icon_button_with_focus(
+        meniscus_ui::button::icon_button_with_focus(
             format!("{command:?}"),
             label,
             content,
