@@ -139,6 +139,28 @@ impl Workspace {
         }
         button.into_any_element()
     }
+
+    pub(super) fn icon_button_with_focus(
+        &self,
+        command: Command,
+        label: &'static str,
+        content: impl IntoElement,
+        tokens: &Tokens,
+        focus: &FocusHandle,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        meniscus_ui::theme::button::icon_button_with_focus(
+            format!("{command:?}"),
+            label,
+            content,
+            self.button_toggle(command),
+            true,
+            tokens,
+            focus,
+            cx.listener(move |view, _, window, cx| view.execute(command, window, cx)),
+        )
+        .into_any_element()
+    }
 }
 
 #[cfg(test)]
