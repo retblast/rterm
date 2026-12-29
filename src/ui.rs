@@ -1588,7 +1588,7 @@ impl Workspace {
             div()
                 .id("terminal-sheet")
                 .relative()
-                .w_full()
+                .size_full()
                 .flex_1()
                 .min_h_0()
                 .rounded(px(style.panel_radius))

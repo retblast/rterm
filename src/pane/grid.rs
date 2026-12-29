@@ -479,6 +479,9 @@ impl Pane {
                 if area.right() <= clip.left() || area.origin.x >= clip.right() {
                     continue;
                 }
+                if !caret && !selected && bg == frame.theme_background {
+                    continue;
+                }
                 w.paint_quad(fill(area, rgb(bg)));
             }
         }
