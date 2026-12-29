@@ -262,7 +262,13 @@ impl Workspace {
         tokens: &Tokens,
         cx: &mut Context<Self>,
     ) -> Div {
-        let host = div().w_full().flex_none().pt(px(GUTTER));
+        let host = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .pt(px(GUTTER));
         if self.groups.is_empty() {
             return host.child(self.new_terminal_button(tokens, cx));
         }
