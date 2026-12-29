@@ -175,6 +175,10 @@ pub struct Workspace {
     /// Panes whose session ended. Drained at the top of the next frame,
     /// where the window is available.
     exited_panes: Vec<PaneId>,
+    /// Opt-in UI snapshot socket, started only when
+    /// `GPUI_UI_SNAPSHOT_SOCKET` names a non-empty path. Dropping the
+    /// handle stops the server and removes the socket file.
+    _snapshot_ipc: Option<gpui::UiSnapshotIpcHandle>,
 }
 
 impl Drop for Workspace {
@@ -317,6 +321,22 @@ fn workspace_with_settings_and_start(
         view.layout_dirty = true;
         cx.notify();
     });
+    let snapshot_ipc = match std::env::var("GPUI_UI_SNAPSHOT_SOCKET") {
+        Ok(path) if !path.is_empty() => {
+            window.set_ui_snapshot_enabled(true);
+            match window.start_ui_snapshot_socket(path, cx) {
+                Ok(handle) => {
+                    log::info!("UI snapshot socket started");
+                    Some(handle)
+                }
+                Err(error) => {
+                    log::warn!("failed to start UI snapshot socket: {error}");
+                    None
+                }
+            }
+        }
+        _ => None,
+    };
     let mut view = Workspace {
         window_id: WindowId::next(),
         root,
@@ -371,6 +391,7 @@ fn workspace_with_settings_and_start(
         split_icon_from: 0.,
         split_icon_to: 0.,
         exited_panes: Vec::new(),
+        _snapshot_ipc: snapshot_ipc,
     };
     if start_tab {
         view.open_tab(window, cx);

@@ -11,6 +11,7 @@ meniscus-client = { git = "https://github.com/retblast/meniscus.git", rev = "2a3
 meniscus-ui = { git = "https://github.com/retblast/meniscus.git", rev = "2a318f9a84aa3859c06462e170a58d9e10d76f46" }
 image = { version = "0.25", default-features = false, features = ["png"] }
 libc = "0.2"
+log = "=0.4.35"
 async-channel = "2"
 notify = "8"
 regex = "1"
