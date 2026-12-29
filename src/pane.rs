@@ -975,20 +975,16 @@ impl Pane {
     /// Advance an in-flight wheel easing animation. Returns whole lines
     /// crossed since the last advance.
     fn advance_wheel(&mut self) -> i32 {
-        let Some(started) = self.wheel_started else {
-            return 0;
-        };
-        let duration = meniscus_core::theme::Tokens::default()
-            .motion
-            .durations
-            .small;
-        let u = (started.elapsed().as_secs_f32() / duration.as_secs_f32()).clamp(0., 1.);
-        let previous = self.wheel;
-        self.wheel = wheel_eased(self.wheel_from, self.wheel_target, u);
-        if u >= 1. {
-            self.wheel_started = None;
-        }
-        (self.wheel.trunc() - previous.trunc()) as i32
+        let (step, wheel, wheel_target, wheel_started) = wheel_advance(
+            self.wheel,
+            self.wheel_from,
+            self.wheel_target,
+            self.wheel_started,
+        );
+        self.wheel = wheel;
+        self.wheel_target = wheel_target;
+        self.wheel_started = wheel_started;
+        step
     }
 
     fn apply_scroll_at(
@@ -1011,6 +1007,40 @@ impl Pane {
             cx.notify();
         }
     }
+}
+
+/// Advance wheel state at `started`. Returns the whole lines crossed,
+/// the new displayed position and target, and the new start time.
+///
+/// On completion, normalize `wheel` and `wheel_target` to the fractional
+/// remainder so they stay bounded across long scrolling sessions while
+/// preserving the sub-line remainder. The emitted step is computed
+/// before normalization, so it is unchanged.
+fn wheel_advance(
+    wheel: f32,
+    wheel_from: f32,
+    wheel_target: f32,
+    wheel_started: Option<Instant>,
+) -> (i32, f32, f32, Option<Instant>) {
+    let Some(started) = wheel_started else {
+        return (0, wheel, wheel_target, None);
+    };
+    let duration = meniscus_core::theme::Tokens::default()
+        .motion
+        .durations
+        .small;
+    let u = (started.elapsed().as_secs_f32() / duration.as_secs_f32()).clamp(0., 1.);
+    let previous = wheel;
+    let mut wheel = wheel_eased(wheel_from, wheel_target, u);
+    let step = (wheel.trunc() - previous.trunc()) as i32;
+    let mut wheel_started = Some(started);
+    if u >= 1. {
+        wheel_started = None;
+        wheel = wheel.fract();
+        let wheel_target = wheel;
+        return (step, wheel, wheel_target, wheel_started);
+    }
+    (step, wheel, wheel_target, wheel_started)
 }
 
 /// Eased wheel position at progress `u` in `[0, 1]` from `from` to `to`.
@@ -1350,9 +1380,10 @@ fn pending_panel(pending: &Pending, tokens: &meniscus_core::theme::Tokens) -> im
 mod tests {
     use super::{
         Pane, context_label_for, context_tint_for, editor_argv, private_temp_file,
-        target_evidence_for, wheel_eased,
+        target_evidence_for, wheel_advance, wheel_eased,
     };
     use crate::launch::{LaunchTarget, TargetEvidence};
+    use std::time::{Duration, Instant};
 
     #[test]
     fn wheel_easing_preserves_full_notch_distance() {
@@ -1370,6 +1401,29 @@ mod tests {
             assert!(value <= previous + 1e-6 && value >= -3., "value={value}");
             previous = value;
         }
+    }
+
+    #[test]
+    fn completed_wheel_animation_keeps_only_fractional_remainder() {
+        let elapsed = Some(Instant::now() - Duration::from_secs(10));
+
+        let (step, wheel, wheel_target, wheel_started) = wheel_advance(0., 0., 2.25, elapsed);
+        assert_eq!(step, 2);
+        assert_eq!(wheel, 0.25);
+        assert_eq!(wheel_target, 0.25);
+        assert_eq!(wheel_started, None);
+
+        let (step, wheel, wheel_target, wheel_started) = wheel_advance(0., 0., 3., elapsed);
+        assert_eq!(step, 3);
+        assert_eq!(wheel, 0.);
+        assert_eq!(wheel_target, 0.);
+        assert_eq!(wheel_started, None);
+
+        let (step, wheel, wheel_target, wheel_started) = wheel_advance(0., 0., -2.25, elapsed);
+        assert_eq!(step, -2);
+        assert_eq!(wheel, -0.25);
+        assert_eq!(wheel_target, -0.25);
+        assert_eq!(wheel_started, None);
     }
 
     #[test]
