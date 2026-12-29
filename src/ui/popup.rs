@@ -268,6 +268,24 @@ impl Workspace {
         }
     }
 
+    /// Sanitize an input value per popup, matching the previous
+    /// hand-rolled handling: control characters are dropped, search
+    /// keeps spaces, target input drops whitespace, and each popup
+    /// has a length cap. `InputState` already strips control
+    /// characters, but it has no cap or whitespace rule.
+    fn sanitize_query(popup: Popup, raw: &str) -> String {
+        let (cap, drop_whitespace) = match popup {
+            Popup::Search => (1024, false),
+            Popup::TargetInput => (512, true),
+            Popup::Prefix(_) => (64, false),
+            _ => (1024, false),
+        };
+        raw.chars()
+            .filter(|c| !c.is_control() && !(drop_whitespace && c.is_whitespace()))
+            .take(cap)
+            .collect()
+    }
+
     fn clear_query(&mut self, cx: &mut Context<Self>) {
         self.query.clear();
         self.search_case = false;
@@ -329,10 +347,28 @@ impl Workspace {
             state.set_placeholder(placeholder, window, cx)
         });
         self._input_sub = Some(cx.subscribe(&input, |view, _, event, _cx| {
-            if *event == InputEvent::Change
-                && let Some(input) = &view.input
-            {
-                view.query = input.read(_cx).value().to_string();
+            if *event != InputEvent::Change {
+                return;
+            }
+            let Some(popup) = view.popup else { return };
+            let Some(input) = &view.input else { return };
+            let raw = input.read(_cx).value().to_string();
+            let sanitized = Self::sanitize_query(popup, &raw);
+            // Mirror the sanitized value into `query` (the value
+            // search/submit consume). InputState has no window here,
+            // so a write-back is not available in this callback;
+            // its own editing already strips control characters.
+            let _ = &raw;
+            view.query = sanitized;
+            if popup == Popup::Search {
+                // Incremental search: every edit re-runs from the
+                // previous match, as the hand-rolled input did.
+                let options = view.search_options();
+                let query = view.query.clone();
+                view.current().update(_cx, |pane, cx| {
+                    pane.search(query, options, SearchDirection::Previous, cx)
+                });
+                _cx.notify();
             }
         }));
         input.update(cx, |state, cx| state.focus(window, cx));
@@ -884,7 +920,24 @@ impl Workspace {
             self.scroll.scroll_to_item(self.choice);
             cx.notify();
         } else if matches!(popup, Popup::Prefix(_) | Popup::TargetInput | Popup::Search) {
-            // InputState owns editing, caret, selection and submit.
+            // InputState owns editing, caret, selection, Enter (submit)
+            // and Escape (cancel). It has no Up/Down handling, and the
+            // capture handler here runs before it, so walk search
+            // matches here. Other popups leave the input alone.
+            if popup == Popup::Search {
+                match name {
+                    "down" => self.run_search(SearchDirection::Next, cx),
+                    "up" => {
+                        let direction = if key.modifiers.shift {
+                            SearchDirection::Next
+                        } else {
+                            SearchDirection::Previous
+                        };
+                        self.run_search(direction, cx);
+                    }
+                    _ => {}
+                }
+            }
         } else {
             let rows = self.rows(popup, cx);
             let count = rows.len();
@@ -1023,7 +1076,6 @@ impl Workspace {
                 Popup::Prefix(_) => "Title prefix",
                 _ => "",
             };
-            let _ = placeholder;
             content = content.child(
                 meniscus_ui::controls::field("search-field".into(), true, &tokens)
                     .flex()
@@ -1037,7 +1089,10 @@ impl Workspace {
                             .with_tokens(&tokens)
                             .w_full()
                             .into_any_element(),
-                        None => div().into_any_element(),
+                        None => div()
+                            .text_color(meniscus_ui::materials::to_rgba(tokens.colors.ink_3))
+                            .child(placeholder.to_string())
+                            .into_any_element(),
                     }),
             );
             if popup == Popup::Search {

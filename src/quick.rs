@@ -306,13 +306,23 @@ pub struct Quick {
     remembered: Option<RememberedSize>,
     /// True when the movement of the window must be instant.
     reduced: bool,
+    /// Whether high-contrast chrome is requested.
+    high_contrast: bool,
+    /// Whether reduced transparency is requested.
+    reduced_transparency: bool,
 }
 
 impl Global for Quick {}
 
 impl Quick {
     /// Creates the quick terminal.
-    pub fn new(spec: LaunchSpec, preferences: PanePreferences, reduced: bool) -> Self {
+    pub fn new(
+        spec: LaunchSpec,
+        preferences: PanePreferences,
+        reduced: bool,
+        high_contrast: bool,
+        reduced_transparency: bool,
+    ) -> Self {
         Self {
             pane: None,
             window: None,
@@ -322,6 +332,8 @@ impl Quick {
             hiding: None,
             remembered: None,
             reduced,
+            high_contrast,
+            reduced_transparency,
         }
     }
 
@@ -347,6 +359,8 @@ impl Quick {
         let spec = self.spec.clone();
         let preferences = self.preferences.clone();
         let reduced = self.reduced;
+        let high_contrast = self.high_contrast;
+        let reduced_transparency = self.reduced_transparency;
         let options = window_options(cx, self.remembered);
         let opened = cx.open_window_sync(options, move |window, cx| {
             let pane = match pane {
@@ -358,7 +372,7 @@ impl Quick {
                 }
                 None => cx.new(|cx| Pane::new_with_preferences(spec, preferences, window, cx)),
             };
-            cx.new(|_cx| QuickView::new(pane, reduced))
+            cx.new(|_cx| QuickView::new(pane, reduced, high_contrast, reduced_transparency))
         });
         match opened {
             Ok(handle) => {
@@ -509,9 +523,17 @@ pub fn start(
     spec: LaunchSpec,
     preferences: PanePreferences,
     reduced: bool,
+    high_contrast: bool,
+    reduced_transparency: bool,
     cx: &mut App,
 ) {
-    cx.set_global(Quick::new(spec, preferences, reduced));
+    cx.set_global(Quick::new(
+        spec,
+        preferences,
+        reduced,
+        high_contrast,
+        reduced_transparency,
+    ));
     let requests = owner.requests();
     // The first request asks for the window. It waits in the same queue
     // as the requests of the other processes, so the order of the
@@ -537,17 +559,28 @@ pub struct QuickView {
     pane: Entity<Pane>,
     /// Whether motion is reduced for this window.
     reduced: bool,
+    /// Whether high-contrast chrome is requested.
+    high_contrast: bool,
+    /// Whether reduced transparency is requested.
+    reduced_transparency: bool,
     /// The time the window opened.
     opened: Option<Instant>,
 }
 
 impl QuickView {
     /// Creates the root view of the quick terminal.
-    fn new(pane: Entity<Pane>, reduced: bool) -> Self {
+    fn new(
+        pane: Entity<Pane>,
+        reduced: bool,
+        high_contrast: bool,
+        reduced_transparency: bool,
+    ) -> Self {
         let opened = if reduced { None } else { Some(Instant::now()) };
         Self {
             pane,
             reduced,
+            high_contrast,
+            reduced_transparency,
             opened,
         }
     }
@@ -581,9 +614,9 @@ impl Render for QuickView {
         let theme = cx.global::<Theme>();
         let tokens = crate::theme::meniscus_tokens(
             theme.accent,
-            self.reduced,
-            false,
-            false,
+            theme.flags.reduced_motion || self.reduced,
+            theme.flags.high_contrast || self.high_contrast,
+            theme.flags.reduced_transparency || self.reduced_transparency,
             crate::theme::blur_capability(theme.blur),
         );
         meniscus_ui::compositor::configure_window(window, &tokens, true);

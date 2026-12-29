@@ -1943,6 +1943,7 @@ impl Render for Workspace {
             || self.branch_panel.is_some()
             || self.popup.is_some();
         let overlays = div()
+            .id("workspace-overlays")
             .absolute()
             .inset_0()
             .when_some(self.toast.as_ref(), |layer, data| {
@@ -2002,13 +2003,14 @@ impl Render for Workspace {
         // layer origin stays at (0, 0).
         let root = if has_overlay {
             div()
+                .id("workspace-root")
                 .relative()
                 .size_full()
                 .child(content)
                 .child(compositor::overlay_layer(window, overlays))
                 .into_any_element()
         } else {
-            content.into_any_element()
+            content.id("workspace-root").into_any_element()
         };
         panel::window_shell("workspace", root, &tokens).into_any_element()
     }

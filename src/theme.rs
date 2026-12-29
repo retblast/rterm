@@ -47,9 +47,10 @@ pub(crate) fn blur_capability(supported: bool) -> meniscus_core::theme::BlurCapa
     }
 }
 
-pub struct Theme {
+pub(crate) struct Theme {
     pub accent: u32,
     pub blur: bool,
+    pub flags: appearance::AppearanceFlags,
 }
 impl Global for Theme {}
 
@@ -166,6 +167,7 @@ pub fn install(cx: &mut App) {
     cx.set_global(Theme {
         accent: BLUE,
         blur: false,
+        flags: appearance::AppearanceFlags::default(),
     });
     let (changes, effects) = async_channel::bounded(1);
     thread::spawn(move || crate::blur::monitor(changes));
@@ -192,10 +194,12 @@ pub fn install(cx: &mut App) {
         thread::spawn(move || watch(dir, fallback_tx));
     }
     cx.spawn(async move |cx| {
-        while let Ok(accent) = rx.recv().await {
+        while let Ok((accent, flags)) = rx.recv().await {
             cx.update(|cx| {
-                if cx.global::<Theme>().accent != accent {
-                    cx.global_mut::<Theme>().accent = accent;
+                let theme = cx.global_mut::<Theme>();
+                if theme.accent != accent || theme.flags != flags {
+                    theme.accent = accent;
+                    theme.flags = flags;
                     cx.refresh_windows();
                 }
             })

@@ -19,7 +19,7 @@ use std::{
     io::{self, Write},
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 // Kit dispatches root actions before key-down listeners. Suppress only those
@@ -113,6 +113,16 @@ pub struct Pane {
     reported: Option<MouseButton>,
     preedit: String,
     wheel: f32,
+    /// Displayed wheel position during an easing animation.
+    wheel_from: f32,
+    /// Target wheel position for the current easing animation.
+    wheel_target: f32,
+    /// When the current wheel easing animation started.
+    wheel_started: Option<Instant>,
+    /// Last scroll position, for applying eased lines from render.
+    last_scroll_position: Point<Pixels>,
+    /// Whether the last scroll event used Shift (local scroll).
+    last_scroll_shift: bool,
     /// The textures of the images of the session.
     images: RefCell<HashMap<u32, ImageTexture>>,
     /// Cached git branch of the session directory.
@@ -321,6 +331,11 @@ impl Pane {
             reported: None,
             preedit: String::new(),
             wheel: 0.,
+            wheel_from: 0.,
+            wheel_target: 0.,
+            wheel_started: None,
+            last_scroll_position: Point::default(),
+            last_scroll_shift: false,
             images: RefCell::new(HashMap::new()),
             git: crate::git::Watcher::new(),
         }
@@ -909,40 +924,82 @@ impl Pane {
             cx.notify()
         }
     }
-    fn scroll(&mut self, e: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn scroll(&mut self, e: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.last_scroll_position = e.position;
+        self.last_scroll_shift = e.modifiers.shift;
         let height = self.geometry.height.max(1.);
-        // Pixel/trackpad deltas stay direct. Discrete wheel notches ease
-        // through the Meniscus motion scale (durations.small, ease_out):
-        // the eased fraction of a notch is accumulated, so whole lines
-        // emerge smoothly. Reduced motion snaps to whole lines.
-        let tokens = meniscus_core::theme::Tokens::default();
-        let _small = tokens.motion.durations.small;
-        let lines_delta: f32 = match e.delta {
-            ScrollDelta::Pixels(delta) => f32::from(delta.y) / height,
+        match e.delta {
+            ScrollDelta::Pixels(delta) => {
+                // Pixel/trackpad deltas stay direct.
+                let lines_delta = f32::from(delta.y) / height;
+                self.wheel_target = self.wheel - lines_delta;
+                self.wheel_started = None;
+                self.wheel = self.wheel_target;
+                let lines = (self.wheel.trunc() as i32).clamp(-100, 100);
+                if lines == 0 {
+                    return;
+                }
+                self.wheel = self.wheel.fract();
+                self.wheel_target = self.wheel;
+                self.apply_scroll_at(lines, e.position, e.modifiers.shift, cx);
+            }
             ScrollDelta::Lines(delta) => {
                 if self.reduce_motion {
-                    delta.y
+                    self.wheel_target = self.wheel - delta.y;
+                    self.wheel = self.wheel_target;
+                    self.wheel_started = None;
+                    let lines = (self.wheel.trunc() as i32).clamp(-100, 100);
+                    if lines == 0 {
+                        return;
+                    }
+                    self.wheel = self.wheel.fract();
+                    self.wheel_target = self.wheel;
+                    self.apply_scroll_at(lines, e.position, e.modifiers.shift, cx);
                 } else {
-                    // Ease the notch by the fraction already accumulated:
-                    // early accumulation moves slowly, the final fraction
-                    // lands at ease_out(1) == 1.
-                    let fraction = self.wheel.abs().clamp(0., 1.);
-                    tokens.motion.ease_out.ease(fraction) * delta.y
+                    // Ease the whole notch over durations.small instead
+                    // of scaling each event by ease_out(fraction): that
+                    // shrinks the first notch and can stall it. The
+                    // animation interpolates from the current displayed
+                    // position to the new target, so the total distance
+                    // is preserved and whole lines emerge as the eased
+                    // position crosses integer boundaries.
+                    self.wheel_target -= delta.y;
+                    self.wheel_from = self.wheel;
+                    self.wheel_started = Some(Instant::now());
+                    window.request_animation_frame();
                 }
             }
-        };
-        self.wheel -= lines_delta;
-        let lines = (self.wheel.trunc() as i32).clamp(-100, 100);
-        if lines == 0 {
-            return;
         }
-        self.wheel = self.wheel.fract();
-        self.apply_scroll(lines, e, cx);
     }
 
-    fn apply_scroll(&mut self, lines: i32, e: &ScrollEvent, cx: &mut Context<Self>) {
-        let pos = self.geometry.position(e.position);
-        if self.snapshot.as_ref().is_some_and(|s| s.mouse_tracking) && !e.modifiers.shift {
+    /// Advance an in-flight wheel easing animation. Returns whole lines
+    /// crossed since the last advance.
+    fn advance_wheel(&mut self) -> i32 {
+        let Some(started) = self.wheel_started else {
+            return 0;
+        };
+        let duration = meniscus_core::theme::Tokens::default()
+            .motion
+            .durations
+            .small;
+        let u = (started.elapsed().as_secs_f32() / duration.as_secs_f32()).clamp(0., 1.);
+        let previous = self.wheel;
+        self.wheel = wheel_eased(self.wheel_from, self.wheel_target, u);
+        if u >= 1. {
+            self.wheel_started = None;
+        }
+        (self.wheel.trunc() - previous.trunc()) as i32
+    }
+
+    fn apply_scroll_at(
+        &mut self,
+        lines: i32,
+        position: Point<Pixels>,
+        shift: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let pos = self.geometry.position(position);
+        if self.snapshot.as_ref().is_some_and(|s| s.mouse_tracking) && !shift {
             for _ in 0..lines.abs() {
                 self.mouse(pos, if lines < 0 { 4 } else { 5 }, 0, false);
             }
@@ -954,6 +1011,19 @@ impl Pane {
             cx.notify();
         }
     }
+}
+
+/// Eased wheel position at progress `u` in `[0, 1]` from `from` to `to`.
+/// Endpoints are exact, so a full animation always travels the full
+/// distance; intermediate values stay within `[from, to]` for `to >= from`
+/// (and mirrored for `to < from`) because `ease_out` is monotonic.
+fn wheel_eased(from: f32, to: f32, u: f32) -> f32 {
+    let u = u.clamp(0., 1.);
+    from + (to - from)
+        * meniscus_core::theme::Tokens::default()
+            .motion
+            .ease_out
+            .ease(u)
 }
 
 fn target_evidence_for(
@@ -1120,6 +1190,15 @@ impl Focusable for Pane {
 }
 impl Render for Pane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.wheel_started.is_some() {
+            let lines = self.advance_wheel();
+            if lines != 0 {
+                self.apply_scroll_at(lines, self.last_scroll_position, self.last_scroll_shift, cx);
+            }
+            if self.wheel_started.is_some() {
+                window.request_animation_frame();
+            }
+        }
         let entity = cx.entity();
         // The hint disappears when the pointer leaves the pane.
         if self.hover_link.is_some()
@@ -1183,13 +1262,24 @@ impl Render for Pane {
             )
             .size_full(),
         );
-        let overlay_tokens = crate::theme::meniscus_tokens(
-            crate::theme::BLUE,
-            self.reduce_motion,
-            false,
-            false,
-            crate::theme::blur_capability(false),
-        );
+        let overlay_tokens = if cx.has_global::<crate::theme::Theme>() {
+            let theme = cx.global::<crate::theme::Theme>();
+            crate::theme::meniscus_tokens(
+                theme.accent,
+                theme.flags.reduced_motion || self.reduce_motion,
+                theme.flags.high_contrast,
+                theme.flags.reduced_transparency,
+                crate::theme::blur_capability(theme.blur),
+            )
+        } else {
+            crate::theme::meniscus_tokens(
+                crate::theme::BLUE,
+                self.reduce_motion,
+                false,
+                false,
+                crate::theme::blur_capability(false),
+            )
+        };
         if let Some(pending) = self.pending.clone() {
             content = content.child(pending_panel(&pending, &overlay_tokens));
         } else if let Some(link) = self.hover_link.clone() {
@@ -1260,9 +1350,27 @@ fn pending_panel(pending: &Pending, tokens: &meniscus_core::theme::Tokens) -> im
 mod tests {
     use super::{
         Pane, context_label_for, context_tint_for, editor_argv, private_temp_file,
-        target_evidence_for,
+        target_evidence_for, wheel_eased,
     };
     use crate::launch::{LaunchTarget, TargetEvidence};
+
+    #[test]
+    fn wheel_easing_preserves_full_notch_distance() {
+        // Endpoints are exact for both directions.
+        assert_eq!(wheel_eased(0., -3., 0.), 0.);
+        assert_eq!(wheel_eased(0., -3., 1.), -3.);
+        assert_eq!(wheel_eased(0., 3., 1.), 3.);
+        // The first notch does not stall: mid-animation it has moved.
+        let mid = wheel_eased(0., -1., 0.5);
+        assert!(mid < -0.0 && mid > -1., "mid={mid}");
+        // Monotonic and bounded: no overshoot past the target.
+        let mut previous = 0.;
+        for i in 0..=10 {
+            let value = wheel_eased(0., -3., i as f32 / 10.);
+            assert!(value <= previous + 1e-6 && value >= -3., "value={value}");
+            previous = value;
+        }
+    }
 
     #[test]
     fn editor_commands_split_into_literal_arguments() {

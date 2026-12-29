@@ -84,12 +84,14 @@ pub(super) fn context_wash(colour: u32) -> Background {
 
 impl Workspace {
     pub(super) fn meniscus_tokens(&self, cx: &App) -> Tokens {
+        let theme = cx.global::<super::Theme>();
+        let flags = theme.flags;
         crate::theme::meniscus_tokens(
-            cx.global::<super::Theme>().accent,
-            self.settings.reduce_motion,
-            self.high_contrast,
-            self.reduce_transparency,
-            crate::theme::blur_capability(cx.global::<super::Theme>().blur),
+            theme.accent,
+            flags.reduced_motion || self.settings.reduce_motion,
+            flags.high_contrast || self.high_contrast,
+            flags.reduced_transparency || self.reduce_transparency,
+            crate::theme::blur_capability(theme.blur),
         )
     }
 
