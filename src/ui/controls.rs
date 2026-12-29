@@ -66,18 +66,14 @@ impl Workspace {
         )
     }
 
-    /// The material manager can blur the base layer under a popup.
-    /// Ordinary desktop blur applies only behind the top-level window.
+    /// Popups paint in the compositor overlay layer, so their blur regions
+    /// are forwarded to the overlay surface, not sampled from the base
+    /// layer. Any blur-capable compositor can blur that surface, so use
+    /// the same capability as the window shell. Gating this on the
+    /// materials protocol alone left popups on solid fallback tokens and
+    /// dropped their `Frost` surface hints on Desktop-only compositors.
     pub(super) fn overlay_tokens(&self, cx: &App) -> Tokens {
-        crate::theme::meniscus_tokens(
-            cx.global::<super::Theme>().accent,
-            self.settings.reduce_motion,
-            self.high_contrast,
-            self.reduce_transparency,
-            crate::theme::blur_capability(
-                cx.try_global::<crate::blur::Effects>() == Some(&crate::blur::Effects::Materials),
-            ),
-        )
+        self.meniscus_tokens(cx)
     }
 
     /// The Meniscus toggle state for a command, or `None` for a momentary
