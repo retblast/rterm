@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-const BLUE: u32 = 0x3584e4;
+pub(crate) const BLUE: u32 = 0x3584e4;
 
 /// Build the Meniscus token set for the current preferences. Shared by the
 /// terminal window and the preferences window.

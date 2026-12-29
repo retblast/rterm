@@ -29,7 +29,7 @@ fn terminal_style(tokens: &Tokens, palette: Option<(u32, u32)>) -> TabStyle {
     let (terminal, terminal_text) = palette
         .map(|(background, foreground)| (color(background), color(foreground)))
         .unwrap_or((tokens.colors.terminal, tokens.colors.terminal_text));
-    let inactive = meniscus_core::theme::Color::from_rgb(0x1e, 0x1e, 0x1e);
+    let inactive = tokens.colors.terminal;
     let high_contrast = tokens.preferences().high_contrast;
     let edge = if high_contrast {
         tokens.fallbacks.edge
@@ -52,64 +52,6 @@ fn terminal_style(tokens: &Tokens, palette: Option<(u32, u32)>) -> TabStyle {
         .with_inactive_edge(inactive_edge)
         .with_radii(SHEET_RADIUS, SHEET_RADIUS, 8.)
         .with_shadow((!high_contrast).then_some(tokens.meniscus().paper.shadow))
-}
-
-/// Choose the surface owned by the strip. An editor with a terminal below
-/// its sheet still uses the editor variant.
-#[derive(Clone, Copy, Debug)]
-pub enum NotebookSurface {
-    Terminal,
-    Editor,
-}
-
-impl NotebookSurface {
-    fn fill(self) -> u32 {
-        match self {
-            Self::Terminal => 0x242424,
-            Self::Editor => 0xfffefc,
-        }
-    }
-
-    /// The sheet's drop shadow painted below the tab strip and sheet. The
-    /// active tab fuses with the sheet above this shadow, so the shadow must
-    /// not darken the tab faces.
-    pub fn sheet_shadow(self, viewport: Size<Pixels>, tokens: &Tokens) -> Div {
-        let style = match self {
-            Self::Terminal => terminal_style(tokens, None),
-            Self::Editor => TabStyle::from_tokens(tokens),
-        };
-        let shadows: Vec<BoxShadow> = style
-            .shadow
-            .map(|shadow| {
-                vec![
-                    meniscus_ui::controls::shadow_layer(shadow.key),
-                    meniscus_ui::controls::shadow_layer(shadow.contact),
-                ]
-            })
-            .unwrap_or_default();
-        div()
-            .absolute()
-            .left(px(GUTTER))
-            .top(px(HEADER))
-            .w(viewport.width - px(2. * GUTTER))
-            .h(viewport.height - px(HEADER + STATUS))
-            .rounded(px(SHEET_RADIUS))
-            .rounded_tl(px(0.))
-            .when(!shadows.is_empty(), |sheet| sheet.shadow(shadows))
-    }
-
-    /// Place directly below the tab strip in the same column.
-    pub fn sheet(self) -> Div {
-        div()
-            .flex()
-            .flex_1()
-            .min_h_0()
-            .min_w_0()
-            .overflow_hidden()
-            .rounded(px(SHEET_RADIUS))
-            .rounded_tl(px(0.))
-            .bg(rgb(self.fill()))
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

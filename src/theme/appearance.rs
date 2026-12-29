@@ -26,11 +26,31 @@ fn rgb(color: Color) -> u32 {
 /// Resolve the chrome accent from the warm file fallback and the latest
 /// accepted Meniscus snapshot. The source is pure so precedence is tested
 /// without a session bus.
+/// Accessibility flags from the latest accepted snapshot.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct AppearanceFlags {
+    pub reduced_motion: bool,
+    pub reduced_transparency: bool,
+    pub high_contrast: bool,
+}
+
+impl AppearanceFlags {
+    fn from_snapshot(snapshot: &AppearanceSnapshot) -> Self {
+        Self {
+            reduced_motion: snapshot.reduced_motion,
+            reduced_transparency: snapshot.reduced_transparency,
+            high_contrast: snapshot.high_contrast,
+        }
+    }
+}
+
 #[derive(Debug)]
 struct AccentSource {
     fallback: u32,
     snapshot: Option<u32>,
     published: u32,
+    flags: AppearanceFlags,
+    published_flags: AppearanceFlags,
 }
 
 impl AccentSource {
@@ -39,6 +59,8 @@ impl AccentSource {
             fallback: initial,
             snapshot: None,
             published: initial,
+            flags: AppearanceFlags::default(),
+            published_flags: AppearanceFlags::default(),
         }
     }
 
@@ -48,11 +70,19 @@ impl AccentSource {
 
     fn publish_if_changed(&mut self) -> Option<u32> {
         let effective = self.effective();
-        if effective == self.published {
+        let changed = effective != self.published || self.flags != self.published_flags;
+        if !changed {
             return None;
         }
         self.published = effective;
+        self.published_flags = self.flags;
         Some(effective)
+    }
+
+    /// The flags from the latest accepted snapshot.
+    #[allow(dead_code)]
+    pub(super) fn flags(&self) -> AppearanceFlags {
+        self.flags
     }
 
     fn set_fallback(&mut self, accent: u32) -> Option<u32> {
@@ -61,9 +91,10 @@ impl AccentSource {
     }
 
     fn set_snapshot(&mut self, snapshot: AppearanceSnapshot) -> Option<u32> {
+        self.flags = AppearanceFlags::from_snapshot(&snapshot);
         let accent = match snapshot.accent {
             Some(color) if color.alpha == 255 => Some(rgb(color)),
-            Some(_) => return None,
+            Some(_) => self.snapshot,
             None => None,
         };
         self.snapshot = accent;
@@ -129,7 +160,7 @@ pub(super) fn start(
 
 #[cfg(test)]
 mod tests {
-    use super::{AccentSource, Input, rgb};
+    use super::{AccentSource, AppearanceFlags, Input, rgb};
     use meniscus_core::{appearance::AppearanceSnapshot, theme::Color};
 
     fn snapshot(accent: Option<Color>) -> AppearanceSnapshot {
@@ -183,6 +214,31 @@ mod tests {
             ))))),
             None
         );
+    }
+
+    #[test]
+    fn snapshot_flags_are_honored_and_republish_on_flag_change() {
+        let mut source = AccentSource::new(0x3584e4);
+        let mut snap = snapshot(Some(Color::from_rgb(0xaa, 0xbb, 0xcc)));
+        snap.reduced_motion = true;
+        snap.reduced_transparency = true;
+        snap.high_contrast = true;
+        assert_eq!(source.set_snapshot(snap), Some(0xaabbcc));
+        assert_eq!(
+            source.flags(),
+            AppearanceFlags {
+                reduced_motion: true,
+                reduced_transparency: true,
+                high_contrast: true
+            }
+        );
+        // Flag-only change republishes (same accent) so consumers wake.
+        let mut snap2 = snapshot(Some(Color::from_rgb(0xaa, 0xbb, 0xcc)));
+        snap2.reduced_motion = false;
+        snap2.high_contrast = true;
+        assert_eq!(source.set_snapshot(snap2), Some(0xaabbcc));
+        assert!(!source.flags().reduced_motion);
+        assert!(source.flags().high_contrast);
     }
 
     #[test]

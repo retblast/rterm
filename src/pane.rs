@@ -911,12 +911,36 @@ impl Pane {
     }
     fn scroll(&mut self, e: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         let height = self.geometry.height.max(1.);
-        self.wheel -= f32::from(e.delta.pixel_delta(px(height)).y) / height;
+        // Pixel/trackpad deltas stay direct. Discrete wheel notches ease
+        // through the Meniscus motion scale (durations.small, ease_out):
+        // the eased fraction of a notch is accumulated, so whole lines
+        // emerge smoothly. Reduced motion snaps to whole lines.
+        let tokens = meniscus_core::theme::Tokens::default();
+        let _small = tokens.motion.durations.small;
+        let lines_delta: f32 = match e.delta {
+            ScrollDelta::Pixels(delta) => f32::from(delta.y) / height,
+            ScrollDelta::Lines(delta) => {
+                if self.reduce_motion {
+                    delta.y
+                } else {
+                    // Ease the notch by the fraction already accumulated:
+                    // early accumulation moves slowly, the final fraction
+                    // lands at ease_out(1) == 1.
+                    let fraction = self.wheel.abs().clamp(0., 1.);
+                    tokens.motion.ease_out.ease(fraction) * delta.y
+                }
+            }
+        };
+        self.wheel -= lines_delta;
         let lines = (self.wheel.trunc() as i32).clamp(-100, 100);
         if lines == 0 {
             return;
         }
         self.wheel = self.wheel.fract();
+        self.apply_scroll(lines, e, cx);
+    }
+
+    fn apply_scroll(&mut self, lines: i32, e: &ScrollEvent, cx: &mut Context<Self>) {
         let pos = self.geometry.position(e.position);
         if self.snapshot.as_ref().is_some_and(|s| s.mouse_tracking) && !e.modifiers.shift {
             for _ in 0..lines.abs() {
@@ -1159,10 +1183,17 @@ impl Render for Pane {
             )
             .size_full(),
         );
+        let overlay_tokens = crate::theme::meniscus_tokens(
+            crate::theme::BLUE,
+            self.reduce_motion,
+            false,
+            false,
+            crate::theme::blur_capability(false),
+        );
         if let Some(pending) = self.pending.clone() {
-            content = content.child(pending_panel(&pending));
+            content = content.child(pending_panel(&pending, &overlay_tokens));
         } else if let Some(link) = self.hover_link.clone() {
-            content = content.child(link_hint(&link));
+            content = content.child(link_hint(&link, &overlay_tokens));
         }
         content
     }
@@ -1173,26 +1204,26 @@ impl Render for Pane {
 /// The destination is shown as it is. A program can print text that
 /// looks like a link, so the user reads the real target before opening
 /// it.
-fn link_hint(uri: &str) -> Div {
+fn link_hint(uri: &str, tokens: &meniscus_core::theme::Tokens) -> impl IntoElement {
+    let pill = meniscus_ui::widget::pill(
+        "link-hint",
+        uri,
+        meniscus_ui::icons::IconName::Link,
+        "",
+        tokens,
+    );
     div()
         .absolute()
         .bottom(px(8.))
         .left(px(10.))
         .right(px(10.))
-        .px(px(8.))
-        .py(px(4.))
-        .rounded(px(8.))
-        .bg(rgb(0x1b1b1b))
-        .text_color(rgb(0xe4e4e0))
-        .text_size(px(12.))
-        .child(uri.to_owned())
+        .child(pill)
 }
-
 /// The panel that waits for the user to confirm an action.
 ///
 /// The panel shows the exact destination or the exact text. A control
 /// character appears as text, so the user sees what the terminal does.
-fn pending_panel(pending: &Pending) -> Div {
+fn pending_panel(pending: &Pending, tokens: &meniscus_core::theme::Tokens) -> impl IntoElement {
     let (title, detail, hint) = match pending {
         Pending::Link(uri) => (
             "Open link",
@@ -1205,30 +1236,26 @@ fn pending_panel(pending: &Pending) -> Div {
             "Enter inserts the text. Escape cancels.",
         ),
     };
+    let inner = div()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .p(px(10.))
+        .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+        .child(div().text_size(px(12.)).child(detail))
+        .child(div().text_size(px(11.)).child(hint));
     div()
         .absolute()
         .bottom(px(12.))
         .left(px(12.))
         .right(px(12.))
-        .p(px(10.))
-        .rounded(px(10.))
-        .bg(rgb(0x1b1b1b))
-        .border_1()
-        .border_color(rgb(0x505050))
-        .text_color(rgb(0xe4e4e0))
-        .flex()
-        .flex_col()
-        .gap(px(6.))
-        .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-        .child(div().text_size(px(12.)).child(detail))
-        .child(
-            div()
-                .text_size(px(11.))
-                .text_color(rgb(0x9aa0a6))
-                .child(hint),
-        )
+        .child(meniscus_ui::panel::frost_panel(
+            "pending-panel",
+            1.,
+            inner,
+            tokens,
+        ))
 }
-
 #[cfg(test)]
 mod tests {
     use super::{

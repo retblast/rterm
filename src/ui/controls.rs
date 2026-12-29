@@ -3,31 +3,58 @@ use super::{Command, Workspace};
 use gpui::{prelude::*, *};
 use meniscus_core::theme::Tokens;
 
-macro_rules! icons {
-    ($($name:ident => $file:literal),*) => {
-        #[derive(Clone, Copy)]
-        pub(super) enum Icon { $($name),* }
-        impl Icon {
-            pub(super) fn bytes(self) -> &'static [u8] {
-                match self {
-                    $(Self::$name => include_bytes!(concat!("../../assets/", $file, ".svg"))),*
-                }
-            }
-            pub(super) fn draw(self, size: f32, color: Rgba) -> Svg {
-                svg().data(self.bytes()).size(px(size)).flex_none().text_color(color)
-            }
-        }
-    }
+/// Meniscus icon names for the terminal chrome, replacing the former
+/// hand-bundled SVG assets.
+#[derive(Clone, Copy)]
+pub(super) enum Icon {
+    Memory,
+    Terminal,
+    Close,
+    Plus,
+    Menu,
+    Columns,
+    Rows,
+    Search,
+    Preferences,
+    Branch,
+    Home,
+    Server,
+    Left,
+    Right,
+    Copy,
+    Paste,
+    Check,
+    Bell,
 }
 
-icons! {
-    Memory => "memory-stick", Terminal => "term", Close => "close", Plus => "plus", Menu => "menu",
-    Columns => "split", Rows => "rows-2", Search => "search", Preferences => "prefs",
-    Branch => "branch",
-    Home => "home", Server => "server",
-    Left => "left", Right => "right", Copy => "copy", Paste => "clipboard",
-    Check => "check",
-    Bell => "bell"
+impl Icon {
+    pub(super) fn name(self) -> meniscus_ui::icons::IconName {
+        use meniscus_ui::icons::IconName::*;
+        match self {
+            Self::Memory => MemoryStick,
+            Self::Terminal => Terminal,
+            Self::Close => X,
+            Self::Plus => Plus,
+            Self::Menu => Menu,
+            Self::Columns => Columns2,
+            Self::Rows => Rows2,
+            Self::Search => Search,
+            Self::Preferences => Settings,
+            Self::Branch => GitBranch,
+            Self::Home => House,
+            Self::Server => Server,
+            Self::Left => ArrowLeft,
+            Self::Right => ArrowRight,
+            Self::Copy => Copy,
+            Self::Paste => ClipboardPaste,
+            Self::Check => Check,
+            Self::Bell => Bell,
+        }
+    }
+
+    pub(super) fn draw(self, size: f32, color: Rgba) -> Svg {
+        meniscus_ui::icons::sized_icon(self.name(), size, color).flex_shrink_0()
+    }
 }
 
 /// Alpha of the window tint for a failed command.

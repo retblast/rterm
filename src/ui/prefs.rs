@@ -411,17 +411,6 @@ fn section(title: &str, muted: Rgba) -> Div {
         .child(title.to_uppercase())
 }
 
-fn swatch(background: u32, foreground: u32) -> Div {
-    div()
-        .size(px(18.))
-        .rounded_full()
-        .bg(rgb(background))
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(div().size(px(8.)).rounded_full().bg(rgb(foreground)))
-}
-
 impl Render for Preferences {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.focused {
@@ -478,11 +467,13 @@ impl Render for Preferences {
         // ---- Text size ------------------------------------------------------
         let selected = self.selected;
         let zoom = |label: &'static str, id: &'static str, delta: i32, index: usize| {
+            // Some(selected == index) renders the selected face and
+            // aria state, so keyboard selection is visibly highlighted.
             meniscus_ui::button::button(
                 id,
                 label,
                 label,
-                None,
+                Some(selected == index),
                 true,
                 &tokens,
                 cx.listener(move |view, _, _, cx| {
@@ -501,34 +492,29 @@ impl Render for Preferences {
             .child(zoom("Reset text size", "zoom-reset", 0, 2));
 
         // ---- Palette ---------------------------------------------------------
+        // Exclusive choice: segmented group gives RadioGroup/RadioButton
+        // roles and a visible chosen state.
         let palettes = [
-            (PaletteChoice::Dark, "Dark", &self.settings.dark_palette),
-            (PaletteChoice::Light, "Light", &self.settings.light_palette),
-            (
-                PaletteChoice::Custom,
-                "Custom",
-                &self.settings.custom_palette,
-            ),
+            (PaletteChoice::Dark, "Dark"),
+            (PaletteChoice::Light, "Light"),
+            (PaletteChoice::Custom, "Custom"),
         ];
-        let mut palette_rows = div().flex().flex_col().gap(px(2.));
-        for (offset, (choice, name, colors)) in palettes.into_iter().enumerate() {
+        let mut palette_group = meniscus_ui::controls::segmented("palette", &tokens);
+        for (offset, (choice, name)) in palettes.into_iter().enumerate() {
             let index = 3 + offset;
             let active = self.settings.palette == choice;
-            let mut item = meniscus_ui::row::Row::new(format!("palette-{}", choice as usize), name)
-                .role(Role::Button)
-                .aria_selected(active)
-                .selected(selected == index)
-                .focusable(false)
-                .leading(swatch(colors.background, colors.foreground))
-                .on_click(cx.listener(move |view, _, _, cx| {
+            palette_group = palette_group.with_highlighted_choice(
+                format!("palette-{}", choice as usize),
+                name,
+                active,
+                selected == index,
+                cx.listener(move |view, _, _, cx| {
                     view.selected = index;
                     view.apply(SettingsUpdate::SetPalette(choice), cx);
-                }));
-            if active {
-                item = item.trailing_label("Current");
-            }
-            palette_rows = palette_rows.child(item.build(&tokens));
+                }),
+            );
         }
+        let palette_rows = palette_group.finish();
 
         // ---- Toggles ----------------------------------------------------------
         let toggle_row = |label: &'static str,
@@ -594,25 +580,25 @@ impl Render for Preferences {
         }
 
         // ---- Scrollback ----------------------------------------------------
-        let mut history_rows = div().flex().flex_col().gap(px(2.));
+        // Exclusive choice: segmented group gives RadioGroup/RadioButton
+        // roles and a visible chosen state.
+        let mut history_group = meniscus_ui::controls::segmented("history", &tokens);
         for (offset, (label, lines, bytes)) in HISTORY.into_iter().enumerate() {
             let index = 18 + offset;
             let active = self.settings.history.max_lines == lines
                 && self.settings.history.max_bytes == bytes;
-            let mut item = meniscus_ui::row::Row::new(format!("history-{offset}"), label)
-                .role(Role::Button)
-                .aria_selected(active)
-                .selected(selected == index)
-                .focusable(false)
-                .on_click(cx.listener(move |view, _, _, cx| {
+            history_group = history_group.with_highlighted_choice(
+                format!("history-{offset}"),
+                label,
+                active,
+                selected == index,
+                cx.listener(move |view, _, _, cx| {
                     view.selected = index;
                     view.set_history(offset, cx);
-                }));
-            if active {
-                item = item.trailing_label("Current");
-            }
-            history_rows = history_rows.child(item.build(&tokens));
+                }),
+            );
         }
+        let history_rows = history_group.finish();
         let history_section = div()
             .flex()
             .flex_col()

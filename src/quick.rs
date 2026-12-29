@@ -14,6 +14,7 @@
 use crate::{
     launch::LaunchSpec,
     pane::{Pane, PanePreferences},
+    theme::Theme,
 };
 use gpui::{prelude::*, *};
 use std::{
@@ -534,6 +535,8 @@ pub fn start(
 pub struct QuickView {
     /// The pane of the quick terminal.
     pane: Entity<Pane>,
+    /// Whether motion is reduced for this window.
+    reduced: bool,
     /// The time the window opened.
     opened: Option<Instant>,
 }
@@ -542,7 +545,11 @@ impl QuickView {
     /// Creates the root view of the quick terminal.
     fn new(pane: Entity<Pane>, reduced: bool) -> Self {
         let opened = if reduced { None } else { Some(Instant::now()) };
-        Self { pane, opened }
+        Self {
+            pane,
+            reduced,
+            opened,
+        }
     }
 
     /// The pane of the quick terminal.
@@ -552,7 +559,7 @@ impl QuickView {
 }
 
 impl Render for QuickView {
-    fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The pane moves down while the window opens. The size of the
         // pane never changes, so the session keeps its size.
         let offset = match self.opened {
@@ -571,7 +578,16 @@ impl Render for QuickView {
         if self.opened.is_some() {
             window.request_animation_frame();
         }
-        div().relative().size_full().overflow_hidden().child(
+        let theme = cx.global::<Theme>();
+        let tokens = crate::theme::meniscus_tokens(
+            theme.accent,
+            self.reduced,
+            false,
+            false,
+            crate::theme::blur_capability(theme.blur),
+        );
+        meniscus_ui::compositor::configure_window(window, &tokens, true);
+        let content = div().relative().size_full().overflow_hidden().child(
             div()
                 .absolute()
                 .left_0()
@@ -579,7 +595,8 @@ impl Render for QuickView {
                 .top(px(offset))
                 .h_full()
                 .child(self.pane.clone()),
-        )
+        );
+        meniscus_ui::panel::window_shell("quick-terminal", content, &tokens).into_any_element()
     }
 }
 
