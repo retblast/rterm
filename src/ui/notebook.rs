@@ -221,12 +221,33 @@ impl Workspace {
                 }
             })
             .collect();
-        let reveal_weak = weak;
+        let reveal_weak = weak.clone();
+        let reorder_weak = weak.clone();
+        let cycle_weak = weak;
         GroupedTabStrip::new("tabs", "Sessions", entries, style)
             .active(active, active_pane)
             .with_reveal(reveal)
             .with_reveal_change(move |_window, cx| {
                 let _ = reveal_weak.update(cx, |_, cx| cx.notify());
+            })
+            .with_reorder(move |dragged, target, _window, cx| {
+                let _ = reorder_weak.update(cx, |view, cx| {
+                    let from = view.tab_id_from_string(dragged);
+                    let to = view.tab_id_from_string(target);
+                    if let (Some(from), Some(to)) = (from, to)
+                        && from != to
+                    {
+                        view.reorder_group(from, to);
+                        cx.notify();
+                    }
+                });
+            })
+            .with_cycle(move |forward, _window, cx| {
+                let _ = cycle_weak.update(cx, |view, cx| {
+                    let pane = view.cycle_group(!forward);
+                    view.activate_pane(pane);
+                    cx.notify();
+                });
             })
     }
 
@@ -247,13 +268,12 @@ impl Workspace {
             ))
     }
 
-    fn hovered_tab(&self) -> Option<TabId> {
-        let hovered = self.grouped_reveal.hovered_group()?;
-        let id = hovered.parse::<u64>().ok()?;
+    fn tab_id_from_string(&self, id: &str) -> Option<TabId> {
+        let value = id.parse::<u64>().ok()?;
         self.groups
             .iter()
             .map(|group| group.id)
-            .find(|group| group.value() == id)
+            .find(|group| group.value() == value)
     }
 
     pub(super) fn notebook(
@@ -285,35 +305,7 @@ impl Workspace {
             window,
             cx,
         );
-        // The folder API reports hovered group IDs, but does not forward
-        // GroupedTabStrip::on_reorder. Keep drag handling independent of
-        // pane widths, scroll offsets and the shared close buttons.
-        host.on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|view, event: &MouseDownEvent, _, _| {
-                if event.position.y < px(HEADER) {
-                    view.pressed_group = view.hovered_tab();
-                }
-            }),
-        )
-        .on_mouse_up(
-            MouseButton::Left,
-            cx.listener(|view, event: &MouseUpEvent, _, cx| {
-                if let Some(from) = view.pressed_group.take()
-                    && event.position.y < px(HEADER)
-                    && let Some(to) = view.hovered_tab()
-                    && from != to
-                {
-                    view.reorder_group(from, to);
-                    cx.notify();
-                }
-            }),
-        )
-        .on_mouse_up_out(
-            MouseButton::Left,
-            cx.listener(|view, _, _, _| view.pressed_group = None),
-        )
-        .child(folder)
+        host.child(folder)
     }
 
     fn folder_tools(&mut self, window: &Window, tokens: &Tokens, cx: &Context<Self>) -> Div {

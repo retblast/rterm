@@ -6,9 +6,9 @@ edition = "2024"
 [dependencies]
 gpui = { git = "https://github.com/retblast/gpui.git", branch = "meniscus" }
 gpui_platform = { git = "https://github.com/retblast/gpui.git", branch = "meniscus", features = ["wayland"] }
-meniscus-core = { git = "https://github.com/retblast/meniscus.git", rev = "a14e2c287d1e7fb8ae6ede5bdb9cc6eefd23ba35" }
-meniscus-client = { git = "https://github.com/retblast/meniscus.git", rev = "a14e2c287d1e7fb8ae6ede5bdb9cc6eefd23ba35" }
-meniscus-ui = { git = "https://github.com/retblast/meniscus.git", rev = "a14e2c287d1e7fb8ae6ede5bdb9cc6eefd23ba35" }
+meniscus-core = { git = "https://github.com/retblast/meniscus.git", rev = "d6a596c11f4847eda2185de621ef8ec6a16f2a5c" }
+meniscus-client = { git = "https://github.com/retblast/meniscus.git", rev = "d6a596c11f4847eda2185de621ef8ec6a16f2a5c" }
+meniscus-ui = { git = "https://github.com/retblast/meniscus.git", rev = "d6a596c11f4847eda2185de621ef8ec6a16f2a5c" }
 image = { version = "0.25", default-features = false, features = ["png"] }
 libc = "0.2"
 async-channel = "2"

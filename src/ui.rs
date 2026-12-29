@@ -120,7 +120,6 @@ pub struct Workspace {
     groups: Vec<PaneGroup>,
     active: PaneId,
     dragging: Option<SplitId>,
-    pressed_group: Option<TabId>,
     tree_layout: TreeLayout,
     zoom: PaneZoom,
     grouped_reveal: meniscus_ui::theme::tab::GroupedTabReveal,
@@ -327,7 +326,6 @@ fn workspace_with_settings_and_start(
         // The first open tab replaces this provisional identity.
         active: PaneId::next(),
         dragging: None,
-        pressed_group: None,
         tree_layout: TreeLayout::default(),
         zoom: PaneZoom::default(),
         grouped_reveal: meniscus_ui::theme::tab::GroupedTabReveal::default(),
