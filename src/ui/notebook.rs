@@ -10,7 +10,7 @@ use super::{
 use gpui::{prelude::*, *};
 use meniscus_core::theme::Tokens;
 use meniscus_ui::theme::tab::{
-    GroupedTabEntry, GroupedTabPane, GroupedTabStrip, TabStyle, grouped_tabs_folder,
+    GroupedTabEntry, GroupedTabPane, GroupedTabStrip, TabStyle, TabWheelMode, grouped_tabs_folder,
 };
 use std::time::Duration;
 
@@ -165,7 +165,6 @@ impl Workspace {
             .collect();
         let reveal_weak = weak.clone();
         let reorder_weak = weak.clone();
-        let cycle_weak = weak;
         GroupedTabStrip::new("tabs", "Sessions", entries, style)
             .active(active, active_pane)
             .with_reveal(reveal)
@@ -184,13 +183,7 @@ impl Workspace {
                     }
                 });
             })
-            .with_cycle(move |forward, _window, cx| {
-                let _ = cycle_weak.update(cx, |view, cx| {
-                    let pane = view.cycle_group(!forward);
-                    view.activate_pane(pane);
-                    cx.notify();
-                });
-            })
+            .with_wheel_mode(TabWheelMode::Viewport)
     }
 
     fn new_terminal_button(&self, tokens: &Tokens, cx: &Context<Self>) -> Div {
