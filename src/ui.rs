@@ -137,6 +137,9 @@ pub struct Workspace {
     scroll: meniscus_ui::controls::PageScroll,
     branch_scroll: meniscus_ui::controls::PageScroll,
     query: String,
+    /// Live Meniscus text input for Search/TargetInput/Prefix popups.
+    input: Option<Entity<meniscus_ui::text_input::InputState>>,
+    _input_sub: Option<Subscription>,
     /// Search modes chosen in the find popup.
     search_case: bool,
     search_regex: bool,
@@ -363,6 +366,8 @@ fn workspace_with_settings_and_start(
         scroll: meniscus_ui::controls::PageScroll::default(),
         branch_scroll: meniscus_ui::controls::PageScroll::default(),
         query: String::new(),
+        input: None,
+        _input_sub: None,
         search_case: false,
         search_regex: false,
         high_contrast: settings.high_contrast,
@@ -1857,6 +1862,9 @@ impl Render for Workspace {
             }
         }
         let tokens = self.meniscus_tokens(cx);
+        if let Some(input) = &self.input {
+            input.update(cx, |state, cx| state.set_tokens(&tokens, cx));
+        }
         compositor::configure_window(window, &tokens, true);
         self.persist_layout(window, cx);
         self.refresh_tree_layout(window);
@@ -1930,7 +1938,12 @@ impl Render for Workspace {
         }
         // The compositor layer prepaints its child at the layer origin.
         // Keep that origin at (0, 0) and position each card inside it.
+        let has_overlay = self.toast.is_some()
+            || self.memory_panel.is_some()
+            || self.branch_panel.is_some()
+            || self.popup.is_some();
         let overlays = div()
+            .id("workspace-overlays")
             .absolute()
             .inset_0()
             .when_some(self.toast.as_ref(), |layer, data| {
@@ -1984,9 +1997,22 @@ impl Render for Workspace {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::release))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::release))
             .child(self.notebook(window, &tokens, cx))
-            .child(footer)
-            .child(compositor::overlay_layer(window, overlays));
-        panel::window_shell("workspace", content, &tokens).into_any_element()
+            .child(footer);
+        // Mount the overlay layer only when an overlay is active, and
+        // outside the -1px solid-fallback margin wrapper above so the
+        // layer origin stays at (0, 0).
+        let root = if has_overlay {
+            div()
+                .id("workspace-root")
+                .relative()
+                .size_full()
+                .child(content)
+                .child(compositor::overlay_layer(window, overlays))
+                .into_any_element()
+        } else {
+            content.id("workspace-root").into_any_element()
+        };
+        panel::window_shell("workspace", root, &tokens).into_any_element()
     }
 }
 

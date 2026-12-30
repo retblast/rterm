@@ -14,6 +14,7 @@
 use crate::{
     launch::LaunchSpec,
     pane::{Pane, PanePreferences},
+    theme::Theme,
 };
 use gpui::{prelude::*, *};
 use std::{
@@ -305,13 +306,23 @@ pub struct Quick {
     remembered: Option<RememberedSize>,
     /// True when the movement of the window must be instant.
     reduced: bool,
+    /// Whether high-contrast chrome is requested.
+    high_contrast: bool,
+    /// Whether reduced transparency is requested.
+    reduced_transparency: bool,
 }
 
 impl Global for Quick {}
 
 impl Quick {
     /// Creates the quick terminal.
-    pub fn new(spec: LaunchSpec, preferences: PanePreferences, reduced: bool) -> Self {
+    pub fn new(
+        spec: LaunchSpec,
+        preferences: PanePreferences,
+        reduced: bool,
+        high_contrast: bool,
+        reduced_transparency: bool,
+    ) -> Self {
         Self {
             pane: None,
             window: None,
@@ -321,6 +332,8 @@ impl Quick {
             hiding: None,
             remembered: None,
             reduced,
+            high_contrast,
+            reduced_transparency,
         }
     }
 
@@ -346,6 +359,8 @@ impl Quick {
         let spec = self.spec.clone();
         let preferences = self.preferences.clone();
         let reduced = self.reduced;
+        let high_contrast = self.high_contrast;
+        let reduced_transparency = self.reduced_transparency;
         let options = window_options(cx, self.remembered);
         let opened = cx.open_window_sync(options, move |window, cx| {
             let pane = match pane {
@@ -357,7 +372,7 @@ impl Quick {
                 }
                 None => cx.new(|cx| Pane::new_with_preferences(spec, preferences, window, cx)),
             };
-            cx.new(|_cx| QuickView::new(pane, reduced))
+            cx.new(|_cx| QuickView::new(pane, reduced, high_contrast, reduced_transparency))
         });
         match opened {
             Ok(handle) => {
@@ -508,9 +523,17 @@ pub fn start(
     spec: LaunchSpec,
     preferences: PanePreferences,
     reduced: bool,
+    high_contrast: bool,
+    reduced_transparency: bool,
     cx: &mut App,
 ) {
-    cx.set_global(Quick::new(spec, preferences, reduced));
+    cx.set_global(Quick::new(
+        spec,
+        preferences,
+        reduced,
+        high_contrast,
+        reduced_transparency,
+    ));
     let requests = owner.requests();
     // The first request asks for the window. It waits in the same queue
     // as the requests of the other processes, so the order of the
@@ -534,15 +557,32 @@ pub fn start(
 pub struct QuickView {
     /// The pane of the quick terminal.
     pane: Entity<Pane>,
+    /// Whether motion is reduced for this window.
+    reduced: bool,
+    /// Whether high-contrast chrome is requested.
+    high_contrast: bool,
+    /// Whether reduced transparency is requested.
+    reduced_transparency: bool,
     /// The time the window opened.
     opened: Option<Instant>,
 }
 
 impl QuickView {
     /// Creates the root view of the quick terminal.
-    fn new(pane: Entity<Pane>, reduced: bool) -> Self {
+    fn new(
+        pane: Entity<Pane>,
+        reduced: bool,
+        high_contrast: bool,
+        reduced_transparency: bool,
+    ) -> Self {
         let opened = if reduced { None } else { Some(Instant::now()) };
-        Self { pane, opened }
+        Self {
+            pane,
+            reduced,
+            high_contrast,
+            reduced_transparency,
+            opened,
+        }
     }
 
     /// The pane of the quick terminal.
@@ -552,7 +592,7 @@ impl QuickView {
 }
 
 impl Render for QuickView {
-    fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The pane moves down while the window opens. The size of the
         // pane never changes, so the session keeps its size.
         let offset = match self.opened {
@@ -571,7 +611,16 @@ impl Render for QuickView {
         if self.opened.is_some() {
             window.request_animation_frame();
         }
-        div().relative().size_full().overflow_hidden().child(
+        let theme = cx.global::<Theme>();
+        let tokens = crate::theme::meniscus_tokens(
+            theme.accent,
+            theme.flags.reduced_motion || self.reduced,
+            theme.flags.high_contrast || self.high_contrast,
+            theme.flags.reduced_transparency || self.reduced_transparency,
+            crate::theme::blur_capability(theme.blur),
+        );
+        meniscus_ui::compositor::configure_window(window, &tokens, true);
+        let content = div().relative().size_full().overflow_hidden().child(
             div()
                 .absolute()
                 .left_0()
@@ -579,7 +628,8 @@ impl Render for QuickView {
                 .top(px(offset))
                 .h_full()
                 .child(self.pane.clone()),
-        )
+        );
+        meniscus_ui::panel::window_shell("quick-terminal", content, &tokens).into_any_element()
     }
 }
 

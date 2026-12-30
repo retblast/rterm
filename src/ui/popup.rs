@@ -236,7 +236,13 @@ impl Workspace {
         self.settings_error = None;
         self.choice = 0;
         self.scroll = meniscus_ui::controls::PageScroll::default();
-        self.popup_focus.focus(window, cx);
+        if matches!(popup, Popup::Search | Popup::TargetInput | Popup::Prefix(_)) {
+            self.open_input(popup, window, cx);
+        } else {
+            self.input = None;
+            self._input_sub = None;
+            self.popup_focus.focus(window, cx);
+        }
         cx.notify();
     }
 
@@ -262,6 +268,24 @@ impl Workspace {
         }
     }
 
+    /// Sanitize an input value per popup, matching the previous
+    /// hand-rolled handling: control characters are dropped, search
+    /// keeps spaces, target input drops whitespace, and each popup
+    /// has a length cap. `InputState` already strips control
+    /// characters, but it has no cap or whitespace rule.
+    fn sanitize_query(popup: Popup, raw: &str) -> String {
+        let (cap, drop_whitespace) = match popup {
+            Popup::Search => (1024, false),
+            Popup::TargetInput => (512, true),
+            Popup::Prefix(_) => (64, false),
+            _ => (1024, false),
+        };
+        raw.chars()
+            .filter(|c| !c.is_control() && !(drop_whitespace && c.is_whitespace()))
+            .take(cap)
+            .collect()
+    }
+
     fn clear_query(&mut self, cx: &mut Context<Self>) {
         self.query.clear();
         self.search_case = false;
@@ -270,6 +294,85 @@ impl Workspace {
         self.current().update(cx, |pane, cx| {
             pane.search(String::new(), options, SearchDirection::Previous, cx)
         });
+    }
+
+    /// Creates (or reuses) the shared Meniscus input for text popups.
+    /// The input owns editing, caret and focus; `query` mirrors its
+    /// value so search/submit paths stay unchanged.
+    fn open_input(&mut self, popup: Popup, window: &mut Window, cx: &mut Context<Self>) {
+        use meniscus_ui::text_input::{InputEvent, InputState};
+        let tokens = self.meniscus_tokens(cx);
+        let placeholder = match popup {
+            Popup::Search => "Find in terminal",
+            Popup::TargetInput => "SSH host or user@host",
+            Popup::Prefix(_) => "Title prefix",
+            _ => "",
+        };
+        let initial = self.query.clone();
+        let weak = std::sync::Arc::new(cx.weak_entity());
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .tokens(&tokens)
+                .default_value(initial)
+                .on_submit({
+                    let weak = weak.clone();
+                    move |value, _window, cx| {
+                        let _ = weak.update_in(cx, |view, window, cx| match view.popup {
+                            Some(Popup::Search) => {
+                                view.query = value.to_string();
+                                view.run_search(SearchDirection::Previous, cx);
+                            }
+                            Some(Popup::TargetInput) => {
+                                view.query = value.to_string();
+                                view.open_ssh_destination(window, cx);
+                            }
+                            Some(Popup::Prefix(pane)) => {
+                                view.set_title_prefix(pane, value.to_string());
+                                view.query.clear();
+                                view.popup = Some(Popup::Overview);
+                                view.choice = 0;
+                            }
+                            _ => {}
+                        });
+                    }
+                })
+                .on_cancel({
+                    let weak = weak.clone();
+                    move |_window, cx| {
+                        let _ = weak.update(cx, |view, _cx| view.retract_panel());
+                    }
+                })
+        });
+        input.update(cx, |state, cx| {
+            state.set_placeholder(placeholder, window, cx)
+        });
+        self._input_sub = Some(cx.subscribe(&input, |view, _, event, _cx| {
+            if *event != InputEvent::Change {
+                return;
+            }
+            let Some(popup) = view.popup else { return };
+            let Some(input) = &view.input else { return };
+            let raw = input.read(_cx).value().to_string();
+            let sanitized = Self::sanitize_query(popup, &raw);
+            // Mirror the sanitized value into `query` (the value
+            // search/submit consume). InputState has no window here,
+            // so a write-back is not available in this callback;
+            // its own editing already strips control characters.
+            let _ = &raw;
+            view.query = sanitized;
+            if popup == Popup::Search {
+                // Incremental search: every edit re-runs from the
+                // previous match, as the hand-rolled input did.
+                let options = view.search_options();
+                let query = view.query.clone();
+                view.current().update(_cx, |pane, cx| {
+                    pane.search(query, options, SearchDirection::Previous, cx)
+                });
+                _cx.notify();
+            }
+        }));
+        input.update(cx, |state, cx| state.focus(window, cx));
+        self.input = Some(input);
     }
 
     /// Current search modes chosen in the find popup.
@@ -816,103 +919,25 @@ impl Workspace {
             }
             self.scroll.scroll_to_item(self.choice);
             cx.notify();
-        } else if let Popup::Prefix(pane) = popup {
-            match name {
-                "enter" => {
-                    let prefix = self.query.clone();
-                    self.set_title_prefix(pane, prefix);
-                    self.query.clear();
-                    self.popup = Some(Popup::Overview);
-                    self.choice = 0;
-                    self.scroll = meniscus_ui::controls::PageScroll::default();
-                }
-                "backspace" => {
-                    self.query.pop();
-                }
-                "v" if key.modifiers.control => {
-                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                        self.query.extend(
-                            text.chars()
-                                .filter(|character| !character.is_control())
-                                .take(64),
-                        );
+        } else if matches!(popup, Popup::Prefix(_) | Popup::TargetInput | Popup::Search) {
+            // InputState owns editing, caret, selection, Enter (submit)
+            // and Escape (cancel). It has no Up/Down handling, and the
+            // capture handler here runs before it, so walk search
+            // matches here. Other popups leave the input alone.
+            if popup == Popup::Search {
+                match name {
+                    "down" => self.run_search(SearchDirection::Next, cx),
+                    "up" => {
+                        let direction = if key.modifiers.shift {
+                            SearchDirection::Next
+                        } else {
+                            SearchDirection::Previous
+                        };
+                        self.run_search(direction, cx);
                     }
+                    _ => {}
                 }
-                _ if !key.modifiers.control && !key.modifiers.platform => {
-                    let Some(text) = &key.key_char else { return };
-                    self.query.extend(
-                        text.chars()
-                            .filter(|character| !character.is_control())
-                            .take(64),
-                    );
-                }
-                _ => return,
             }
-            self.settings_error = None;
-            cx.notify();
-        } else if popup == Popup::TargetInput {
-            match name {
-                "enter" => {
-                    self.open_ssh_destination(window, cx);
-                    return;
-                }
-                "backspace" => {
-                    self.query.pop();
-                }
-                "v" if key.modifiers.control => {
-                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                        self.query.extend(
-                            text.chars()
-                                .filter(|c| !c.is_control() && !c.is_whitespace())
-                                .take(512),
-                        );
-                    }
-                }
-                _ if !key.modifiers.control && !key.modifiers.platform => {
-                    let Some(text) = &key.key_char else { return };
-                    self.query.extend(
-                        text.chars()
-                            .filter(|c| !c.is_control() && !c.is_whitespace())
-                            .take(512),
-                    );
-                }
-                _ => return,
-            }
-            self.settings_error = None;
-            cx.notify();
-        } else if popup == Popup::Search {
-            match name {
-                "enter" | "up" => {
-                    let direction = if key.modifiers.shift {
-                        SearchDirection::Next
-                    } else {
-                        SearchDirection::Previous
-                    };
-                    self.run_search(direction, cx);
-                    return;
-                }
-                "down" => {
-                    self.run_search(SearchDirection::Next, cx);
-                    return;
-                }
-                "backspace" => {
-                    self.query.pop();
-                }
-                "v" if key.modifiers.control => {
-                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                        self.query
-                            .extend(text.chars().filter(|c| !c.is_control()).take(1024));
-                    }
-                }
-                "space" => self.query.push(' '),
-                _ if !key.modifiers.control && !key.modifiers.platform => {
-                    let Some(text) = &key.key_char else { return };
-                    self.query.extend(text.chars().filter(|c| !c.is_control()));
-                }
-                _ => return,
-            }
-            self.run_search(SearchDirection::Previous, cx);
-            cx.notify();
         } else {
             let rows = self.rows(popup, cx);
             let count = rows.len();
@@ -1058,19 +1083,17 @@ impl Workspace {
                     .items_center()
                     .gap(px(8.))
                     .px(px(10.))
-                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                    })
                     .child(Icon::Search.draw(16., ink))
-                    .child(div().min_w(px(0.)).truncate().text_ellipsis_start().child(
-                        if self.query.is_empty() {
-                            placeholder.to_string()
-                        } else {
-                            self.query.clone()
-                        },
-                    ))
-                    .child(div().w(px(1.)).h(px(15.)).bg(ink)),
+                    .child(match &self.input {
+                        Some(input) => meniscus_ui::text_input::Input::new(input)
+                            .with_tokens(&tokens)
+                            .w_full()
+                            .into_any_element(),
+                        None => div()
+                            .text_color(meniscus_ui::materials::to_rgba(tokens.colors.ink_3))
+                            .child(placeholder.to_string())
+                            .into_any_element(),
+                    }),
             );
             if popup == Popup::Search {
                 if let Some(error) = self.current().read(cx).search_error() {

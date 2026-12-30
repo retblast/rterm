@@ -136,7 +136,15 @@ fn main() -> ExitCode {
             // The system preference and the setting of the user both
             // ask for an instant movement.
             let reduced = effective.reduce_motion || cx.reduce_motion();
-            quick::start(owner, root, preferences, reduced, cx);
+            quick::start(
+                owner,
+                root,
+                preferences,
+                reduced,
+                effective.high_contrast,
+                effective.reduce_transparency,
+                cx,
+            );
             return;
         }
 
