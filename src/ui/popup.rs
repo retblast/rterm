@@ -229,6 +229,10 @@ impl Workspace {
             || self
                 .panel_motion
                 .closing(Instant::now(), self.settings.reduce_motion);
+        if self.memory_panel.is_some() || self.branch_panel.is_some() {
+            self.footer_motion
+                .animate_to(0., self.settings.reduce_motion);
+        }
         self.popup = Some(popup);
         if fresh {
             self.panel_motion.emerge(self.settings.reduce_motion);
@@ -1222,13 +1226,16 @@ impl Workspace {
         div()
             .absolute()
             .inset_0()
-            .child(div().absolute().inset_0().occlude().on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|view, _, window, cx| {
-                    cx.stop_propagation();
-                    view.execute(Command::Cancel, window, cx);
-                }),
-            ))
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .occlude()
+                    .on_any_mouse_down(cx.listener(|view, _, window, cx| {
+                        cx.stop_propagation();
+                        view.execute(Command::Cancel, window, cx);
+                    })),
+            )
             .child(panel)
     }
 }

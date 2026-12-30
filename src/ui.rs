@@ -175,6 +175,7 @@ pub struct Workspace {
     /// The angle the split icon showed before the last change.
     split_icon_from: f32,
     split_icon_to: f32,
+    split_icon_started: Option<Instant>,
     /// Panes whose session ended. Drained at the top of the next frame,
     /// where the window is available.
     exited_panes: Vec<PaneId>,
@@ -395,6 +396,7 @@ fn workspace_with_settings_and_start(
         split_icon_nonce: 0,
         split_icon_from: 0.,
         split_icon_to: 0.,
+        split_icon_started: None,
         exited_panes: Vec::new(),
         _snapshot_ipc: snapshot_ipc,
     };
@@ -730,6 +732,10 @@ impl Workspace {
         }
         self.split_icon_from = self.split_icon_to;
         self.split_icon_to = target;
+        self.split_icon_started = (!self.settings.reduce_motion).then(Instant::now);
+        if self.settings.reduce_motion {
+            self.split_icon_from = target;
+        }
         self.split_icon_nonce += 1;
     }
 
@@ -1651,6 +1657,13 @@ impl Workspace {
         sheet.child(layer)
     }
 
+    fn retract_footer_panels(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.footer_motion
+            .animate_to(0., self.settings.reduce_motion);
+        self.focus_grid(window, cx);
+        cx.notify();
+    }
+
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
         if key.key.as_str() == "escape"
@@ -1659,10 +1672,7 @@ impl Workspace {
         {
             window.prevent_default();
             cx.stop_propagation();
-            self.footer_motion
-                .animate_to(0., self.settings.reduce_motion);
-            self.focus_grid(window, cx);
-            cx.notify();
+            self.retract_footer_panels(window, cx);
             return;
         }
         let closing = self.popup.is_some()
@@ -1739,6 +1749,21 @@ static DEFAULT_BINDINGS: OnceLock<KeyBindings> = OnceLock::new();
 fn binding_is_default(bindings: &KeyBindings, action: KeyBindingAction) -> bool {
     let defaults = DEFAULT_BINDINGS.get_or_init(KeyBindings::default);
     keystrokes_match(bindings.get(action), defaults.get(action))
+}
+
+fn split_icon_settled(
+    started: Option<Instant>,
+    now: Instant,
+    duration: std::time::Duration,
+) -> bool {
+    match started {
+        Some(at) => now.duration_since(at) >= duration,
+        None => false,
+    }
+}
+
+fn footer_scrim_active(has_footer_panel: bool, target: f32) -> bool {
+    has_footer_panel && target > 0.
 }
 
 /// Returns the command for one key press.
@@ -1949,6 +1974,25 @@ impl Render for Workspace {
             .when_some(self.toast.as_ref(), |layer, data| {
                 layer.child(self.toast_card(data, cx))
             })
+            .when(
+                footer_scrim_active(
+                    self.memory_panel.is_some() || self.branch_panel.is_some(),
+                    self.footer_motion.target(),
+                ),
+                |layer| {
+                    layer.child(
+                        div()
+                            .id("footer-panel-scrim")
+                            .absolute()
+                            .inset_0()
+                            .occlude()
+                            .on_any_mouse_down(cx.listener(|view, _, window, cx| {
+                                cx.stop_propagation();
+                                view.retract_footer_panels(window, cx);
+                            })),
+                    )
+                },
+            )
             .children(self.memory_panel_element(footer_progress, cx))
             .children(self.branch_panel_element(footer_progress, cx))
             .when_some(self.popup, |layer, popup| {
@@ -1998,20 +2042,19 @@ impl Render for Workspace {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::release))
             .child(self.notebook(window, &tokens, cx))
             .child(footer);
-        // Mount the overlay layer only when an overlay is active, and
-        // outside the -1px solid-fallback margin wrapper above so the
-        // layer origin stays at (0, 0).
-        let root = if has_overlay {
-            div()
-                .id("workspace-root")
-                .relative()
-                .size_full()
-                .child(content)
-                .child(compositor::overlay_layer(window, overlays))
-                .into_any_element()
-        } else {
-            content.id("workspace-root").into_any_element()
-        };
+        // Keep one stable root so toggling has_overlay never reparents
+        // content or resets element animation state. The overlay layer
+        // sits outside the -1px solid-fallback margin wrapper above so
+        // its origin stays at (0, 0).
+        let root = div()
+            .id("workspace-root")
+            .relative()
+            .size_full()
+            .child(content)
+            .when(has_overlay, |root| {
+                root.child(compositor::overlay_layer(window, overlays))
+            })
+            .into_any_element();
         panel::window_shell("workspace", root, &tokens).into_any_element()
     }
 }
@@ -2128,11 +2171,42 @@ fn raise_notice(
 
 #[cfg(test)]
 mod tests {
-    use super::{Command, FocusDirection, Keystroke, active_failure, shortcut, tree::PaneId};
+    use super::{
+        Command, FocusDirection, Keystroke, active_failure, footer_scrim_active, shortcut,
+        split_icon_settled, tree::PaneId,
+    };
     use crate::settings::KeyBindings;
+    use std::time::{Duration, Instant};
 
     fn default() -> KeyBindings {
         KeyBindings::default()
+    }
+
+    #[test]
+    fn test_split_icon_settled_after_duration() {
+        let now = Instant::now();
+        let duration = Duration::from_millis(160);
+        assert!(!split_icon_settled(None, now, duration));
+        assert!(!split_icon_settled(Some(now), now, duration));
+        assert!(!split_icon_settled(
+            Some(now - duration),
+            now - Duration::from_millis(1),
+            duration
+        ));
+        assert!(split_icon_settled(Some(now - duration), now, duration));
+        assert!(split_icon_settled(
+            Some(now - duration - Duration::from_millis(1)),
+            now,
+            duration
+        ));
+    }
+
+    #[test]
+    fn test_footer_scrim_helper_visibility() {
+        assert!(!footer_scrim_active(false, 1.));
+        assert!(!footer_scrim_active(true, 0.));
+        assert!(footer_scrim_active(true, 0.5));
+        assert!(footer_scrim_active(true, 1.));
     }
 
     #[test]

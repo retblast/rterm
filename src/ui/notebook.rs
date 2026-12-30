@@ -258,11 +258,24 @@ impl Workspace {
         } else {
             "Split horizontally"
         };
+        if self.settings.reduce_motion
+            || super::split_icon_settled(
+                self.split_icon_started,
+                std::time::Instant::now(),
+                Duration::from_millis(160),
+            )
+        {
+            self.split_icon_from = self.split_icon_to;
+            self.split_icon_started = None;
+        }
         let angle_from = self.split_icon_from;
         let angle_to = self.split_icon_to;
         let (ink, _) = meniscus_ui::materials::bar_inks(tokens);
         let icon = Icon::Columns.draw(16., ink);
-        let icon = if self.settings.reduce_motion || angle_from == angle_to {
+        let icon = if self.settings.reduce_motion
+            || self.split_icon_started.is_none()
+            || angle_from == angle_to
+        {
             icon.with_transformation(Transformation::rotate(radians(angle_to)))
                 .into_any_element()
         } else {
