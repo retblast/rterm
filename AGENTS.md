@@ -69,7 +69,7 @@ Assign each file to one owner. Queue remaining roles when slots are full. Use de
 
 ## Shared Meniscus controls
 
-Compare the public meniscus-gpui components with rshell before making new ones. Reuse compatible controls. Put missing defaults in one shared layer. Keep geometry, typography, material colours, contrast and motion in tokens. Avoid per-view copies. Document any dependency gap before proposing changes outside rterm.
+Compare the public `meniscus_ui` components (from `retblast/meniscus`) with rshell before making new ones. Reuse compatible controls. Put missing defaults in one shared layer. Keep geometry, typography, material colours, contrast and motion in tokens. Avoid per-view copies. Document any dependency gap before proposing changes outside rterm.
 
 - Keep the application window stationary. Only empty space on floating menus, popovers and subordinate windows responds to panel pressure, at 30% strength. A child press moves only the child. Never move the grid during selection, typing or divider drags.
 - Omit visible application titles. Keep accessible names and native metadata. In rcodE, centre the project name in the sidebar header. Use muted “No project open” when empty. Keep the area before the first tab clear.
@@ -91,7 +91,7 @@ The wallpaper flag alone cannot supply a colour. Verify a live producer and reco
 
 Provide a reproducible project flake for x86_64-linux with a default development shell, package, app and named checks. Keep toolchains, headers, runtime libraries, fonts and graphics dependencies consistent across development and CI. Use pinned inputs and respect lockfile permissions. Avoid network access during sandboxed builds. Do not install packages persistently or activate system configurations.
 
-Once the flake and project exist, run the applicable checks from the repository root.
+Once the flake and project exist, run the applicable checks from the repository root (`rterm` has no `.envrc` yet; use `nix develop -c` unless you add a local `.envrc` with `use flake` and run `direnv allow`, in which case `direnv exec .` can be used for faster edit-test loops):
 
 ```sh
 nix develop -c cargo fmt --all -- --check
