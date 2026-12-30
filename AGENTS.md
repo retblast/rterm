@@ -91,7 +91,7 @@ The wallpaper flag alone cannot supply a colour. Verify a live producer and reco
 
 Provide a reproducible project flake for x86_64-linux with a default development shell, package, app and named checks. Keep toolchains, headers, runtime libraries, fonts and graphics dependencies consistent across development and CI. Use pinned inputs and respect lockfile permissions. Avoid network access during sandboxed builds. Do not install packages persistently or activate system configurations.
 
-Once the flake and project exist, run the applicable checks from the repository root (`rterm` has no `.envrc` yet; use `nix develop -c` unless you add a local `.envrc` with `use flake` and run `direnv allow`, in which case `direnv exec .` can be used for faster edit-test loops):
+Once the flake and project exist, run `direnv allow` once in the checkout to activate `.envrc` (`use flake`) with `sccache` and `mold` from `devShells.default`, then use `direnv exec .` for edit-test loops (or `nix develop -c` as shown below in CI and one-offs):
 
 ```sh
 nix develop -c cargo fmt --all -- --check

@@ -137,6 +137,8 @@
               rustc
               rustfmt
               clippy
+              sccache
+              mold
               dbus
               libnotify
               fish
@@ -148,10 +150,13 @@
             ]);
           buildInputs = libraries;
           LD_LIBRARY_PATH = lib.makeLibraryPath libraries;
+          RUSTC_WRAPPER = "sccache";
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C link-arg=-fuse-ld=mold";
           # The stdenv bash is built without interactive prompt decoding.
           # Shell-integration tests need the real interactive build.
           shellHook = ''
             export PATH=${pkgs.bashInteractive}/bin:$PATH
+            export SCCACHE_DIR="''${XDG_CACHE_HOME:-$HOME/.cache}/sccache"
           '';
         };
         smoke = pkgs.mkShell {
