@@ -67,11 +67,11 @@
         cargoLock = {
           lockFile = ./Cargo.lock;
           outputHashes = {
-            "gpui-0.3.0" = "sha256-puTko3x55MHIAKZALLJg9pU9ZsgrQtlY+KjAah5TsUw=";
-            "meniscus-core-0.3.0" = "sha256-TsgptwjGCVpS6xTdOq3yqRa5zcjvqp8ZMa3W7dfzI4M=";
+            "gpui-0.3.0" = "sha256-spzZgQyJft+5t98XqoZk+j4XR7ia+DB8h+2LJ3cHpRA=";
+            "meniscus-core-0.3.0" = "sha256-MwoNTBwr1i4TBEwvzl4IGtGyI3UeAeqT8rCkjMv86IA=";
             "zed-font-kit-0.14.1-zed" = "sha256-KXygi0olNQi5yM8eaJVykNDtbPMDjT+cWPBF8UrtXR4=";
             "wasm_thread-0.3.3" = "sha256-+lRLCIk0S6Y5ORYjDKsYYHia2FtoSoh+rWkQh7mnPBE=";
-            "naga-31.0.1" = "sha256-HRs6Dox2zZZ60++39Jh/uQ/QnpaforxqbCOHxdyVrX4=";
+            "naga-31.0.1" = "sha256-F1IXJd11PJvazXUX/6JSDcSZ0E0UsCIzJAiQsFqJFUk=";
           };
         };
         nativeBuildInputs = tools ++ [
