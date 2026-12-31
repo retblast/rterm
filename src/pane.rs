@@ -924,7 +924,7 @@ impl Pane {
             cx.notify()
         }
     }
-    fn scroll(&mut self, e: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn scroll(&mut self, e: &ScrollEvent, _window: &mut Window, cx: &mut Context<Self>) {
         self.last_scroll_position = e.position;
         self.last_scroll_shift = e.modifiers.shift;
         let height = self.geometry.height.max(1.);
@@ -966,7 +966,7 @@ impl Pane {
                     self.wheel_target -= delta.y;
                     self.wheel_from = self.wheel;
                     self.wheel_started = Some(Instant::now());
-                    window.request_animation_frame();
+                    cx.notify();
                 }
             }
         }
