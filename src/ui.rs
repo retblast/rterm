@@ -163,9 +163,6 @@ pub struct Workspace {
     error_from: f32,
     error_to: f32,
     error_since: Option<Instant>,
-    /// The axis the split button uses on the next click. Flips between
-    /// the two axes on every click.
-    split_pending: Axis,
     /// Panes whose session ended. Drained at the top of the next frame,
     /// where the window is available.
     exited_panes: Vec<PaneId>,
@@ -381,7 +378,6 @@ fn workspace_with_settings_and_start(
         error_from: 0.,
         error_to: 0.,
         error_since: None,
-        split_pending: Axis::Columns,
         exited_panes: Vec::new(),
         _snapshot_ipc: snapshot_ipc,
     };
@@ -689,24 +685,6 @@ impl Workspace {
     fn current_branch_axis(&self) -> Option<Axis> {
         let branch = self.current_branch_id()?;
         self.current_group()?.tree.branch_axis(branch)
-    }
-
-    /// Clicking the split button toggles the split axis.
-    ///
-    /// Alt held splits the opposite axis instead and the pending axis
-    /// stays put. Otherwise the pending axis flips, so repeated clicks
-    /// alternate between right and down.
-    fn split_toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let alt = window.modifiers().alt;
-        let axis = if alt {
-            self.split_pending.flipped()
-        } else {
-            self.split_pending
-        };
-        if !alt {
-            self.split_pending = self.split_pending.flipped();
-        }
-        self.split(axis, window, cx);
     }
 
     fn group_panes(&self, group: TabId) -> Vec<PaneId> {
@@ -1974,11 +1952,7 @@ impl Render for Workspace {
                     }),
             )
             .capture_key_down(cx.listener(Self::key))
-            .on_modifiers_changed(cx.listener(|view, _, _, cx| {
-                if view.grouped_reveal.hovered_group().is_some() {
-                    cx.notify();
-                }
-            }))
+            .on_modifiers_changed(cx.listener(|_, _, _, cx| cx.notify()))
             .on_mouse_move(cx.listener(|view, event, window, cx| {
                 view.resize_split(event, window, cx);
             }))

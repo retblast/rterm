@@ -5,7 +5,7 @@
 use super::{
     Command, Popup, Workspace,
     controls::Icon,
-    tree::{PaneId, TabId},
+    tree::{Axis, PaneId, TabId},
 };
 use gpui::{prelude::*, *};
 use meniscus_core::theme::Tokens;
@@ -19,6 +19,14 @@ pub(super) const HEADER: f32 = 40.;
 pub(super) const STATUS: f32 = 40.;
 /// Corner radius of the sheet.
 pub(super) const SHEET_RADIUS: f32 = 10.;
+
+/// Map the split button state to an axis.
+///
+/// A plain click matches the unrotated split icon and splits
+/// side by side. Alt rotates the icon and splits stacked.
+fn split_axis_for_alt(alt: bool) -> Axis {
+    if alt { Axis::Rows } else { Axis::Columns }
+}
 
 /// Use the active frame's palette once the terminal has published a snapshot.
 fn terminal_style(tokens: &Tokens, palette: Option<(u32, u32)>) -> TabStyle {
@@ -193,9 +201,10 @@ impl Workspace {
                 let _ = new_weak.update(cx, |view, cx| view.execute(Command::New, window, cx));
             })
             .with_new_tab_focus(new_tab_focus)
-            .with_split(move |_alt, window, cx| {
+            .with_split(move |alt, window, cx| {
+                let axis = split_axis_for_alt(alt);
                 let _ = split_weak.update(cx, |view, cx| {
-                    view.execute(Command::SplitToggle, window, cx)
+                    view.execute(Command::Split(axis), window, cx)
                 });
             })
             .with_split_model(GridSplitModel::Custom)
@@ -289,6 +298,14 @@ mod tests {
         assert_eq!(style.panel_edge, style.selected_face);
         assert_eq!(style.selected_edge, style.selected_face);
         assert_eq!(style.panel_radius, super::SHEET_RADIUS);
+    }
+
+    #[test]
+    fn split_button_maps_plain_click_to_vertical_and_alt_to_horizontal() {
+        use crate::ui::tree::Axis;
+
+        assert_eq!(super::split_axis_for_alt(false), Axis::Columns);
+        assert_eq!(super::split_axis_for_alt(true), Axis::Rows);
     }
 
     #[test]

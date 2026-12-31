@@ -48,7 +48,6 @@ pub(super) enum Command {
     DetachGroup(TabId),
     TransferGroup(TabId, WindowId),
     Split(Axis),
-    SplitToggle,
     Join,
     Peer,
     Focus(FocusDirection),
@@ -443,7 +442,6 @@ impl Workspace {
             }
             Focus(direction) => self.focus_direction(direction, window),
             Split(axis) => self.split(axis, window, cx),
-            SplitToggle => self.split_toggle(window, cx),
             Join => self.join_panes(),
             TogglePaneZoom => self.toggle_pane_zoom(),
             Close(pane) => {
