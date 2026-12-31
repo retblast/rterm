@@ -3,16 +3,16 @@
 //! The shared folder owns the strip, sheet outline, shadow and scrolling.
 //! The workspace supplies pane content and preserves group identity on drag.
 use super::{
-    Axis, Command, Popup, Workspace,
+    Command, Popup, Workspace,
     controls::Icon,
     tree::{PaneId, TabId},
 };
 use gpui::{prelude::*, *};
 use meniscus_core::theme::Tokens;
 use meniscus_ui::theme::tab::{
-    GroupedTabEntry, GroupedTabPane, GroupedTabStrip, TabStyle, TabWheelMode, grouped_tabs_folder,
+    GridSplitModel, GroupedTabEntry, GroupedTabPane, GroupedTabStrip, TabStyle, TabWheelMode,
+    grouped_tabs_folder,
 };
-use std::time::Duration;
 
 pub(super) const GUTTER: f32 = 5.;
 pub(super) const HEADER: f32 = 40.;
@@ -165,6 +165,11 @@ impl Workspace {
             .collect();
         let reveal_weak = weak.clone();
         let reorder_weak = weak.clone();
+        let new_weak = weak.clone();
+        let split_weak = weak.clone();
+        let menu_weak = weak.clone();
+        let new_tab_focus = self.toolbar.clone();
+        let menu_open = self.popup.is_some();
         GroupedTabStrip::new("tabs", "Sessions", entries, style)
             .active(active, active_pane)
             .with_reveal(reveal)
@@ -184,6 +189,23 @@ impl Workspace {
                 });
             })
             .with_wheel_mode(TabWheelMode::Viewport)
+            .with_new_tab(move |window, cx| {
+                let _ = new_weak.update(cx, |view, cx| view.execute(Command::New, window, cx));
+            })
+            .with_new_tab_focus(new_tab_focus)
+            .with_split(move |_alt, window, cx| {
+                let _ = split_weak.update(cx, |view, cx| {
+                    view.execute(Command::SplitToggle, window, cx)
+                });
+            })
+            .with_split_model(GridSplitModel::Custom)
+            .with_split_icon(Icon::Columns.name())
+            .with_menu(move |window, cx| {
+                let _ = menu_weak.update(cx, |view, cx| {
+                    view.execute(Command::Show(Popup::Menu), window, cx)
+                });
+            })
+            .with_menu_open(menu_open)
     }
 
     fn new_terminal_button(&self, tokens: &Tokens, cx: &Context<Self>) -> Div {
@@ -229,8 +251,7 @@ impl Workspace {
         }
         self.grouped_reveal
             .update(window, tokens.preferences().reduced_motion, true);
-        let tools = self.folder_tools(window, tokens, cx);
-        let strip = self.grouped_strip(tokens, cx).with_trailing(tools);
+        let strip = self.grouped_strip(tokens, cx);
         let sheet = self.sheet(&strip.style, cx);
         let folder = grouped_tabs_folder(
             strip,
@@ -241,73 +262,6 @@ impl Workspace {
             cx,
         );
         host.child(folder)
-    }
-
-    fn folder_tools(&mut self, window: &Window, tokens: &Tokens, cx: &Context<Self>) -> Div {
-        let effective = self.split_effective_axis(window.modifiers().alt);
-        self.note_split_axis(effective);
-        let label = if effective == Axis::Columns {
-            "Split vertically"
-        } else {
-            "Split horizontally"
-        };
-        if self.settings.reduce_motion
-            || super::split_icon_settled(
-                self.split_icon_started,
-                std::time::Instant::now(),
-                Duration::from_millis(160),
-            )
-        {
-            self.split_icon_from = self.split_icon_to;
-            self.split_icon_started = None;
-        }
-        let angle_from = self.split_icon_from;
-        let angle_to = self.split_icon_to;
-        let (ink, _) = meniscus_ui::materials::bar_inks(tokens);
-        let icon = Icon::Columns.draw(16., ink);
-        let icon = if self.settings.reduce_motion
-            || self.split_icon_started.is_none()
-            || angle_from == angle_to
-        {
-            icon.with_transformation(Transformation::rotate(radians(angle_to)))
-                .into_any_element()
-        } else {
-            icon.with_animation(
-                ("split-toggle-icon", self.split_icon_nonce),
-                Animation::new(Duration::from_millis(160)).with_easing(ease_out_quint()),
-                move |icon, t| {
-                    let angle = angle_from + (angle_to - angle_from) * t;
-                    icon.with_transformation(Transformation::rotate(radians(angle)))
-                },
-            )
-            .into_any_element()
-        };
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(5.))
-            .child(self.new_terminal_button(tokens, cx))
-            .child(
-                div()
-                    .id("split-tool")
-                    .flex_none()
-                    .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
-                    .on_hover(cx.listener(|view, hover, _, cx| {
-                        if view.split_hovered != *hover {
-                            view.split_hovered = *hover;
-                            cx.notify();
-                        }
-                    }))
-                    .child(self.icon_button(Command::SplitToggle, label, icon, tokens, cx)),
-            )
-            .child(self.icon_button(
-                Command::Show(Popup::Menu),
-                "Menu",
-                Icon::Menu.draw(16., ink),
-                tokens,
-                cx,
-            ))
     }
 }
 

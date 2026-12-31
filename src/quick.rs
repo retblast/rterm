@@ -612,11 +612,13 @@ impl Render for QuickView {
             window.request_animation_frame();
         }
         let theme = cx.global::<Theme>();
-        let tokens = crate::theme::meniscus_tokens(
+        let mut flags = theme.flags;
+        flags.reduced_motion |= self.reduced;
+        flags.high_contrast |= self.high_contrast;
+        flags.reduced_transparency |= self.reduced_transparency;
+        let tokens = crate::theme::meniscus_tokens_with_flags(
             theme.accent,
-            theme.flags.reduced_motion || self.reduced,
-            theme.flags.high_contrast || self.high_contrast,
-            theme.flags.reduced_transparency || self.reduced_transparency,
+            flags,
             crate::theme::blur_capability(theme.blur),
         );
         meniscus_ui::compositor::configure_window(window, &tokens, true);

@@ -11,7 +11,6 @@ pub(super) enum Icon {
     Terminal,
     Close,
     Plus,
-    Menu,
     Columns,
     Rows,
     Search,
@@ -35,7 +34,6 @@ impl Icon {
             Self::Terminal => Terminal,
             Self::Close => X,
             Self::Plus => Plus,
-            Self::Menu => Menu,
             Self::Columns => Columns2,
             Self::Rows => Rows2,
             Self::Search => Search,
@@ -60,15 +58,21 @@ impl Icon {
 /// Alpha of the window tint for a failed command.
 const ERROR_WASH_ALPHA: u32 = 0x32;
 
-/// Vermilion wash for a failed command in the focused pane. The strength
-/// scales the start alpha; the wash fades out at 75 percent.
+fn danger_rgb(tokens: &Tokens) -> u32 {
+    let c = tokens.colors.danger;
+    (u32::from(c.red) << 16) | (u32::from(c.green) << 8) | u32::from(c.blue)
+}
+
+/// Wash for a failed command in the focused pane, derived from `tokens.colors.danger`.
+/// The strength scales the start alpha; the wash fades out at 75 percent.
 /// Chrome colours stay immutable: this tints only the window frame layers.
-pub(super) fn error_wash(strength: f32) -> Background {
+pub(super) fn error_wash(strength: f32, tokens: &Tokens) -> Background {
     let alpha = (ERROR_WASH_ALPHA as f32 * strength.clamp(0., 1.)).round() as u32;
+    let rgb = danger_rgb(tokens);
     linear_gradient(
         135.,
-        linear_color_stop(rgba((0xc23b22 << 8) | alpha), 0.),
-        linear_color_stop(rgba(0xc23b22 << 8), 0.75),
+        linear_color_stop(rgba((rgb << 8) | alpha), 0.),
+        linear_color_stop(rgba(rgb << 8), 0.75),
     )
 }
 
@@ -85,12 +89,13 @@ pub(super) fn context_wash(colour: u32) -> Background {
 impl Workspace {
     pub(super) fn meniscus_tokens(&self, cx: &App) -> Tokens {
         let theme = cx.global::<super::Theme>();
-        let flags = theme.flags;
-        crate::theme::meniscus_tokens(
+        let mut flags = theme.flags;
+        flags.reduced_motion |= self.settings.reduce_motion;
+        flags.high_contrast |= self.high_contrast;
+        flags.reduced_transparency |= self.reduce_transparency;
+        crate::theme::meniscus_tokens_with_flags(
             theme.accent,
-            flags.reduced_motion || self.settings.reduce_motion,
-            flags.high_contrast || self.high_contrast,
-            flags.reduced_transparency || self.reduce_transparency,
+            flags,
             crate::theme::blur_capability(theme.blur),
         )
     }
@@ -190,24 +195,34 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{ERROR_WASH_ALPHA, error_wash, linear_color_stop, linear_gradient, rgba};
+    use super::{
+        ERROR_WASH_ALPHA, danger_rgb, error_wash, linear_color_stop, linear_gradient, rgba,
+    };
 
     #[test]
     fn command_error_wash_scales_and_fades() {
+        let tokens = crate::theme::meniscus_tokens(
+            crate::theme::BLUE,
+            false,
+            false,
+            false,
+            meniscus_core::theme::BlurCapability::Supported,
+        );
+        let rgb = danger_rgb(&tokens);
         assert_eq!(
-            error_wash(1.),
+            error_wash(1., &tokens),
             linear_gradient(
                 135.,
-                linear_color_stop(rgba((0xc23b22 << 8) | ERROR_WASH_ALPHA), 0.),
-                linear_color_stop(rgba(0xc23b22 << 8), 0.75),
+                linear_color_stop(rgba((rgb << 8) | ERROR_WASH_ALPHA), 0.),
+                linear_color_stop(rgba(rgb << 8), 0.75),
             )
         );
         assert_eq!(
-            error_wash(0.),
+            error_wash(0., &tokens),
             linear_gradient(
                 135.,
-                linear_color_stop(rgba(0xc23b22 << 8), 0.),
-                linear_color_stop(rgba(0xc23b22 << 8), 0.75),
+                linear_color_stop(rgba(rgb << 8), 0.),
+                linear_color_stop(rgba(rgb << 8), 0.75),
             )
         );
     }

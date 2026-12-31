@@ -417,15 +417,16 @@ impl Render for Preferences {
             self.focus.focus(window, cx);
             self.focused = true;
         }
-        let accent = cx.global::<theme::Theme>().accent;
-        let theme_blur = cx.global::<theme::Theme>().blur;
+        let theme = cx.global::<theme::Theme>();
         let high_contrast = self.settings.high_contrast;
-        let tokens = crate::theme::meniscus_tokens(
-            accent,
-            self.settings.reduce_motion,
-            high_contrast,
-            self.settings.reduce_transparency,
-            crate::theme::blur_capability(theme_blur),
+        let mut flags = theme.flags;
+        flags.reduced_motion |= self.settings.reduce_motion;
+        flags.high_contrast |= high_contrast;
+        flags.reduced_transparency |= self.settings.reduce_transparency;
+        let tokens = crate::theme::meniscus_tokens_with_flags(
+            theme.accent,
+            flags,
+            crate::theme::blur_capability(theme.blur),
         );
         meniscus_ui::compositor::configure_window(window, &tokens, true);
         let (_, ink, muted) = materials::frost_palette(&tokens);
@@ -680,61 +681,77 @@ impl Render for Preferences {
             .child(header)
             .when_some(error, |d, banner| d.child(banner))
             .child(
-                meniscus_ui::controls::reveal_focus(
-                    div()
-                        .id("preferences-body")
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll(),
-                    &self.scroll,
-                    &tokens,
-                )
-                .px(px(12.))
-                .pb(px(16.))
-                .child(section("Text", muted))
-                .child(text_row)
-                .child(section("Palette", muted))
-                .child(palette_rows)
-                .child(section("Reduce", muted))
-                .child(toggle_row(
-                    "High contrast",
-                    high_contrast,
-                    6,
-                    SettingsUpdate::SetHighContrast,
-                ))
-                .child(toggle_row(
-                    "Reduce transparency",
-                    self.settings.reduce_transparency,
-                    7,
-                    SettingsUpdate::SetReduceTransparency,
-                ))
-                .child(toggle_row(
-                    "Reduce motion",
-                    self.settings.reduce_motion,
-                    8,
-                    SettingsUpdate::SetReduceMotion,
-                ))
-                .child(section("Notifications", muted))
-                .child(notify_row)
-                .child(section("Status bar", muted))
-                .child(status_rows)
-                .child(section("Scrollback", muted))
-                .child(history_section)
-                .child(section("Keyboard shortcuts", muted))
-                .child(binding_rows)
-                .child(
-                    div().px(px(4.)).pb(px(4.)).child(
-                        meniscus_ui::row::Row::new("reset-shortcuts", "Reset all shortcuts")
-                            .role(Role::Button)
-                            .selected(selected == 38)
-                            .focusable(false)
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.selected = 38;
-                                view.reset_shortcuts(cx);
-                            }))
-                            .build(&tokens),
-                    ),
-                ),
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        meniscus_ui::controls::reveal_focus(
+                            div()
+                                .id("preferences-body")
+                                .flex_1()
+                                .min_h_0()
+                                .overflow_y_scroll(),
+                            &self.scroll,
+                            &tokens,
+                        )
+                        .px(px(12.))
+                        .pb(px(16.))
+                        .child(section("Text", muted))
+                        .child(text_row)
+                        .child(section("Palette", muted))
+                        .child(palette_rows)
+                        .child(section("Reduce", muted))
+                        .child(toggle_row(
+                            "High contrast",
+                            high_contrast,
+                            6,
+                            SettingsUpdate::SetHighContrast,
+                        ))
+                        .child(toggle_row(
+                            "Reduce transparency",
+                            self.settings.reduce_transparency,
+                            7,
+                            SettingsUpdate::SetReduceTransparency,
+                        ))
+                        .child(toggle_row(
+                            "Reduce motion",
+                            self.settings.reduce_motion,
+                            8,
+                            SettingsUpdate::SetReduceMotion,
+                        ))
+                        .child(section("Notifications", muted))
+                        .child(notify_row)
+                        .child(section("Status bar", muted))
+                        .child(status_rows)
+                        .child(section("Scrollback", muted))
+                        .child(history_section)
+                        .child(section("Keyboard shortcuts", muted))
+                        .child(binding_rows)
+                        .child(
+                            div().px(px(4.)).pb(px(4.)).child(
+                                meniscus_ui::row::Row::new(
+                                    "reset-shortcuts",
+                                    "Reset all shortcuts",
+                                )
+                                .role(Role::Button)
+                                .selected(selected == 38)
+                                .focusable(false)
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    view.selected = 38;
+                                    view.reset_shortcuts(cx);
+                                }))
+                                .build(&tokens),
+                            ),
+                        ),
+                    )
+                    .child(meniscus_ui::scrollbar::scrollbar_for_page(
+                        "preferences-body-scrollbar",
+                        &self.scroll,
+                        meniscus_ui::scrollbar::ScrollbarAxis::Vertical,
+                        meniscus_ui::scrollbar::ScrollbarStyle::from_tokens(&tokens),
+                        &tokens,
+                    )),
             );
         // Top-level window: window_shell owns the rounded clip, opaque
         // fallback and root Glass hint, painted on the base layer.

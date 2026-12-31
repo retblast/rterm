@@ -32,6 +32,8 @@ pub(crate) struct AppearanceFlags {
     pub reduced_motion: bool,
     pub reduced_transparency: bool,
     pub high_contrast: bool,
+    pub power_saver: bool,
+    pub always_show_scrollbars: bool,
 }
 
 impl AppearanceFlags {
@@ -40,6 +42,8 @@ impl AppearanceFlags {
             reduced_motion: snapshot.reduced_motion,
             reduced_transparency: snapshot.reduced_transparency,
             high_contrast: snapshot.high_contrast,
+            power_saver: snapshot.power_saver,
+            always_show_scrollbars: snapshot.always_show_scrollbars,
         }
     }
 }
@@ -232,10 +236,14 @@ mod tests {
         snap.reduced_motion = true;
         snap.reduced_transparency = true;
         snap.high_contrast = true;
+        snap.power_saver = true;
+        snap.always_show_scrollbars = true;
         let all_flags = AppearanceFlags {
             reduced_motion: true,
             reduced_transparency: true,
             high_contrast: true,
+            power_saver: true,
+            always_show_scrollbars: true,
         };
         assert_eq!(source.set_snapshot(snap), Some((0xaabbcc, all_flags)));
         assert_eq!(source.flags(), all_flags);
@@ -250,7 +258,9 @@ mod tests {
                 AppearanceFlags {
                     reduced_motion: false,
                     reduced_transparency: false,
-                    high_contrast: true
+                    high_contrast: true,
+                    power_saver: false,
+                    always_show_scrollbars: false,
                 }
             ))
         );
@@ -264,18 +274,20 @@ mod tests {
             reduced_motion: true,
             reduced_transparency: true,
             high_contrast: true,
+            power_saver: true,
+            always_show_scrollbars: true,
         };
-        let tokens = super::super::meniscus_tokens(
+        let tokens = super::super::meniscus_tokens_with_flags(
             0x3584e4,
-            flags.reduced_motion,
-            flags.high_contrast,
-            flags.reduced_transparency,
+            flags,
             super::super::blur_capability(true),
         );
         let prefs = tokens.preferences();
         assert!(prefs.reduced_motion);
         assert!(prefs.reduced_transparency);
         assert!(prefs.high_contrast);
+        assert!(prefs.power_saver);
+        assert!(prefs.always_show_scrollbars);
         assert!(tokens.uses_solid_fallbacks());
     }
 

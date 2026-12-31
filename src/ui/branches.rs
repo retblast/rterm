@@ -180,6 +180,16 @@ impl Workspace {
                 .build(&tokens);
             rows = rows.child(row);
         }
+        let rows = div()
+            .relative()
+            .child(rows)
+            .child(meniscus_ui::scrollbar::scrollbar_for_page(
+                "branch-rows-scrollbar",
+                &self.branch_scroll,
+                meniscus_ui::scrollbar::ScrollbarAxis::Vertical,
+                meniscus_ui::scrollbar::ScrollbarStyle::from_tokens(&tokens),
+                &tokens,
+            ));
         let message = panel.message.clone();
         let base = div()
             .id("branch-panel")

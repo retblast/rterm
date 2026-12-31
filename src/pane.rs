@@ -1294,11 +1294,11 @@ impl Render for Pane {
         );
         let overlay_tokens = if cx.has_global::<crate::theme::Theme>() {
             let theme = cx.global::<crate::theme::Theme>();
-            crate::theme::meniscus_tokens(
+            let mut flags = theme.flags;
+            flags.reduced_motion |= self.reduce_motion;
+            crate::theme::meniscus_tokens_with_flags(
                 theme.accent,
-                theme.flags.reduced_motion || self.reduce_motion,
-                theme.flags.high_contrast,
-                theme.flags.reduced_transparency,
+                flags,
                 crate::theme::blur_capability(theme.blur),
             )
         } else {

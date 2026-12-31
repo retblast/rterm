@@ -126,8 +126,8 @@ pub struct Workspace {
     popup: Option<Popup>,
     popup_focus: FocusHandle,
     root_focus: FocusHandle,
-    panel_motion: popup::PanelMotion,
-    footer_motion: popup::PanelMotion,
+    panel_motion: panel::PopoverMotion,
+    footer_motion: panel::PopoverMotion,
     memory_panel: Option<memory::MemoryPanel>,
     branch_panel: Option<branches::BranchPanel>,
     toast: Option<toast::ToastData>,
@@ -166,16 +166,6 @@ pub struct Workspace {
     /// The axis the split button uses on the next click. Flips between
     /// the two axes on every click.
     split_pending: Axis,
-    /// True while the pointer hovers the split button. Holding Alt on
-    /// hover arms the opposite axis, the same way the tab reveal works.
-    split_hovered: bool,
-    /// Increments every time the visible split direction changes, so the
-    /// icon animation replays.
-    split_icon_nonce: u64,
-    /// The angle the split icon showed before the last change.
-    split_icon_from: f32,
-    split_icon_to: f32,
-    split_icon_started: Option<Instant>,
     /// Panes whose session ended. Drained at the top of the next frame,
     /// where the window is available.
     exited_panes: Vec<PaneId>,
@@ -356,8 +346,8 @@ fn workspace_with_settings_and_start(
         popup: None,
         popup_focus: cx.focus_handle(),
         root_focus: cx.focus_handle(),
-        panel_motion: popup::PanelMotion::default(),
-        footer_motion: popup::PanelMotion::default(),
+        panel_motion: panel::PopoverMotion::default(),
+        footer_motion: panel::PopoverMotion::default(),
         memory_panel: None,
         branch_panel: None,
         toast: None,
@@ -392,11 +382,6 @@ fn workspace_with_settings_and_start(
         error_to: 0.,
         error_since: None,
         split_pending: Axis::Columns,
-        split_hovered: false,
-        split_icon_nonce: 0,
-        split_icon_from: 0.,
-        split_icon_to: 0.,
-        split_icon_started: None,
         exited_panes: Vec::new(),
         _snapshot_ipc: snapshot_ipc,
     };
@@ -706,49 +691,19 @@ impl Workspace {
         self.current_group()?.tree.branch_axis(branch)
     }
 
-    /// The axis the split button uses right now.
-    ///
-    /// A plain click uses the pending axis. Alt held while the pointer
-    /// hovers the button arms the other axis, so the button shows and
-    /// splits the flipped orientation without changing the pending axis.
-    fn split_effective_axis(&self, alt: bool) -> Axis {
-        match alt && self.split_hovered {
-            true => self.split_pending.flipped(),
-            false => self.split_pending,
-        }
-    }
-
-    /// Track the visible split axis for the icon animation.
-    ///
-    /// The icon rotates from the previous axis to the new one. The nonce
-    /// remounts the icon so the animation replays on every change.
-    fn note_split_axis(&mut self, axis: Axis) {
-        let target = match axis {
-            Axis::Columns => 0.,
-            Axis::Rows => std::f32::consts::FRAC_PI_2,
-        };
-        if target == self.split_icon_to {
-            return;
-        }
-        self.split_icon_from = self.split_icon_to;
-        self.split_icon_to = target;
-        self.split_icon_started = (!self.settings.reduce_motion).then(Instant::now);
-        if self.settings.reduce_motion {
-            self.split_icon_from = target;
-        }
-        self.split_icon_nonce += 1;
-    }
-
     /// Clicking the split button toggles the split axis.
     ///
-    /// Alt held while the pointer hovers the button splits the armed
-    /// axis instead and the pending axis stays put. Otherwise the
-    /// pending axis flips, so repeated clicks alternate between right
-    /// and down.
+    /// Alt held splits the opposite axis instead and the pending axis
+    /// stays put. Otherwise the pending axis flips, so repeated clicks
+    /// alternate between right and down.
     fn split_toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let alt = window.modifiers().alt;
-        let axis = self.split_effective_axis(alt);
-        if !(alt && self.split_hovered) {
+        let axis = if alt {
+            self.split_pending.flipped()
+        } else {
+            self.split_pending
+        };
+        if !alt {
             self.split_pending = self.split_pending.flipped();
         }
         self.split(axis, window, cx);
@@ -1563,9 +1518,17 @@ impl Workspace {
         self.dragging = None;
     }
 
-    fn divider(&self, branch: tree::BranchLayout, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn divider(
+        &self,
+        branch: tree::BranchLayout,
+        tokens: &meniscus_core::theme::Tokens,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let gap = divider_bounds(&branch);
         let columns = branch.axis == Axis::Columns;
+        let line_color = meniscus_ui::materials::to_rgba(tokens.hairline);
+        let mut hover_color = meniscus_ui::materials::to_rgba(tokens.accent);
+        hover_color.a = 0.14;
         div()
             .id(("split-divider", branch.id.value()))
             .absolute()
@@ -1577,7 +1540,7 @@ impl Workspace {
             .aria_label("Resize split panes")
             .when(columns, |d| d.cursor(CursorStyle::ResizeColumn))
             .when(!columns, |d| d.cursor(CursorStyle::ResizeRow))
-            .hover(|d| d.bg(rgba(0xffffff22)))
+            .hover(move |d| d.bg(hover_color))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |view, _, window, cx| {
@@ -1589,7 +1552,7 @@ impl Workspace {
             .child(
                 div()
                     .absolute()
-                    .bg(rgb(0x666666))
+                    .bg(line_color)
                     .when(columns, |d| {
                         d.left(px(tree::SPLIT_GAP / 2. - 0.5))
                             .top_0()
@@ -1652,7 +1615,8 @@ impl Workspace {
             );
         }
         for branch in &self.tree_layout.branches {
-            layer = layer.child(self.divider(*branch, cx));
+            let tokens = self.meniscus_tokens(cx);
+            layer = layer.child(self.divider(*branch, &tokens, cx));
         }
         sheet.child(layer)
     }
@@ -1685,7 +1649,7 @@ impl Workspace {
             // and focus returns to the grid before the keystroke dispatches.
             // Let the keystroke dispatch as if no panel were open.
             self.popup = None;
-            self.panel_motion = popup::PanelMotion::default();
+            self.panel_motion = panel::PopoverMotion::default();
             self.focus_grid(window, cx);
         }
         let focused = self
@@ -1749,21 +1713,6 @@ static DEFAULT_BINDINGS: OnceLock<KeyBindings> = OnceLock::new();
 fn binding_is_default(bindings: &KeyBindings, action: KeyBindingAction) -> bool {
     let defaults = DEFAULT_BINDINGS.get_or_init(KeyBindings::default);
     keystrokes_match(bindings.get(action), defaults.get(action))
-}
-
-fn split_icon_settled(
-    started: Option<Instant>,
-    now: Instant,
-    duration: std::time::Duration,
-) -> bool {
-    match started {
-        Some(at) => now.duration_since(at) >= duration,
-        None => false,
-    }
-}
-
-fn footer_scrim_active(has_footer_panel: bool, target: f32) -> bool {
-    has_footer_panel && target > 0.
 }
 
 /// Returns the command for one key press.
@@ -1974,25 +1923,20 @@ impl Render for Workspace {
             .when_some(self.toast.as_ref(), |layer, data| {
                 layer.child(self.toast_card(data, cx))
             })
-            .when(
-                footer_scrim_active(
+            .children({
+                let weak = cx.weak_entity();
+                panel::dismiss_scrim_when(
+                    "footer-panel-scrim",
                     self.memory_panel.is_some() || self.branch_panel.is_some(),
                     self.footer_motion.target(),
-                ),
-                |layer| {
-                    layer.child(
-                        div()
-                            .id("footer-panel-scrim")
-                            .absolute()
-                            .inset_0()
-                            .occlude()
-                            .on_any_mouse_down(cx.listener(|view, _, window, cx| {
-                                cx.stop_propagation();
-                                view.retract_footer_panels(window, cx);
-                            })),
-                    )
-                },
-            )
+                    None,
+                    move |window, cx| {
+                        let _ = weak.update(cx, |view, cx| {
+                            view.retract_footer_panels(window, cx);
+                        });
+                    },
+                )
+            })
             .children(self.memory_panel_element(footer_progress, cx))
             .children(self.branch_panel_element(footer_progress, cx))
             .when_some(self.popup, |layer, popup| {
@@ -2026,12 +1970,12 @@ impl Render for Workspace {
                     .absolute()
                     .inset_0()
                     .when(self.error_wash > 0.01, |layer| {
-                        layer.bg(error_wash(self.error_wash))
+                        layer.bg(error_wash(self.error_wash, &tokens))
                     }),
             )
             .capture_key_down(cx.listener(Self::key))
             .on_modifiers_changed(cx.listener(|view, _, _, cx| {
-                if view.grouped_reveal.hovered_group().is_some() || view.split_hovered {
+                if view.grouped_reveal.hovered_group().is_some() {
                     cx.notify();
                 }
             }))
@@ -2171,42 +2115,19 @@ fn raise_notice(
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        Command, FocusDirection, Keystroke, active_failure, footer_scrim_active, shortcut,
-        split_icon_settled, tree::PaneId,
-    };
+    use super::{Command, FocusDirection, Keystroke, active_failure, shortcut, tree::PaneId};
     use crate::settings::KeyBindings;
-    use std::time::{Duration, Instant};
 
     fn default() -> KeyBindings {
         KeyBindings::default()
     }
 
     #[test]
-    fn test_split_icon_settled_after_duration() {
-        let now = Instant::now();
-        let duration = Duration::from_millis(160);
-        assert!(!split_icon_settled(None, now, duration));
-        assert!(!split_icon_settled(Some(now), now, duration));
-        assert!(!split_icon_settled(
-            Some(now - duration),
-            now - Duration::from_millis(1),
-            duration
-        ));
-        assert!(split_icon_settled(Some(now - duration), now, duration));
-        assert!(split_icon_settled(
-            Some(now - duration - Duration::from_millis(1)),
-            now,
-            duration
-        ));
-    }
-
-    #[test]
     fn test_footer_scrim_helper_visibility() {
-        assert!(!footer_scrim_active(false, 1.));
-        assert!(!footer_scrim_active(true, 0.));
-        assert!(footer_scrim_active(true, 0.5));
-        assert!(footer_scrim_active(true, 1.));
+        assert!(!meniscus_ui::panel::should_mount_scrim(false, 1.));
+        assert!(!meniscus_ui::panel::should_mount_scrim(true, 0.));
+        assert!(meniscus_ui::panel::should_mount_scrim(true, 0.5));
+        assert!(meniscus_ui::panel::should_mount_scrim(true, 1.));
     }
 
     #[test]

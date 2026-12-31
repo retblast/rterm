@@ -15,101 +15,6 @@ use gpui::{prelude::*, *};
 use meniscus_core::theme::Tokens;
 use meniscus_ui::panel;
 
-fn cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32, x: f32) -> f32 {
-    let cx = 3. * x1;
-    let bx = 3. * (x2 - x1) - cx;
-    let ax = 1. - cx - bx;
-    let cy = 3. * y1;
-    let by = 3. * (y2 - y1) - cy;
-    let ay = 1. - cy - by;
-    let mut t = x;
-    for _ in 0..5 {
-        let x_of_t = ((ax * t + bx) * t + cx) * t;
-        let d = (3. * ax * t + 2. * bx) * t + cx;
-        if d.abs() < 1e-6 {
-            break;
-        }
-        t -= (x_of_t - x) / d;
-    }
-    ((ay * t + by) * t + cy) * t
-}
-
-/// Open/retract progress of the popup panel. `0` is closed, `1` is settled.
-/// A retract that starts mid-emerge reverses from the current progress.
-#[derive(Default)]
-pub(super) struct PanelMotion {
-    started: Option<Instant>,
-    from: f32,
-    target: f32,
-}
-
-impl PanelMotion {
-    pub(super) fn progress(&self, now: Instant, reduced: bool) -> f32 {
-        if reduced {
-            return self.target;
-        }
-        let Some(start) = self.started else {
-            return self.target;
-        };
-        let distance = (self.target - self.from).abs();
-        if distance == 0. {
-            return self.target;
-        }
-        let popover = meniscus_core::theme::Motion::default().popover;
-        let base = if self.target > self.from {
-            popover.open
-        } else {
-            popover.close
-        };
-        let duration = base
-            .mul_f32(distance)
-            .max(std::time::Duration::from_millis(1));
-        let u = (now.duration_since(start).as_secs_f32() / duration.as_secs_f32()).clamp(0., 1.);
-        // The retract eases with cubic-bezier(0.65, 0, 0.35, 1); the emerge
-        // uses the shared card fade on a linear clock.
-        let u = if self.target < self.from {
-            cubic_bezier(0.65, 0., 0.35, 1., u)
-        } else {
-            u
-        };
-        self.from + (self.target - self.from) * u
-    }
-
-    /// True while a retract is in flight and the panel still covers the
-    /// screen. A settled closed panel is not "closing"; input is live
-    /// again once the animation lands.
-    pub(super) fn closing(&self, now: Instant, reduced: bool) -> bool {
-        self.started.is_some() && self.target == 0.0 && self.progress(now, reduced) > 0.0
-    }
-
-    /// The progress value this motion settles on.
-    pub(super) fn target(&self) -> f32 {
-        self.target
-    }
-
-    pub(super) fn animate_to(&mut self, target: f32, reduced: bool) {
-        let now = Instant::now();
-        let current = self.progress(now, reduced);
-        if reduced || current == target {
-            self.started = None;
-            self.from = target;
-            self.target = target;
-            return;
-        }
-        self.from = current;
-        self.target = target;
-        self.started = Some(now);
-    }
-
-    fn emerge(&mut self, reduced: bool) {
-        self.animate_to(1., reduced);
-    }
-
-    fn retract(&mut self, reduced: bool) {
-        self.animate_to(0., reduced);
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Target {
     Pane(PaneId),
@@ -1220,22 +1125,26 @@ impl Workspace {
                         .child(button),
                 );
             }
-            content = content.child(list);
+            content = content.child(div().relative().child(list).child(
+                meniscus_ui::scrollbar::scrollbar_for_page(
+                    "commands-scrollbar",
+                    &self.scroll,
+                    meniscus_ui::scrollbar::ScrollbarAxis::Vertical,
+                    meniscus_ui::scrollbar::ScrollbarStyle::from_tokens(&tokens),
+                    &tokens,
+                ),
+            ));
         }
         let panel = self.panel_surface(base, content, progress, &tokens);
+        let weak = cx.weak_entity();
         div()
             .absolute()
             .inset_0()
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .occlude()
-                    .on_any_mouse_down(cx.listener(|view, _, window, cx| {
-                        cx.stop_propagation();
-                        view.execute(Command::Cancel, window, cx);
-                    })),
-            )
+            .child(panel::dismiss_scrim("popup-scrim", move |window, cx| {
+                let _ = weak.update(cx, |view, cx| {
+                    view.execute(Command::Cancel, window, cx);
+                });
+            }))
             .child(panel)
     }
 }
@@ -1255,7 +1164,7 @@ mod tests {
 
     #[test]
     fn test_popup_motion_reduced_open_and_close_are_immediate() {
-        let mut motion = super::PanelMotion::default();
+        let mut motion = meniscus_ui::panel::PopoverMotion::default();
         motion.emerge(true);
         assert_eq!(motion.progress(super::Instant::now(), true), 1.);
         motion.retract(true);

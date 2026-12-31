@@ -1,4 +1,3 @@
-mod blur;
 pub mod core;
 pub mod fonts;
 mod git;
