@@ -110,10 +110,10 @@ documented in [shared appearance](interop/appearance.md).
 
 ## Shared controls
 
-rterm pins `meniscus-core`, `meniscus-client` and `meniscus-ui` 0.3.0 to
-`21a947909165bad746d14db4bc6a6b82ca87fb03`. Both `gpui` and `gpui_platform`
-use the same revision as the Meniscus lockfile,
-`32e777506226813e1a20199347e121230894e21e`.
+rterm pins `meniscus-core`, `meniscus-client` and `meniscus-ui` 0.3.1 to
+`04244539616e17838cce199b242cb9ebafeba8f3`. Both `gpui` and `gpui_platform`
+follow the `meniscus` branch at `31ca515a244db688689d86035a70de8bbc104281`,
+matching the revision recorded in the Meniscus lockfile.
 
 Both windows call `compositor::configure_window(window, &tokens, true)`.
 The workspace uses `panel::window_shell` for rounded glass. Preferences
